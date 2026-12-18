@@ -1,0 +1,97 @@
+/* theme.css — шрифт JetBrains Mono (локально, variable weight) и цветовые схемы.
+   Тема — атрибут data-theme на <html>: zx (по умолчанию, «современная палитра ZX»), zx-classic, paper, night. */
+
+@font-face { font-family: 'JetBrains Mono'; font-style: normal; font-weight: 100 800; font-display: swap;
+  src: url('../fonts/JetBrainsMono-normal-latin.woff2') format('woff2'); unicode-range: U+0000-00FF, U+0131, U+0152-0153, U+02BB-02BC, U+02C6, U+02DA, U+02DC, U+0304, U+0308, U+0329, U+2000-206F, U+20AC, U+2122, U+2191, U+2193, U+2212, U+2215, U+FEFF, U+FFFD; }
+@font-face { font-family: 'JetBrains Mono'; font-style: normal; font-weight: 100 800; font-display: swap;
+  src: url('../fonts/JetBrainsMono-normal-latin-ext.woff2') format('woff2'); unicode-range: U+0100-02AF, U+0304, U+0308, U+0329, U+1E00-1E9F, U+1EF2-1EFF, U+2020, U+20A0-20AB, U+20AD-20C0, U+2113, U+2C60-2C7F, U+A720-A7FF; }
+@font-face { font-family: 'JetBrains Mono'; font-style: normal; font-weight: 100 800; font-display: swap;
+  src: url('../fonts/JetBrainsMono-normal-cyrillic.woff2') format('woff2'); unicode-range: U+0301, U+0400-045F, U+0490-0491, U+04B0-04B1, U+2116; }
+@font-face { font-family: 'JetBrains Mono'; font-style: normal; font-weight: 100 800; font-display: swap;
+  src: url('../fonts/JetBrainsMono-normal-cyrillic-ext.woff2') format('woff2'); unicode-range: U+0460-052F, U+1C80-1C8A, U+20B4, U+2DE0-2DFF, U+A640-A69F, U+FE2E-FE2F; }
+@font-face { font-family: 'JetBrains Mono'; font-style: italic; font-weight: 100 800; font-display: swap;
+  src: url('../fonts/JetBrainsMono-italic-latin.woff2') format('woff2'); unicode-range: U+0000-00FF, U+0131, U+0152-0153, U+02BB-02BC, U+02C6, U+02DA, U+02DC, U+0304, U+0308, U+0329, U+2000-206F, U+20AC, U+2122, U+2191, U+2193, U+2212, U+2215, U+FEFF, U+FFFD; }
+@font-face { font-family: 'JetBrains Mono'; font-style: italic; font-weight: 100 800; font-display: swap;
+  src: url('../fonts/JetBrainsMono-italic-latin-ext.woff2') format('woff2'); unicode-range: U+0100-02AF, U+0304, U+0308, U+0329, U+1E00-1E9F, U+1EF2-1EFF, U+2020, U+20A0-20AB, U+20AD-20C0, U+2113, U+2C60-2C7F, U+A720-A7FF; }
+@font-face { font-family: 'JetBrains Mono'; font-style: italic; font-weight: 100 800; font-display: swap;
+  src: url('../fonts/JetBrainsMono-italic-cyrillic.woff2') format('woff2'); unicode-range: U+0301, U+0400-045F, U+0490-0491, U+04B0-04B1, U+2116; }
+@font-face { font-family: 'JetBrains Mono'; font-style: italic; font-weight: 100 800; font-display: swap;
+  src: url('../fonts/JetBrainsMono-italic-cyrillic-ext.woff2') format('woff2'); unicode-range: U+0460-052F, U+1C80-1C8A, U+20B4, U+2DE0-2DFF, U+A640-A69F, U+FE2E-FE2F; }
+
+:root {
+  --font: 'JetBrains Mono', ui-monospace, 'SF Mono', Menlo, Consolas, monospace;
+  --row: 21px; --font-list: 12.5px;
+  --w-arr: 40px;                                     /* поле стрелок переходов в дизасемблере (= ARROW_W в views/disasm.js) */
+  --radius: 8px;
+  --ink: #35e0e6;
+  --shadow: 0 10px 34px rgba(0, 0, 0, .5);
+}
+
+/* ---- ZX modern: палитра ZX Spectrum, но без «кислоты»: чуть приглушённые, читаемые на тёмном сине-чёрном */
+html[data-theme="zx"], :root {
+  color-scheme: dark;
+  --bg: #0a0d14; --bg2: #0e131c; --panel: #111826; --panel2: #151d2d; --panel3: #1a2436;
+  --border: #1f2b40; --border2: #2b3a55;
+  --text: #c8d4e6; --dim: #667791; --dim2: #3d4a60;
+  --blue: #4a9eff; --magenta: #ff62d0; --cyan: #35e0e6; --yellow: #ffd93d; --green: #3ddc84; --red: #ff5c5c; --white: #eaf1ff;
+  --accent: var(--cyan); --accent-dim: #1b8b90; --accent-bg: rgba(53, 224, 230, .10);
+  --pc-bg: rgba(74, 158, 255, .17); --pc-edge: var(--blue);
+  --sel-bg: rgba(255, 255, 255, .07); --bp: #ff5c5c; --wp: #ffb347;
+  --cmt: #7c8da6; --cmt-ai: #c9a2ff; --ai: #c9a2ff; --ai-bg: rgba(201, 162, 255, .10);
+  --code: var(--blue); --data: #8a97ab; --str: #7fe3c0;
+}
+/* ---- ZX classic: ровно палитра ULA на чёрном */
+html[data-theme="zx-classic"] {
+  color-scheme: dark;
+  --bg: #000; --bg2: #050505; --panel: #0c0c0c; --panel2: #121212; --panel3: #1a1a1a;
+  --border: #262626; --border2: #3a3a3a;
+  --text: #d8d8d8; --dim: #7a7a7a; --dim2: #4a4a4a;
+  --blue: #3c7bff; --magenta: #ff3cff; --cyan: #19e3e3; --yellow: #ffe600; --green: #2bf05a; --red: #ff2a2a; --white: #fff;
+  --accent: var(--cyan); --accent-dim: #0f8a8a; --accent-bg: rgba(25, 227, 227, .12);
+  --pc-bg: rgba(60, 123, 255, .22); --pc-edge: #3c7bff;
+  --sel-bg: rgba(255, 255, 255, .09); --bp: #ff2a2a; --wp: #ffe600;
+  --cmt: #8a8a8a; --cmt-ai: #ff3cff; --ai: #ff3cff; --ai-bg: rgba(255, 60, 255, .10);
+  --code: var(--blue); --data: #8a8a8a; --str: #2bf05a;
+  --shadow: none;
+}
+/* ---- paper: светлая «бумажная» схема */
+html[data-theme="paper"] {
+  color-scheme: light;
+  --bg: #eeeae1; --bg2: #f3efe7; --panel: #fbf9f4; --panel2: #f3efe6; --panel3: #e9e3d6;
+  --border: #d6cfc0; --border2: #bdb4a2;
+  --text: #23282f; --dim: #6f7681; --dim2: #a9aeb6;
+  --blue: #1f5fd6; --magenta: #b0189c; --cyan: #0a8a90; --yellow: #8a6500; --green: #14874f; --red: #cf2f2f; --white: #fff;
+  --accent: #0a8a90; --accent-dim: #6fb9bc; --accent-bg: rgba(10, 138, 144, .10);
+  --pc-bg: rgba(31, 95, 214, .12); --pc-edge: #1f5fd6;
+  --sel-bg: rgba(31, 95, 214, .10); --bp: #cf2f2f; --wp: #b7791f;
+  --cmt: #7a828c; --cmt-ai: #7a3fc9; --ai: #7a3fc9; --ai-bg: rgba(122, 63, 201, .08);
+  --code: var(--blue); --data: #5d6570; --str: #0d7a5a;
+  --shadow: 0 10px 30px rgba(60, 50, 30, .22);
+}
+/* ---- night: GitHub Dark */
+html[data-theme="night"] {
+  color-scheme: dark;
+  --bg: #0d1117; --bg2: #10151c; --panel: #161b22; --panel2: #1b2129; --panel3: #222831;
+  --border: #30363d; --border2: #444c56;
+  --text: #e6edf3; --dim: #8d96a0; --dim2: #555c66;
+  --blue: #58a6ff; --magenta: #bc8cff; --cyan: #39c5cf; --yellow: #e3b341; --green: #3fb950; --red: #ff7b72; --white: #fff;
+  --accent: #39c5cf; --accent-dim: #1f7f86; --accent-bg: rgba(57, 197, 207, .10);
+  --pc-bg: rgba(88, 166, 255, .16); --pc-edge: #58a6ff;
+  --sel-bg: rgba(255, 255, 255, .06); --bp: #ff7b72; --wp: #e3b341;
+  --cmt: #8d96a0; --cmt-ai: #bc8cff; --ai: #bc8cff; --ai-bg: rgba(188, 140, 255, .10);
+  --code: var(--blue); --data: #8d96a0; --str: #3fb950;
+  --shadow: 0 10px 34px rgba(0, 0, 0, .55);
+}
+
+html, body { height: 100%; margin: 0; }
+body {
+  font-family: var(--font); font-size: 12.5px; line-height: 1.45;
+  background: var(--bg); color: var(--text);
+  font-feature-settings: 'liga' 0, 'calt' 0;         /* в коде лигатуры мешают */
+  -webkit-font-smoothing: antialiased; text-rendering: optimizeLegibility;
+  overflow: hidden; user-select: none;
+}
+::selection { background: var(--accent-bg); color: var(--text); }
+* { box-sizing: border-box; }
+button, input, select, textarea { font: inherit; color: inherit; }
+code, pre, .mono { font-family: var(--font); }

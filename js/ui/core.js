@@ -1,0 +1,594 @@
+import { T, getLang } from '../i18n.js';
+// core.js v2 — состояние приложения, связь с worker, аннотации проекта, общие помощники UI.
+import { Symbols } from '../symbols.js';
+import { Annotations } from '../annotations.js';
+import { PAGE, PAGE_SHIFT, W, H, SR } from '../consts.js';
+import { decode, format, text as disText, hx } from '../disasm.js';
+import { evaluate } from '../expr.js';
+import { detectFormat } from '../formats.js';
+import { icon } from './icons.js';
+export { icon };
+
+export const $ = (sel, root = document) => root.querySelector(sel);
+export const $$ = (sel, root = document) => [...root.querySelectorAll(sel)];
+
+// h('div.tag#id', {attrs}, ...children)
+export function h(spec, attrs, ...kids) {
+  const [head, ...extra] = spec.split(/\s+/);
+  const m = /^([a-z0-9]+)((?:[.#][\w-]+)*)$/i.exec(head);
+  if (!m) throw new Error(T('h(): неверный селектор ') + spec);
+  const e = document.createElement(m[1]);
+  for (const t of (m[2] || '').match(/[.#][\w-]+/g) || []) t[0] === '.' ? e.classList.add(t.slice(1)) : e.id = t.slice(1);
+  if (extra.length) e.classList.add(...extra);
+  if (attrs) for (const k in attrs) {
+    const v = attrs[k];
+    if (v === null || v === undefined || v === false) continue;
+    if (k === 'class') e.className += ' ' + v;
+    else if (k === 'text') e.textContent = v;
+    else if (k === 'html') e.innerHTML = v;
+    else if (k === 'style') Object.assign(e.style, v);
+    else if (k === 'on') for (const ev in v) e.addEventListener(ev, v[ev]);
+    else if (/^on[a-z]+$/.test(k) && typeof v === 'function') e.addEventListener(k.slice(2), v);      // onchange: fn, oninput: fn, oncontextmenu: fn…
+    else if (k === 'value' || k === 'checked' || k === 'disabled') e[k] = v;
+    else e.setAttribute(k, v === true ? '' : v);
+  }
+  for (const c of kids.flat(Infinity)) if (c !== null && c !== undefined && c !== false) e.append(c.nodeType ? c : document.createTextNode(String(c)));
+  return e;
+}
+export const esc = s => String(s).replace(/[&<>"]/g, c => ({ '&': '&amp;', '<': '&lt;', '>': '&gt;', '"': '&quot;' }[c]));
+export const hex = (v, n = 4) => '$' + (v & (n === 2 ? 255 : n === 8 ? 0xFFFFFFFF : 65535)).toString(16).padStart(n, '0');
+export const hxs = (v, n = 4) => hx(v & (n === 2 ? 255 : 65535), settings.hexStyle);
+// число, дополненное неразрывными пробелами до n знаков: в сводках, обновляемых каждый кадр, соседний текст не ездит
+export const padN = (v, n) => String(v).padStart(n, '\u00a0');
+export const physOf = (page, addr) => (page << PAGE_SHIFT) | (addr & (PAGE - 1));
+export const clamp = (v, a, b) => Math.max(a, Math.min(b, v));
+export const sleep = ms => new Promise(r => setTimeout(r, ms));
+
+// ---------- состояние ----------
+export const S = {
+  pages: new Map(),                                    // страница (физ.) → Uint8Array(16K): ОЗУ и ПЗУ
+  romBase: 8, ramPages: 8, profile: null, models: [],
+  map: [8, 5, 2, 0], port7ffd: 0, port1ffd: 0, border: 0, ulaLast: 0, trdosOn: false,
+  regs: null, t: 0, frame: 0, frames: 0, frameT: 69888, lines: 312, screenLine: 64, mt: 0,
+  running: false, reason: 'load', detail: '', seq: 0, jcount: 0, jfirst: 0, canBack: false, speed: 100,
+  bps: [], portBps: [], wps: [], watches: [], ay: new Uint8Array(16), aySel: 0, keys: new Uint8Array(8), pcPhys: 0, page: 2, pc: 0x8000,
+  wr: null, portLog: [], totalTs: 0, journal: null, cdVersion: 0, cdOn: false, trace: { on: false, count: 0, first: 0 },
+  tape: null, tapeInfo: null, disk: null, slots: [],
+  symbols: new Symbols(),
+  analysis: null, anaMap: '', autoLabels: new Map(), pageCode: {}, pageData: {},
+  snapName: '', snapPath: null, version: 0, frameImg: null, beamRow: H, loaded: false, lastStopPc: -1,
+};
+S.memPage = page => S.pages.get(page) || (S.pages.set(page, new Uint8Array(PAGE)), S.pages.get(page));
+S.memAt = (page, off) => { const p = S.pages.get(page); return p ? p[off & (PAGE - 1)] : 0; };
+S.physAt = phys => S.memAt(phys >> PAGE_SHIFT, phys & (PAGE - 1));
+S.hasPage = page => S.pages.has(page);
+// плоская физическая память (ОЗУ) — для функций, которым нужен непрерывный массив
+S.memFlat = () => { const out = new Uint8Array(S.ramPages * PAGE); for (const [p, d] of S.pages) if (p < S.ramPages) out.set(d.subarray(0, PAGE), p * PAGE); return out; };
+
+export const settings = Object.assign({
+  sound: false, volume: 0.5, contention: true, history: true, profile: true, stopAtFrame: false, ayAddOn: false,
+  showBytes: true, showXrefs: true, showProfile: true, showSrcLine: true, showAuto: true, showLabels: true, hexStyle: '$', fontSize: 12.5, followPc: true, beam: true,
+  theme: 'zx', opacity: 1, uiScale: 1, lang: 'ru',
+  ai: { provider: 'ollama', model: '', baseUrl: '', key: '' },
+}, (() => {
+  try { return JSON.parse(localStorage.getItem('zxdbg.settings') || '{}'); } catch { return {}; }   // повреждены — настройки по умолчанию
+})());
+export function saveSettings() { localStorage.setItem('zxdbg.settings', JSON.stringify(settings)); applySettings(); emit('settings'); }
+function applySettings() {
+  const r = document.documentElement;
+  r.dataset.theme = settings.theme;
+  r.style.setProperty('--row', Math.round(settings.fontSize * 1.68) + 'px');
+  r.style.setProperty('--font-list', settings.fontSize + 'px');
+  r.style.setProperty('--op', settings.opacity);
+  send('settings', { audio: settings.sound, contention: settings.contention, history: settings.history, profile: settings.profile, stopAtFrame: settings.stopAtFrame, ayAddOn: settings.ayAddOn }).catch(() => {});
+}
+
+// ---------- события ----------
+const listeners = new Map();
+export function on(evt, fn) { if (!listeners.has(evt)) listeners.set(evt, new Set()); listeners.get(evt).add(fn); return () => listeners.get(evt).delete(fn); }
+export function emit(evt, data) { const l = listeners.get(evt); if (l) for (const fn of [...l]) { try { fn(data); } catch (e) { console.error(e); } } }
+
+// ---------- worker ----------
+let worker;
+let nextId = 1;
+const pending = new Map();
+export function send(type, payload = {}, raw = false) {
+  return new Promise((resolve, reject) => {
+    if (!worker) return reject(new Error(T('worker не запущен')));
+    const rid = nextId++;
+    pending.set(rid, { resolve, reject, raw, type });
+    worker.postMessage({ type, rid, ...payload });
+  });
+}
+function handleMsg(msg) {
+  if (msg.type === 'id') {
+    const p = pending.get(msg.rid);
+    if (!p) return;
+    pending.delete(msg.rid);
+    if (msg.error) p.reject(new Error(msg.error)); else p.resolve(msg.result !== undefined ? msg.result : msg);
+    return;
+  }
+  switch (msg.type) {
+    case 'state': applyState(msg); break;
+    case 'frame': applyFrame(msg); break;
+    case 'console': emit('console', msg.lines); break;
+    case 'audio': ensureAudio(); pushAudio(msg.samples); break;
+    case 'werror': (window.__err || (t => console.error(t)))(msg.message + '\n' + (msg.stack || '')); break;
+  }
+}
+// срез журнала из worker: буферы приходят как ArrayBuffer → типизированные представления
+const normJournal = j => j && j.buf && !(j.buf instanceof Uint32Array) ? { from: j.from, count: j.count, buf: new Uint32Array(j.buf), banks: new Uint8Array(j.banks || new ArrayBuffer(j.count || 0)) } : j;
+function applyState(msg) {
+  if (msg.mem) {
+    const u8 = new Uint8Array(msg.mem);
+    msg.memPages.forEach((p, i) => S.pages.set(p, u8.slice(i * PAGE, (i + 1) * PAGE)));
+  }
+  if (msg.romPages) msg.romPages.forEach((p, i) => S.pages.set(p, new Uint8Array(msg.romData[i])));
+  if (msg.profile) {
+    const old = S.profile;
+    S.profile = msg.profile; S.romBase = msg.profile.romBase; S.ramPages = msg.profile.ramPages;
+    S.frameT = msg.profile.frameT; S.lines = msg.profile.lines; S.screenLine = msg.profile.screenLine;
+    if (!old || old.id !== msg.profile.id) {
+      for (const k of [...S.pages.keys()]) if (k >= S.ramPages && !(msg.romPages || []).includes(k)) S.pages.delete(k);
+      S.symbols.setRomPages([S.romBase]);                // ROM0 на всех моделях — 48K BASIC: встроенные метки
+    }
+  }
+  Object.assign(S, { map: msg.map, port7ffd: msg.port7ffd, port1ffd: msg.port1ffd, border: msg.border, ulaLast: msg.ulaLast, trdosOn: msg.profile ? msg.profile.trdosOn : false,
+    regs: msg.regs, t: msg.t, frame: msg.frame, frames: msg.frames, mt: msg.mt,
+    running: msg.running, reason: msg.reason, detail: msg.detail, seq: msg.seq, jcount: msg.jcount, jfirst: msg.jfirst, canBack: msg.canBack, speed: msg.speed,
+    bps: msg.bps || [], portBps: msg.portBps || [], wps: msg.wps || [], watches: msg.watches || [], ay: msg.ay ? Uint8Array.from(msg.ay) : S.ay, aySel: msg.aySel,
+    keys: msg.keys ? Uint8Array.from(msg.keys) : S.keys, pcPhys: msg.pcPhys, page: msg.page,
+    wr: msg.wr ? Uint8Array.from(msg.wr) : S.wr, portLog: msg.portLog || [], totalTs: msg.totalTs, journal: normJournal(msg.journal) || S.journal,
+    cdVersion: msg.cdVersion || 0, cdOn: !!msg.cdOn, trace: msg.trace || S.trace, tape: msg.tape === undefined ? S.tape : msg.tape,
+    slots: msg.slots || S.slots });
+  if (S.regs) S.pc = S.regs.pc;
+  S.version++;
+  if (msg.tapeInfo !== undefined) S.tapeInfo = msg.tapeInfo;
+  if (msg.disk !== undefined) S.disk = msg.disk;
+  if (msg.console && msg.console.length) emit('console', msg.console);
+  if (!S.running) scheduleAnalysis();
+  emit('state', msg);
+}
+function applyFrame(msg) {
+  S.frameImg = new ImageData(new Uint8ClampedArray(msg.img), msg.w, msg.h);
+  S.beamRow = msg.beamRow;
+  S.regs = msg.regs; S.t = msg.t; S.frame = msg.frame; S.pc = msg.pc; S.pcPhys = msg.pcPhys; S.page = msg.pc >> PAGE_SHIFT ? msg.map[msg.pc >> PAGE_SHIFT] : msg.map[0];
+  if (msg.map) S.map = msg.map;
+  S.port7ffd = msg.port7ffd; S.port1ffd = msg.port1ffd; S.border = msg.border; S.ulaLast = msg.ulaLast; S.ay = Uint8Array.from(msg.ay); S.aySel = msg.aySel;
+  S.seq = msg.seq; S.mt = msg.mt; S.running = msg.running; S.reason = msg.reason; S.detail = msg.detail; S.speed = msg.speed;
+  if (msg.frameT) { S.frameT = msg.frameT; S.lines = msg.lines; S.screenLine = msg.screenLine; }
+  if (msg.watches) S.watches = msg.watches;
+  if (msg.journal) S.journal = normJournal(msg.journal);
+  if (msg.tape) S.tape = msg.tape;
+  emit('frame', msg);
+}
+
+// ---------- анализ кода/данных ----------
+let anaTimer = null, anaBusy = false, anaAgain = null;
+export function scheduleAnalysis(map = S.map) {
+  if (anaTimer) return;
+  anaTimer = setTimeout(() => { anaTimer = null; requestAnalysis(map).catch(e => console.error(e)); }, 50);
+}
+export async function requestAnalysis(map = S.map) {
+  if (anaBusy) { anaAgain = map; return S.analysis; }
+  anaBusy = true;
+  try {
+    const r = await send('analyze', { map });
+    const res = { map, code: r.code, bytes: r.bytes, data: r.data, rw: r.rw, funcs: r.funcs, xrTo: r.xrTo, xrFrom: r.xrFrom, hits: r.hits, heat: r.heat, cd: r.cd || null, cdVersion: r.cdVersion, totalTs: r.totalTs, version: S.version, key: map.join(',') };
+    res.xrToMap = buildXrMap(res.xrTo);
+    res.xrFromMap = buildXrMap(res.xrFrom);
+    res.autoLabels = buildAutoLabels(res);
+    for (let w = 0; w < 4; w++) { S.pageCode[map[w]] = r.code.slice(w * 2048, (w + 1) * 2048); S.pageData[map[w]] = r.data.slice(w * 2048, (w + 1) * 2048); }
+    if (map.join() === S.map.join()) { S.analysis = res; S.autoLabels = res.autoLabels; }
+    emit('analysis', res);
+    return res;
+  } finally { anaBusy = false; if (anaAgain) { const m = anaAgain; anaAgain = null; requestAnalysis(m).catch(() => {}); } }
+}
+export function buildXrMap(arr) {
+  const m = new Map();
+  for (let i = 0; i < arr.length;) { const k = arr[i], n = arr[i + 1]; m.set(k, arr.slice(i + 2, i + 2 + n)); i += 2 + n; }
+  return m;
+}
+function buildAutoLabels(res) {
+  const m = new Map();
+  for (const [tp, list] of res.xrToMap) {
+    if (labelPhys(tp)) continue;
+    let kind = 0;
+    for (let i = 1; i < list.length; i += 2) { if (list[i] === 1) { kind = 1; break; } if (list[i] === 2 || list[i] === 3) kind = 3; }
+    if (kind) m.set(tp, `${kind === 1 ? 'sub' : 'loc'}_${(tp & (PAGE - 1)).toString(16).padStart(4, '0')}${(tp >> PAGE_SHIFT) < S.romBase ? '_' + (tp >> PAGE_SHIFT) : ''}`);
+  }
+  return m;
+}
+
+// ---------- адреса и метки ----------
+export const pageName = p => { if (p >= S.romBase) { const t = S.profile && S.profile.hasTrdos ? S.romBase + (S.profile.romCount || 2) : -1; return t === p ? 'TR-DOS' : 'ROM' + (p - S.romBase); } return 'bank ' + p; };
+export const pageShort = p => p >= S.romBase ? (S.profile && S.profile.hasTrdos && p === S.romBase + (S.profile.romCount || 2) ? 'T' : 'R' + (p - S.romBase)) : String(p);
+export const physName = p => pageShort(p >> PAGE_SHIFT) + ':' + hex(p & (PAGE - 1));
+// «типовое» окно страницы: где она обычно отображена (ROM→$0000, банк 5→$4000, банк 2→$8000, остальные→$C000)
+export function logicalAddr(page, off, map = null) {
+  let w = map ? map.indexOf(page) : -1;
+  if (w < 0) w = page >= S.romBase ? 0 : page === 5 ? 1 : page === 2 ? 2 : 3;
+  return (w << PAGE_SHIFT) | (off & (PAGE - 1));
+}
+// цепочка меток: пользовательская → функция ИИ → символы (sjasmplus/ПЗУ/sysvars) → авто
+export function labelPhys(phys) {
+  const u = P.ann.labels.get(phys);
+  if (u) return u;
+  const fn = P.ann.fnName(phys);
+  if (fn) return fn;
+  const s = S.symbols.label(phys >> PAGE_SHIFT, logicalAddr(phys >> PAGE_SHIFT, phys & (PAGE - 1)));
+  if (s) return s;
+  return S.autoLabels.get(phys) || null;
+}
+export function label(page, addr, map = null) {
+  const phys = physOf(page, addr);
+  const u = P.ann.labels.get(phys);
+  if (u) return u;
+  const fn = P.ann.fnName(phys);
+  if (fn) return fn;
+  const s = S.symbols.label(page, map ? logicalAddr(page, addr, map) : addr);
+  if (s) return s;
+  return S.autoLabels.get(phys) || null;
+}
+export const labelFor = map => addr => label(map[addr >> PAGE_SHIFT], addr, map);
+export function decodeAt(addr, map = S.map) {
+  const page = map[addr >> PAGE_SHIFT];
+  return decode(addr, a => S.memAt(page, a));
+}
+export function textAt(addr, map = S.map) { return disText(decodeAt(addr, map), { label: labelFor(map), hexStyle: settings.hexStyle }); }
+export function fmtTokens(d, map = S.map) { return format(d, { label: labelFor(map), hexStyle: settings.hexStyle }); }
+// метка/адрес из выражения: «2:$8000», «R0:$0d6b», «$be80», имя символа/метки
+export function resolveAddr(q, map = S.map) {
+  q = String(q || '').trim();
+  if (!q) return null;
+  const pm = /^(?:(\d+|rom\d+|r\d+|trdos):)?(.+)$/i.exec(q);
+  let page = null, rest = q;
+  if (pm && pm[1] !== undefined) { page = /r|t/i.test(pm[1]) ? (/t/i.test(pm[1]) && S.profile && S.profile.hasTrdos ? S.romBase + (S.profile.romCount || 2) : S.romBase + +pm[1].replace(/\D/g, '')) : +pm[1]; rest = pm[2]; }
+  let addr = null;
+  const s = S.symbols.resolve(rest);
+  if (s) { addr = s.value; page = page ?? (s.pages && s.pages.length === 1 ? s.pages[0] : s.value < 0x4000 ? map[0] : s.value < 0x8000 ? 5 : map[s.value >> PAGE_SHIFT]); }
+  for (const [phys, name] of P.ann.labels) if (name.toLowerCase() === rest.toLowerCase()) { addr = logicalAddr(phys >> PAGE_SHIFT, phys & (PAGE - 1)); page = phys >> PAGE_SHIFT; break; }
+  if (addr === null && /^\$?[0-9a-f]{1,4}$/i.test(rest)) addr = parseInt(rest.replace(/^\$/, ''), 16);
+  if (addr === null) { try { addr = evaluate(rest, { pc: 0, get: n => { const r = resolveAddr(n, map); if (r) return r.addr; throw new Error(T('неизвестно: ') + n); } }); } catch { addr = null; } }
+  if (addr === null) return null;
+  addr &= 0xFFFF;
+  if (page === null) page = addr < 0x4000 ? map[0] : map[addr >> PAGE_SHIFT];
+  return { page, addr };
+}
+
+// ---------- аннотации проекта ----------
+export const P = {
+  ann: new Annotations(),
+  path: null,                 // путь файла проекта на сервере (относительно корня) или null
+  local: true,                // нет файла на сервере → храним в localStorage
+  state: 'saved',             // saved | saving | dirty | error
+  exists: null,               // файл проекта на сервере существует (null — неизвестно / локальное хранение)
+  _timer: null,
+  edits: 0,                   // счётчик правок: ответ загрузки, пришедший после правки, устарел
+  open(snapPath, snapName) {
+    // миграция v1: пользовательские метки/комментарии лежали в zxdbg.user.<имя>
+    this.path = snapPath ? snapPath + '.zxdbg.json' : null;
+    this.local = !this.path;
+    this.ann = new Annotations();
+    this.state = 'saved'; this.exists = null;
+    clearTimeout(this._timer);
+    emit('ann', 0);
+  },
+  async loadRemote() {
+    const path = this.path, edits0 = this.edits;
+    // за время запроса мог смениться проект или пользователь уже что-то поменял — такой ответ не применяем
+    const stale = () => this.path !== path || this.edits !== edits0;
+    if (!path) return this.loadLocal();
+    try {
+      const r = await fetch(fpath(path), { cache: 'no-store' });
+      if (stale()) return false;
+      if (r.ok) { this.ann = Annotations.parse(await r.text()); this.local = false; this.exists = true; this.push(); emit('ann', this.ann.rev); emit('ann-loaded'); emit('ann-state'); return true; }
+      if (r.status === 404) {                 // проекта на сервере ещё нет: новый проект, храним на сервере
+        this.local = false; this.exists = false; emit('ann-state');
+        const fromLocal = this.loadLocal();   // могла остаться копия в браузере с запуска без сервера
+        if (fromLocal) this.markDirty();      // → переносим на сервер
+        return fromLocal;
+      }
+    } catch { /* сервер недоступен (открыто с диска) — храним в браузере */ }
+    this.local = true;
+    return this.loadLocal();
+  },
+  loadLocal() {
+    try {
+      const t = localStorage.getItem('zxdbg.project.' + (this.path || S.snapName));
+      if (t) { this.ann = Annotations.parse(t); this.push(); emit('ann', this.ann.rev); return true; }
+    } catch { /* повреждено — начинаем с чистого листа */ }
+    return false;
+  },
+  markDirty() {
+    this.edits++;
+    this.state = 'dirty';
+    emit('ann-state');
+    if (this._timer) return;
+    this._timer = setTimeout(() => { this._timer = null; this.save(); }, 700);
+  },
+  async save() {
+    const text = this.ann.toJSON();
+    if (this.local) { localStorage.setItem('zxdbg.project.' + (this.path || S.snapName), text); this.state = 'saved'; emit('ann-state'); return true; }
+    this.state = 'saving'; emit('ann-state');
+    try {
+      const r = await fetch('/api/annotations', { method: 'POST', headers: { 'Content-Type': 'application/json' }, body: JSON.stringify({ path: this.path, text }), keepalive: true });
+      const j = await r.json().catch(() => ({}));
+      if (!r.ok || !j.ok) throw new Error(j.error || ('HTTP ' + r.status));
+      this.state = 'saved'; this.exists = true; emit('ann-state'); return true;
+    } catch (e) {
+      this.state = 'error'; emit('ann-state'); toast(T('проект не сохранён: ') + e.message + T(' (храню локально)'), true);
+      try { localStorage.setItem('zxdbg.project.' + (this.path || S.snapName), text); } catch { /* квота */ }
+      return false;
+    }
+  },
+  // отправить аннотации в worker (метки → символы; остальное — для листинга/экспорта/анализа)
+  push() {
+    const A = this.ann;
+    send('ann', { labels: [...A.labels].map(([phys, name]) => ({ phys, name })), comments: [...A.comments], code: [...A.code], data: [...A.data],
+      functions: [...A.functions].map(([phys, f]) => ({ phys, ...f })), vars: [...A.vars].map(([phys, v]) => ({ phys, ...v })) }).catch(() => {});
+  },
+};
+export function annChanged() { P.push(); P.markDirty(); scheduleAnalysis(); }
+// импорт меток (EQU/sym/SLD/skool) в аннотации
+export function importLabels(list, romBase = S.romBase) {
+  let n = 0;
+  for (const l of list) {
+    if (!(l.value >= 0) || l.value > 0xFFFF) continue;                 // имена без значения (EQU от другого имени) — пропускаем
+    const off = l.value & (PAGE - 1);
+    const pages = l.pages && l.pages.length ? l.pages : l.value < 0x4000 ? [romBase] : l.value < 0x8000 ? [5] : [S.map[l.value >> PAGE_SHIFT]];
+    for (const p of pages) { try { P.ann.setLabel((p << PAGE_SHIFT) | off, l.name); n++; } catch { /* негодное имя */ } }
+  }
+  annChanged();
+  return n;
+}
+
+// ---------- всплывающие элементы ----------
+let tipTimer = null, menuEl = null;
+export function showTip(html, x, y) {
+  const t = $('#tooltip');
+  t.innerHTML = html;
+  t.classList.remove('hidden');
+  const r = t.getBoundingClientRect();
+  let px = x + 14, py = y + 18;
+  if (px + r.width > innerWidth - 8) px = x - r.width - 10;
+  if (py + r.height > innerHeight - 8) py = y - r.height - 10;
+  t.style.left = Math.max(4, px) + 'px'; t.style.top = Math.max(4, py) + 'px';
+}
+export function hideTip() { $('#tooltip').classList.add('hidden'); }
+export function tipLater(fn, delay = 220) { clearTimeout(tipTimer); tipTimer = setTimeout(() => { tipTimer = null; fn(); }, delay); }
+export function cancelTip() { clearTimeout(tipTimer); tipTimer = null; hideTip(); }
+
+export function showMenu(items, x, y, opts = {}) {
+  hideMenu();
+  const m = h('div.menu');
+  for (const it of items) {
+    if (!it) continue;
+    if (it.sep) { m.append(h('div.sep')); continue; }
+    if (it.hd) { m.append(h('div.hd', { text: it.hd })); continue; }
+    if (it.sugg) { m.append(h('div.sugg', { on: { mousedown: ev => { ev.preventDefault(); it.on && it.on(); } } }, h('span', { text: it.sugg }), h('span', { text: it.sub || '' }))); continue; }
+    const d = h('div.it' + (it.danger ? ' danger' : '') + (it.sel ? ' sel' : ''), { on: { click: ev => { hideMenu(); it.on && it.on(ev); } } },
+      it.check !== undefined ? h('input', { type: 'checkbox', checked: it.check, disabled: true }) : null,
+      it.sw ? h('span.sw', { style: { background: it.sw } }) : null,
+      it.icon ? h('span.mi', { html: icon(it.icon, 14) }) : null,
+      h('span', { text: it.label }), it.key ? h('span.k', { text: it.key }) : null);
+    m.append(d);
+  }
+  document.body.append(m);
+  m.addEventListener('contextmenu', ev => ev.preventDefault());       // правый клик по открытому меню — без системного
+  menuEl = m;
+  m.style.left = '0px'; m.style.top = '0px';
+  const r = m.getBoundingClientRect();
+  m.style.left = Math.max(4, Math.min(x, innerWidth - r.width - 8)) + 'px';
+  m.style.top = Math.max(4, Math.min(y, innerHeight - r.height - 8)) + 'px';
+  return m;
+}
+export function hideMenu() { if (menuEl) { menuEl.remove(); menuEl = null; } }
+document.addEventListener('pointerdown', e => { if (menuEl && !menuEl.contains(e.target)) hideMenu(); }, true);
+document.addEventListener('pointermove', () => hideTip(), { passive: true });
+addEventListener('blur', hideMenu);
+
+export function toast(text, kind = '') {
+  const t = h('div.toast' + (kind ? ' ' + kind : ''), { text });
+  $('#toasts').append(t);
+  setTimeout(() => { t.style.opacity = '0'; setTimeout(() => t.remove(), 300); }, kind === 'err' ? 6000 : 3200);
+  return t;
+}
+export function modal(title, build, wide = false) {
+  const box = $('#modal-box');
+  box.innerHTML = '';
+  box.classList.toggle('wide', !!wide);
+  box.append(h('h3', { text: title }));
+  let onClose = null;
+  const api = {
+    close: () => { $('#modal').classList.add('hidden'); if (onClose) onClose(); },
+    onClose: fn => { onClose = fn; },
+  };
+  build(box, api);
+  $('#modal').classList.remove('hidden');
+  $('#modal').onclick = e => { if (e.target.id === 'modal') api.close(); };
+  return api;
+}
+export function closeModal() { $('#modal').classList.add('hidden'); }
+export function prompt2(title, initial, onOk, placeholder = '') {
+  return modal(title, (box, api) => {
+    const inp = h('input', { type: 'text', value: initial || '', placeholder, style: { width: '100%' }, spellcheck: 'false' });
+    box.append(inp);
+    box.append(h('div.btns', {}, h('button', { text: T('Отмена'), on: { click: () => api.close() } }), h('button.pri', { text: 'OK', on: { click: () => { api.close(); onOk(inp.value); } } })));
+    inp.onkeydown = e => { if (e.key === 'Enter') { api.close(); onOk(inp.value); } if (e.key === 'Escape') api.close(); };
+    setTimeout(() => { inp.focus(); inp.select(); }, 0);
+  });
+}
+
+// ---------- загрузка ----------
+export const fpath = p => '/files/' + p.split('/').map(encodeURIComponent).join('/');
+async function fetchBin(url) { const r = await fetch(url, { cache: 'no-store' }); if (!r.ok) throw new Error(`${url}: HTTP ${r.status}`); return r.arrayBuffer(); }
+async function fetchText(url) { const r = await fetch(url, { cache: 'no-store' }); if (!r.ok) throw new Error(`${url}: HTTP ${r.status}`); return r.text(); }
+export let config = {};
+export async function loadConfig() { try { config = await (await fetch('/api/config')).json(); } catch { config = { roms: {} }; } return config; }
+
+export async function loadRomSet(cfg) {
+  const roms = {};
+  await Promise.all(Object.entries((cfg && cfg.roms) || {}).map(async ([id, url]) => { try { roms[id] = await fetchBin(url); } catch { /* нет файла */ } }));
+  return roms;
+}
+// загрузить снапшот: data (ArrayBuffer) или path (относительно корня сервера); sym/lst — текст или путь
+export async function loadSnapshot({ name, data = null, path = null, sym = null, lst = null, symPath = null, lstPath = null }) {
+  const [s, l] = await Promise.all([
+    sym !== null ? sym : symPath ? fetchText(fpath(symPath)).catch(() => null) : null,
+    lst !== null ? lst : lstPath ? fetchText(fpath(lstPath)).catch(() => null) : null,
+  ]);
+  const d = data || await fetchBin(fpath(path));
+  const r = await send('load', { name, data: d, sym: s, lst: l }, true);
+  // память и регистры приходят следующим сообщением (state) — ждём его: листинг сопоставляется с памятью
+  await Promise.race([new Promise(res => { const off = on('state', () => { off(); res(); }); }), sleep(2000)]);
+  await afterLoad(name, path, r, s, l);
+  return r;
+}
+async function afterLoad(name, path, r, s, l) {
+  S.snapName = name; S.snapPath = path; S.loaded = true; S.autoLabels = new Map(); S.analysis = null; S.lastStopPc = -1;
+  S.journal = null;
+  if (s) S.symbols.loadSym(s); else { S.symbols.list = S.symbols.list.filter(x => x.sys); S.symbols.reindex(); }
+  if (l) { try { S.symbols.loadLst(l, S.memFlat(), S.ramPages); } catch (e) { console.warn(e); } } else { S.symbols.lst = []; S.symbols.haveLst = false; }
+  if (r.switched && r.profile) toast(T("модель машины: {0}", (r.profile.name)));
+  P.open(path, name);
+  P.loadRemote();
+  P.push();
+  $('#drop-file')?.classList.add('hidden');
+  emit('load', { name, path, ...r });
+  toast(T("загружен {0}: PC={1}{2}{3}", (name), (hex(r.pc)), (r.symCount > 69 ? T(", меток: {0}", (r.symCount - 69)) : ''), (r.lstLines ? T(", строк листинга: {0}", (r.lstLines)) : '')));
+  return r;
+}
+// автоматические «соседи»: demo.sna → demo.sym / demo.lst; для имя_часть.sna — общие имя.sym / имя.lst
+export function siblingCandidates(path) {
+  if (!path) return [];
+  const base = path.replace(/\.[^.]+$/, ''), dir = base.slice(0, base.lastIndexOf('/') + 1), stem = base.slice(dir.length);
+  const out = [];
+  const add = b => { out.push({ symPath: b + '.sym', lstPath: b + '.lst' }); };
+  add(base);
+  if (stem.includes('_')) add(dir + stem.slice(0, stem.indexOf('_')));
+  return out;
+}
+// любые файлы: снапшоты, ленты, диски, символы, листинги, ПЗУ, проекты
+export async function loadFiles(files, opts = {}) {
+  const list = [...files];
+  const rd = f => new Promise((res, rej) => { const fr = new FileReader(); fr.onload = () => res(fr.result); fr.onerror = () => rej(new Error(T('не читается ') + f.name)); fr.readAsArrayBuffer(f); });
+  const txt = async f => new TextDecoder().decode(await rd(f));
+  const kindOf = async f => { const buf = await rd(f); try { return { kind: detectFormat(f.name, new Uint8Array(buf)), buf }; } catch { return { kind: null, buf }; } };
+  try {
+    const items = await Promise.all(list.map(kindOf));
+    const pick = k => items.filter(x => x.kind === k);
+    const snap = pick('sna')[0] || pick('z80')[0];
+    const symF = pick('sym')[0], lstF = pick('lst')[0];
+    if (snap) {
+      await loadSnapshot({ name: list[items.indexOf(snap)].name, data: snap.buf, sym: symF ? await txt(list[items.indexOf(symF)]) : null, lst: lstF ? await txt(list[items.indexOf(lstF)]) : null });
+    } else {
+      if (symF) { const t = await txt(list[items.indexOf(symF)]); await send('sym', { text: t }); S.symbols.loadSym(t); toast(T('метки загружены')); }
+      if (lstF) { const t = await txt(list[items.indexOf(lstF)]); await send('lst', { text: t }); S.symbols.loadLst(t, S.memFlat(), S.ramPages); toast(T('листинг загружен')); }
+    }
+    for (const x of items) {
+      const f = list[items.indexOf(x)];
+      if (x === snap || x === symF || x === lstF) continue;
+      if (x.kind === 'tap' || x.kind === 'tzx') { const r = await send('load', { name: f.name, data: x.buf }, true); toast(T("лента: {0}, блоков {1}", (f.name), (r.tapeInfo.blocks.length))); }
+      else if (x.kind === 'trd' || x.kind === 'scl') { const r = await send('load', { name: f.name, data: x.buf }, true); toast(T("диск: {0}, файлов {1}", (f.name), (r.disk.files.length))); }
+      else if (x.kind === 'rom') { const id = romIdFor(f.name); await send('rom', { id, data: x.buf }); toast(T("ПЗУ: {0} → {1}", (f.name), (id))); }
+      else if (x.kind === 'pok') emit('pok-file', { name: f.name, buf: x.buf });
+      else if (x.kind === 'zxdbg' || x.kind === 'skool' || x.kind === 'sld') emit('ann-file', { name: f.name, kind: x.kind, buf: x.buf });
+      else if (x.kind === 'bin' && opts.loadBin) emit('bin-file', { name: f.name, buf: x.buf });
+    }
+    S.version++; scheduleAnalysis();
+  } catch (e) { toast(T('ошибка загрузки: ') + e.message, 'err'); console.error(e); }
+}
+export function romIdFor(name) {
+  const n = name.toLowerCase();
+  if (/trdos|tr-dos|beta/.test(n)) return 'trdos';
+  if (/128s|plus2|128\.rom$/.test(n)) return '128s';
+  if (/48/.test(n)) return '48';
+  if (/3dos|plus3dos/.test(n)) return '3dos';
+  if (/3basic|plus3/.test(n)) return '3basic';
+  if (/scorp/.test(n)) return 'scorp-svc';
+  if (/128/.test(n)) return '128';
+  return n.replace(/\.[^.]+$/, '');
+}
+
+// сырой бинарник в память: куда — спрашиваем; пишем порциями по 4 КБ, при переходе границы банка — в следующий банк
+export function loadBinToMem(name, u8) {
+  prompt2(T("Загрузить «{0}» ({1} байт) в память по адресу", (name), (u8.length)), '$' + S.pc.toString(16), v => {
+    const r = resolveAddr(v);
+    if (!r) return toast(T('не понял адрес'), 'err');
+    const page = r.page !== null && r.page < S.ramPages ? r.page : S.map[3];
+    let off = r.addr & (PAGE - 1), pos = 0, pg = page;
+    while (pos < u8.length) {
+      const n = Math.min(4096, u8.length - pos, PAGE - off);
+      send('poke', { page: pg, addr: off, bytes: Array.from(u8.subarray(pos, pos + n)) }).catch(e => toast(e.message, 'err'));
+      pos += n; off = 0; pg = pg + 1 < S.ramPages ? pg + 1 : pg;
+    }
+    toast(T("{0}: {1} байт → {2}:${3}", (name), (u8.length), (pageShort(page)), ((r.addr & (PAGE - 1)).toString(16).padStart(4, '0'))));
+  }, T('$8000, 2:$c000, имя метки'));
+}
+
+// ---------- сохранение ----------
+export function download(name, data, type = 'application/octet-stream') {
+  const a = document.createElement('a');
+  a.href = URL.createObjectURL(new Blob([data], { type }));
+  a.download = name;
+  a.click();
+  setTimeout(() => URL.revokeObjectURL(a.href), 8000);
+}
+export async function saveSna() {
+  const r = await send('save', {}, true);
+  download((S.snapName || 'snapshot').replace(/\.(sna|z80)$/i, '') + '.dbg.sna', r.data);
+  toast(T('SNA сохранён'));
+}
+export async function saveZ80(full = false) {
+  const r = await send('savez80', { full }, true);
+  download((S.snapName || 'snapshot').replace(/\.(sna|z80)$/i, '') + '.dbg.z80', r.data);
+  toast(T('.z80 сохранён') + (full ? T(' (все банки)') : ''));
+}
+
+// ---------- аудио ----------
+let audioCtx = null, audioGain = null, audioQueue = [], audioScheduled = 0;
+export function ensureAudio() {
+  if (!settings.sound) return;
+  if (!audioCtx) { audioCtx = new (window.AudioContext || window.webkitAudioContext)(); audioGain = audioCtx.createGain(); audioGain.gain.value = settings.volume * 0.5; audioGain.connect(audioCtx.destination); }
+  if (audioCtx.state === 'suspended') audioCtx.resume();
+}
+export function setVolume(v) { settings.volume = v; if (audioGain) audioGain.gain.value = v * 0.5; }
+export function pushAudio(buf) {
+  if (!settings.sound || !audioCtx) return;
+  audioQueue.push(new Float32Array(buf));
+  if (audioQueue.length > 8) audioQueue.splice(0, audioQueue.length - 8);
+  while (audioQueue.length) {
+    const src = audioCtx.createBufferSource();
+    const b = audioCtx.createBuffer(1, audioQueue[0].length, SR);
+    b.copyToChannel(audioQueue.shift(), 0);
+    src.buffer = b; src.connect(audioGain);
+    const now = audioCtx.currentTime;
+    if (audioScheduled < now) audioScheduled = now + 0.03;
+    src.start(audioScheduled);
+    audioScheduled += b.duration;
+    if (audioScheduled - now > 0.25) break;
+  }
+}
+
+// ---------- запуск ----------
+export async function boot() {
+  worker = new Worker(new URL('../worker.js', import.meta.url), { type: 'module' });
+  worker.onmessage = e => handleMsg(e.data);
+  worker.onerror = e => {
+    console.error(e); toast(T('ошибка worker: ') + e.message, 'err');
+    // все ожидающие ответы запросы — с ошибкой, иначе интерфейс висит на обещаниях, которые никогда не исполнятся
+    for (const p of pending.values()) p.reject(new Error(T('worker остановлен: ') + e.message));
+    pending.clear();
+  };
+  applySettings();
+  const cfg = await loadConfig();
+  const roms = await loadRomSet(cfg);
+  const r = await send('init', { roms, profile: settings.profileId || 's128', autoModel: !settings.profileId, lang: getLang() });   // без сохранённой модели её выбирает снимок
+  if (r.profile) { S.profile = r.profile; S.romBase = r.profile.romBase; S.ramPages = r.profile.ramPages; S.frameT = r.profile.frameT; S.lines = r.profile.lines; S.screenLine = r.profile.screenLine; S.symbols.setRomPages([S.romBase]); }
+  S.models = (await send('machine', { model: 'list' }).catch(() => ({ models: [] }))).models;
+  return { cfg, roms };
+}
+export { decode, format, disText, PAGE, PAGE_SHIFT, W, H };
+window.zxdbg = S; window.zxdbgP = P;
+window.zxdbgSend = send;

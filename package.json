@@ -1,0 +1,16 @@
+{
+  "name": "zxdbg",
+  "version": "1.0.0",
+  "description": "ZX Spectrum disassembler and debugger in the browser: Z80 core, reverse debugging, static analysis, AI assistant",
+  "type": "module",
+  "license": "MIT",
+  "homepage": "https://github.com/LazyInvestor/zxdbg#readme",
+  "repository": { "type": "git", "url": "https://github.com/LazyInvestor/zxdbg.git" },
+  "keywords": ["zx-spectrum", "z80", "disassembler", "debugger", "emulator", "reverse-engineering"],
+  "engines": { "node": ">=18" },
+  "scripts": {
+    "start": "python3 server.py",
+    "test": "bash test/run.sh",
+    "check": "node tools/i18n.mjs check"
+  }
+}

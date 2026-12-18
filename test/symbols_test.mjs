@@ -1,0 +1,45 @@
+// Символы sjasmplus на тестовой фикстуре: .sym, .lst, привязка строк листинга и меток к банкам по памяти.
+// Регрессы: банк строки с нулями или одним байтом (ds, db 0) определялся по первому попавшемуся банку,
+// метка с комментарием в той же строке не получала банк.
+import { Symbols } from '../js/symbols.js';
+import { Spectrum } from '../js/machine.js';
+import { PAGE } from '../js/consts.js';
+import { ROM128, SNA, SYM, LST, sym } from './lib/res.mjs';
+let fails = 0;
+const ok = (c, msg) => { console.log((c ? '  ok   ' : '  FAIL ') + msg); if (!c) fails++; };
+const A = sym();
+const m = new Spectrum('s128', ROM128());
+m.loadSNA(SNA());
+const S = new Symbols();
+const nSym = S.loadSym(SYM());
+ok(nSym >= 30, `sym: ${nSym} меток`);
+for (const n of ['START', 'MAIN', 'mix8', 'FRAME_WAIT', 'FAR_CALL', 'SETBANK3', 'AY_REG', 'BEAT', 'IM2HANDLER', 'B0_TITLE', 'B3_NOISE', 'VECTORS', 'framectr', 'tick', 'curbank3']) {
+  const s = S.resolve(n);
+  ok(!!s && s.value === A[n], `${n} = $${s ? s.value.toString(16) : '?'} (ожидалось $${A[n].toString(16)})`);
+}
+ok(S.resolve('KSTATE')?.value === 0x5C00 && S.resolve('KSTATE').sys, 'системные переменные: KSTATE = $5C00');
+const nLst = S.loadLst(LST(), m.mem);
+ok(nLst > 2000, `lst: ${nLst} строк`);
+const withBytes = S.lst.filter(l => l.bytes.length);
+const noPage = withBytes.filter(l => l.page < 0);
+ok(withBytes.length > 2000 && noPage.length === 0, `строк с байтами ${withBytes.length}, без банка ${noPage.length}`);
+const hist = {}; for (const l of withBytes) hist[l.page] = (hist[l.page] || 0) + 1;
+ok([0, 1, 2, 3, 4].every(p => hist[p] > 0) && [5, 6, 7].every(p => !hist[p]), `строки по банкам ${JSON.stringify(hist)} (код и таблицы в банках 0-4)`);
+const want = { START: [2], mix8: [2], BEAT: [2], IM2HANDLER: [2], VECTORS: [2], framectr: [2], LINE_TAB: [2], BYTES_TAB: [2], B0_TITLE: [0], B1_TAB: [1], B3_NOISE: [3], B4_TAB: [4] };
+for (const [n, pg] of Object.entries(want)) { const s = S.resolve(n); ok(!!s && !!s.pages && s.pages.join() === pg.join(), `банк метки ${n}: ${s && s.pages}`); }
+ok(S.label(2, A.BEAT) === 'BEAT' && S.label(0, 0xC000) === 'B0_TITLE' && S.label(3, 0xC000) === 'B3_NOISE' && S.label(1, 0xC000) === 'B1_TAB' && S.label(4, 0xC000) === 'B4_TAB', 'label(): BEAT в банке 2; по $C000 в банках 0/1/3/4 — четыре разных метки');
+ok(S.resolve('STACK').pages === null && S.resolve('ATTRS').pages[0] === 5, 'константы: STACK без банка, ATTRS — банк 5 (окно $4000)');
+// строка листинга по физическому адресу: файл, номер строки, байты
+const l = S.srcAt.get(2 * PAGE + (A.mix8 & 0x3FFF));
+ok(!!l && l.file === 'zxtest.asm' && l.bytes[0] === 0x01 && /ld bc, \$0800/.test(l.text) && l.page === 2, `srcAt(mix8): ${l && l.file}:${l && l.line} «${l && l.text.trim().slice(0, 30)}»`);
+ok(S.lstFiles.join() === 'zxtest.asm' && S.haveLst, `файлы листинга: ${S.lstFiles.join()}`);
+// строки, чьи байты совпали с памятью в текущей карте [rom, 5, 2, 3]
+const ml = [...S.matchedLines([8, 5, 2, 3], m.mem)];
+ok(ml.length > 600 && ml.some(([a, x]) => a === A.mix8 && x.bytes.length === 3), `matchedLines: ${ml.length} строк карты`);
+// после правки памяти строка перестаёт совпадать
+const ph = m.phys(0x80E3), save = m.mem[ph];
+m.mem[ph] ^= 0xFF;
+ok(![...S.matchedLines([8, 5, 2, 3], m.mem)].some(([a]) => a === A.mix8), 'изменённый байт: строка mix8 больше не совпадает с памятью');
+m.mem[ph] = save;
+console.log(fails ? `symbols: ${fails} FAIL` : 'symbols: ok');
+process.exit(fails ? 1 : 0);

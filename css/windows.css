@@ -1,0 +1,86 @@
+/* windows.css — оконная система: докер (вкладки, сплиты, разделители) и плавающие окна (перетаскивание,
+   изменение размера, прозрачность, закрепление поверх, привязка к краям). */
+
+#dock, #floats { position: absolute; inset: 0; }
+#floats { pointer-events: none; z-index: 40; }
+#floats > * { pointer-events: auto; }
+#workspace.empty-msg::after { content: 'Перетащите сюда файл снапшота — или откройте окно через меню «Окно»'; position: absolute; inset: 0; display: flex; align-items: center; justify-content: center; color: var(--dim); font-size: 15px; pointer-events: none; }
+
+/* ---------- панель дока ---------- */
+.pane {
+  position: absolute; display: flex; flex-direction: column; min-width: 80px; min-height: 40px;
+  background: color-mix(in srgb, var(--panel) 100%, transparent);
+  background: rgb(from var(--panel) r g b / var(--op, 1));
+  border: 1px solid var(--border); border-radius: var(--radius); overflow: hidden;
+  backdrop-filter: blur(12px);
+}
+.pane.focus { border-color: var(--border2); }
+.pane.drag-over { border-color: var(--accent); }
+.tabs { display: flex; align-items: stretch; height: 30px; flex: none; background: rgb(from var(--bg2) r g b / var(--op, 1)); border-bottom: 1px solid var(--border); overflow: visible; position: relative; z-index: 3; }
+.tab {
+  display: flex; align-items: center; gap: 6px; padding: 0 8px 0 10px; max-width: 230px; min-width: 0;
+  border-right: 1px solid var(--border); color: var(--dim); position: relative; cursor: default; flex: 0 1 auto; min-width: 34px;
+  transition: background .12s, color .12s;
+}
+.tab .t { overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+.tab .ic { color: var(--ink, var(--accent)); display: inline-flex; flex: none; }
+.tab .x { opacity: 0; width: 16px; height: 16px; border-radius: 4px; display: inline-flex; align-items: center; justify-content: center; font-size: 12px; flex: none; }
+.tab .x:hover { background: var(--panel3); color: var(--red); }
+.tab:hover { color: var(--text); background: var(--panel2); }
+.tab:hover .x, .tab.on .x { opacity: .75; }
+.tab.on { background: var(--panel); color: var(--text); }
+.tab.on::before { content: ''; position: absolute; left: 0; right: 0; top: 0; height: 2px; background: var(--ink, var(--accent)); }
+.tabs .add { margin-left: auto; width: 28px; height: 28px; align-self: center; margin-right: 2px; color: var(--dim); }
+.tabs button.add { display: inline-flex; align-items: center; justify-content: center; padding: 0; }
+.tabs .add:hover { color: var(--accent); }
+.pane-body { position: relative; flex: 1; min-height: 0; overflow: hidden; }
+.pane-body > .view { position: absolute; inset: 0; display: flex; flex-direction: column; }
+.splitter { position: absolute; z-index: 12; }
+.splitter.h { width: 5px; margin-left: -3px; cursor: col-resize; } .splitter.v { height: 5px; margin-top: -3px; cursor: row-resize; }
+.splitter::after { content: ''; position: absolute; background: var(--border2); border-radius: 2px; opacity: 0; transition: opacity .15s; }
+.splitter.h::after { left: 1px; top: 30%; bottom: 30%; width: 3px; } .splitter.v::after { top: 1px; left: 30%; right: 30%; height: 3px; }
+.splitter:hover::after, .splitter.drag::after { opacity: .9; }
+
+/* ---------- плавающее окно ---------- */
+.fwin {
+  position: absolute; display: flex; flex-direction: column; min-width: 180px; min-height: 100px;
+  background: var(--panel);
+  background: rgb(from var(--panel) r g b / var(--op, 1));
+  border: 1px solid var(--border2); border-radius: var(--radius); box-shadow: var(--shadow); overflow: hidden;
+  backdrop-filter: blur(14px); opacity: var(--fade, 1);
+  animation: fwin-in .14s ease-out;
+}
+@keyframes fwin-in { from { transform: scale(.97); opacity: 0; } }
+.fwin.max { border-radius: 0; border: 0; }
+.fwin.max .res { display: none; }
+.fwin-head { display: flex; align-items: center; gap: 6px; height: 30px; padding-left: 10px; flex: none; background: rgb(from var(--bg2) r g b / var(--op, 1)); border-bottom: 1px solid var(--border); cursor: default; position: relative; }
+.fwin-head .ic { color: var(--ink, var(--accent)); display: inline-flex; }
+.fwin-head .t { color: var(--dim); overflow: hidden; text-overflow: ellipsis; white-space: nowrap; flex: 1; }
+.fwin.focus .fwin-head .t { color: var(--text); }
+.fwin.focus { border-color: var(--accent-dim); }
+.fwin-head button { height: 20px; width: 22px; padding: 0; font-size: 12px; color: var(--dim); display: inline-flex; align-items: center; justify-content: center; }
+.fwin-head button:hover { color: var(--text); }
+.fwin-head button.on { color: var(--accent); }
+.fwin-body { position: relative; flex: 1; min-height: 0; overflow: hidden; }
+.fwin-body > .view { position: absolute; inset: 0; display: flex; flex-direction: column; }
+.fwin .res { position: absolute; z-index: 5; }
+.res.n { top: -3px; left: 8px; right: 8px; height: 6px; cursor: ns-resize; } .res.s { bottom: -3px; left: 8px; right: 8px; height: 6px; cursor: ns-resize; }
+.res.w { left: -3px; top: 8px; bottom: 8px; width: 6px; cursor: ew-resize; } .res.e { right: -3px; top: 8px; bottom: 8px; width: 6px; cursor: ew-resize; }
+.res.nw { top: -3px; left: -3px; width: 12px; height: 12px; cursor: nwse-resize; } .res.ne { top: -3px; right: -3px; width: 12px; height: 12px; cursor: nesw-resize; }
+.res.sw { bottom: -3px; left: -3px; width: 12px; height: 12px; cursor: nesw-resize; } .res.se { bottom: -3px; right: -3px; width: 12px; height: 12px; cursor: nwse-resize; }
+.fwin.max .fwin-head { cursor: default; }
+.op-pop { position: absolute; z-index: 220; right: 6px; top: 32px; padding: 8px 10px; background: var(--panel3); border: 1px solid var(--border2); border-radius: 8px; box-shadow: var(--shadow); display: flex; align-items: center; gap: 8px; font-size: 11.5px; }
+.op-pop input { width: 120px; }
+
+/* ---------- перетаскивание ---------- */
+.drag-ghost { position: fixed; z-index: 900; pointer-events: none; transform: translate(-50%, -140%); }
+.drag-ghost .tab { height: 28px; box-shadow: var(--shadow); background: var(--panel); border: 1px solid var(--border2); border-radius: 6px; color: var(--text); }
+.drop-zone { position: absolute; z-index: 20; background: var(--accent-bg); border: 2px solid var(--accent); border-radius: var(--radius); opacity: 0; transition: opacity .1s; pointer-events: none; }
+.drop-zone.on { opacity: 1; }
+.snap-preview { position: absolute; z-index: 35; background: var(--accent-bg); border: 2px dashed var(--accent); border-radius: var(--radius); pointer-events: none; transition: all .1s; }
+body.dragging, body.dragging * { cursor: grabbing !important; }
+body.resizing, body.resizing * { user-select: none !important; }
+body.resizing { cursor: inherit; }
+
+/* ---------- прозрачность ---------- */
+#dock, #floats { --op: 1; }

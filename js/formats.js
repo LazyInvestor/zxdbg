@@ -1,0 +1,713 @@
+import { T } from './i18n.js';
+// Форматы файлов ZX Spectrum: лента (TAP/TZX → поток импульсов), диски (TRD/SCL),
+// читы (POK), определение формата и сборка Z80-снапшота. Чистый ES-модуль: без DOM,
+// без Node-API, единственный импорт — ./consts.js. Вёрстка сверена с исходниками:
+//   TRD: fuse peripherals/disk/trdos.c (trdos_read_spec/trdos_read_dirent) — каталог
+//        (имя 0-7, тип 8, param1 9-10, param2 11-12, длина в секторах 13, сектор 14,
+//        дорожка 15) и системный сектор (225 первый свободный сектор, 226 дорожка,
+//        227 тип диска, 228 число файлов, 229-230 свободные сектора, 231 id=0x10,
+//        244 удалённые, 245-252 метка); линейный образ: смещение = (дорожка*16+сектор-1)*256
+//        (UnrealSpeccyP devices/fdd/fdd_trd.cpp: cyl=pos/32, side=(pos/16)&1).
+//   SCL: UnrealSpeccyP devices/fdd/fdd_scl.cpp (ReadScl/WriteScl): 'SINCLAIR', число файлов
+//        (байт 8), записи по 14 байт (= первые 14 байт каталога TRDOS), данные подряд,
+//        в конце контрольная сумма u32 LE по всем байтам. (Задание упоминало 0x00 и
+//        16-байтные списки секторов — в реальном формате их нет.)
+//   TZX: libspectrum tzx_read.c — поля блоков 0x10..0x5A (в 0x11 после «one pulse» идёт
+//        число пилотных импульсов u16, а длительности в µs; 0x18 CSW: u32 размер, внутри
+//        пауза/частота 24 бит/сжатие/число импульсов; 0x15: TSP, пауза, биты, длина u24).
+//   Z80: спецификация z80-format.html (rk.nvg.ntnu.no) и libspectrum z80.c; сжатие блоков —
+//        RLE «ED ED <число> <байт>» (не deflate/zlib); страницы 3-10 = ОЗУ 0-7, для 48K —
+//        страницы 4,5,8 = $8000,$C000,$4000 (Fuse) или цельный блок. makeZ80 оставлен для
+//        round-trip теста; приложение пишет снапшоты через Spectrum.saveZ80.
+import { PAGE } from './consts.js';
+
+const le16 = (u8, o) => u8[o] | u8[o + 1] << 8;
+const str = (u8, o, n) => { let s = ''; for (let i = 0; i < n; i++) s += String.fromCharCode(u8[o + i]); return s; };
+const clean = s => s.replace(/[\x00\s]+$/, '').replace(/[\x00-\x1f]/g, '?');
+const hx = v => '0x' + v.toString(16).toUpperCase();
+
+// стандартные тактовые durations ROM-загрузчика (3.5 МГц)
+const PILOT_T = 2168, SYNC1_T = 667, SYNC2_T = 735, BIT0_T = 855, BIT1_T = 1710;
+const PILOT_HDR = 8071, PILOT_DAT = 3223;       // по заданию (libspectrum: 8063/3223, USP: 8064)
+const T_MS = 3500;                              // тактов в мс (3.5 МГц)
+const PAUSE_T = 1000 * T_MS;                    // пауза между блоками TAP: 1 c
+const HDR_TYPES = ['Program', 'Числовой массив', 'Символьный массив', 'Байты'];
+const us2t = v => Math.round(v * 3.5);          // мкс → такты (TZX)
+
+// декод 17-байтного заголовка BASIC: тип, имя, длина, param1, param2
+function _hdrInfo(b) {
+  const typeCode = b[0], param1 = le16(b, 13), param2 = le16(b, 15);
+  return { typeCode, name: clean(str(b, 1, 10)), length: le16(b, 11), param1, param2,
+           start: typeCode === 3 ? param1 : 0 };
+}
+// итоговая проверка: XOR флага и данных должен дать 0
+function _parity(flag, body, crc) {
+  let x = flag; for (let i = 0; i < body.length; i++) x ^= body[i];
+  return x === crc;
+}
+
+// ---------- TAP ----------
+
+// последовательность [len:u16][flag:u8][data len-1] → нормализованные блоки
+export function parseTAP(u8) {
+  const out = [];
+  let p = 0, prevHeader = -1;
+  while (p + 2 <= u8.length) {
+    const len = le16(u8, p);
+    if (len === 0) break;                                  // нулевая длина — конец
+    if (p + 2 + len > u8.length) throw new Error(T("TAP: оборванный блок на смещении {0}", (p)));
+    const flag = u8[p + 2];
+    const raw = u8.slice(p + 3, p + 2 + len);              // данные + КС
+    const body = raw.subarray(0, raw.length - 1);
+    const hdr = flag === 0 && body.length === 17;
+    const blk = {
+      index: out.length, type: hdr ? 'header' : 'data', flag, name: '', typeCode: -1,
+      start: 0, length: body.length, param1: 0, param2: 0, crc: raw[raw.length - 1],
+      wire: u8.slice(p + 2, p + 2 + len),                  // что реально идёт в ленту: флаг + данные + КС
+      parityOk: _parity(flag, body, raw[raw.length - 1]), data: body, offset: p,
+    };
+    if (hdr) { Object.assign(blk, _hdrInfo(body), { typeCode: body[0] }); prevHeader = blk.index; }
+    else if (prevHeader >= 0) blk.headerIndex = prevHeader;
+    blk.text = _blockText(blk);
+    out.push(blk);
+    p += 2 + len;
+  }
+  return out;
+}
+
+// ---------- TZX 1.20 ----------
+
+// разбор блоков TZX (поля по tzx_read.c); каждый блок получает русское описание .text
+export function parseTZX(u8) {
+  if (u8.length < 10 || str(u8, 0, 7) !== 'ZXTape!') throw new Error(T('TZX: нет сигнатуры ZXTape!'));
+  if (u8[7] !== 0x1a) throw new Error(T('TZX: нет маркера 0x1A после сигнатуры'));
+  const out = [];
+  let p = 10;
+  const need = n => { if (p + n > u8.length) throw new Error(T("TZX: оборванный блок на смещении {0}", (p))); };
+  const b8 = () => { need(1); return u8[p++]; };
+  const b16 = () => { need(2); const v = le16(u8, p); p += 2; return v; };
+  const b24 = () => { need(3); const v = u8[p] | u8[p + 1] << 8 | u8[p + 2] << 16; p += 3; return v; };
+  const b32 = () => { need(4); const v = (u8[p] | u8[p + 1] << 8 | u8[p + 2] << 16 | u8[p + 3] << 24) >>> 0; p += 4; return v; };
+  const bytes = n => { need(n); const s = u8.slice(p, p + n); p += n; return s; };
+  const txt = n => str(bytes(n), 0, n);
+  const jumpOf = v => v >= 32768 ? v - 65536 : v;          // 0x23 — знаковое смещение
+  const normWire = (wire, bits) => {                        // «0 бит в последнем байте» → байт лишний
+    return !bits && wire.length ? { wire: wire.subarray(0, wire.length - 1), bits: 8 }
+                                 : { wire, bits: Math.min(bits || 8, 8) };
+  };
+  while (p < u8.length) {
+    const id = b8(), offset = p - 1;
+    const blk = { index: out.length, id, offset, type: 'meta', data: null, length: 0 };
+    switch (id) {
+      case 0x10: {                                        // стандартная скорость (как TAP)
+        blk.pauseMs = b16();
+        const raw = bytes(b16());                         // флаг + данные + КС
+        blk.wire = raw;
+        if (raw.length) {
+          blk.flag = raw[0];
+          blk.data = raw.subarray(1, raw.length - 1);
+          blk.length = blk.data.length;
+          blk.crc = raw[raw.length - 1];
+          blk.parityOk = _parity(blk.flag, blk.data, blk.crc);
+          if (blk.flag === 0 && blk.data.length === 17) Object.assign(blk, _hdrInfo(blk.data), { typeCode: blk.data[0] });
+        } else { blk.flag = 0; blk.data = raw; blk.crc = 0; blk.parityOk = false; }   // пустой блок — обрыв, но не исключение
+        blk.type = blk.flag === 0 && blk.data?.length === 17 ? 'header' : 'data';
+        break;
+      }
+      case 0x11: {                                        // turbo: pilot,s1,s2,0,1,Nпилот,биты,пауза,len u24
+        blk.pilot = b16(); blk.sync1 = b16(); blk.sync2 = b16(); blk.bit0 = b16(); blk.bit1 = b16();
+        blk.pilotPulses = b16(); blk.bitsLast = b8(); blk.pauseMs = b16();
+        const nb = normWire(bytes(b24()), blk.bitsLast);
+        blk.wire = nb.wire; blk.bitsLast = nb.bits;
+        if (blk.wire.length > 1) {                        // у turbo, как у TAP, есть флаг и байт КС
+          blk.flag = blk.wire[0];
+          blk.data = blk.wire.subarray(1, blk.wire.length - 1);
+          blk.crc = blk.wire[blk.wire.length - 1];
+          blk.length = blk.data.length;
+          blk.parityOk = _parity(blk.flag, blk.data, blk.crc);
+        } else { blk.flag = blk.wire[0] || 0; blk.data = new Uint8Array(0); blk.crc = 0; blk.parityOk = false; }
+        blk.type = 'data';
+        break;
+      }
+      case 0x12: blk.pulseLen = b16(); blk.count = b16(); blk.type = 'tone'; break;
+      case 0x13: { blk.count = b8(); blk.pulses = []; for (let i = 0; i < blk.count; i++) blk.pulses.push(b16()); blk.type = 'pulses'; break; }
+      case 0x14: {                                        // чистые данные: 0,1,биты,пауза,len u24
+        blk.bit0 = b16(); blk.bit1 = b16(); blk.bitsLast = b8(); blk.pauseMs = b16();
+        const nb = normWire(bytes(b24()), blk.bitsLast);
+        blk.data = nb.wire; blk.bitsLast = nb.bits; blk.length = blk.data.length; blk.type = 'pure';
+        break;
+      }
+      case 0x15: {                                        // прямая запись: TSP, пауза, биты, len u24
+        blk.tsp = b16(); blk.pauseMs = b16(); blk.bitsLast = b8();
+        const nb = normWire(bytes(b24()), blk.bitsLast);
+        blk.data = nb.wire; blk.bitsLast = nb.bits; blk.length = blk.data.length; blk.type = 'direct';
+        break;
+      }
+      case 0x18: {                                        // CSW: u32 размер, пауза, Гц 24б, сжатие, импульсы u32, RLE
+        const size = b32();
+        if (size < 10) throw new Error(T('TZX 0x18: слишком короткий блок'));
+        blk.pauseMs = b16();
+        blk.rate = b16() | b8() << 16;
+        blk.compression = b8();
+        blk.pulses = b32();
+        blk.rle = bytes(size - 10);
+        if (blk.compression === 2) throw new Error(T('TZX 0x18: zlib-сжатие CSW не поддерживается'));
+        if (blk.compression !== 1) throw new Error(T("TZX 0x18: неизвестное сжатие {0}", (blk.compression)));
+        blk.type = 'csw';
+        break;
+      }
+      case 0x19: blk.skip = b32(); bytes(blk.skip); break;             // обобщённые данные — пропускаем
+      case 0x20: blk.pauseMs = b16(); blk.type = 'pause'; break;       // пауза (0 = стоп ленты)
+      case 0x21: blk.name = txt(b8()); break;                          // начало группы
+      case 0x22: break;                                                // конец группы
+      case 0x23: blk.jump = jumpOf(b16()); break;                      // относительный переход
+      case 0x24: blk.count = b16(); break;                             // начало цикла
+      case 0x25: break;                                                // конец цикла
+      case 0x26: { const n = b16(); bytes(n * 2); break; }            // CALL: число вызовов и столько же знаковых смещений
+      case 0x27: break;                                                // RETURN
+      case 0x28: { const n = b16(); for (let i = 0; i < n; i++) bytes(b16()); break; }   // SELECT: число пунктов, затем [длина + данные]
+      case 0x2A: bytes(b32()); blk.stop48 = true; break;               // стоп ленты в 48K — пропускаем
+      case 0x2B: bytes(b32()); blk.level = b8() & 1; break;            // установить уровень сигнала
+      case 0x30: blk.label = txt(b8()); break;                         // описание
+      case 0x31: b8(); blk.label = txt(b8()); break;                   // сообщение
+      case 0x32: {                                                     // архивная информация
+        bytes(2);
+        const c = b8(); blk.items = [];
+        for (let i = 0; i < c; i++) blk.items.push([b8(), txt(b8())]);
+        break;
+      }
+      case 0x33: {                                                     // аппаратные типы
+        const c = b8(); blk.items = [];
+        for (let i = 0; i < c; i++) blk.items.push([b8(), b8(), b8()]);
+        break;
+      }
+      case 0x34: bytes(8); break;                          // информация эмулятора (UNVERIFIED: 8 байт по спеке, в tzx_read.c блока нет)
+      case 0x35: blk.label = txt(16); bytes(b32()); break; // свой блок: имя 16 байт + u32 размер
+      case 0x36: b8(); bytes(b32()); break;                // снапшот (UNVERIFIED: формат u8 + размер u32)
+      case 0x5A: bytes(9); break;                          // клей: 'ZXTape!' + версия (всего 64 байта)
+      case 0xEA: bytes(9); break;                          // склейка файлов: сигнатура + версия
+      default: throw new Error(T("TZX: неизвестный блок 0x{0} на смещении {1}", (id.toString(16)), (p - 1)));
+    }
+    blk.text = _blockText(blk);
+    out.push(blk);
+  }
+  return out;
+}
+
+// ---------- описание блоков (по-русски) ----------
+
+function _blockText(b) {
+  switch (b.type) {
+    case 'header': {
+      const t = HDR_TYPES[b.typeCode] ? T(HDR_TYPES[b.typeCode], b.typeCode) : T("тип {0}", b.typeCode);
+      let s = T("заголовок: {0} «{1}», {2} байт", (t), (b.name), (b.length));
+      if (b.typeCode === 3) s += T(", старт {0}", (hx(b.param1)));
+      else if (b.typeCode === 0 && b.param1 > 0 && b.param1 < 10000) s += T(", строка {0}", (b.param1));
+      return s;
+    }
+    case 'data': return T("данные: {0} байт, флаг 0x{1}", (b.length), ((b.flag ?? 0).toString(16).padStart(2, '0').toUpperCase())) +
+      (b.parityOk != null ? (b.parityOk ? T(', КС ок') : T(', ОШИБКА КС')) : '');
+    case 'tone': return T("тон {0} мкс × {1}", (b.pulseLen), (b.count));
+    case 'pulses': return T("импульсы ({0})", (b.count));
+    case 'pure': return T("чистые данные: {0} байт", (b.length));
+    case 'direct': return T("прямая запись: {0} сэмплов", (b.length));
+    case 'csw': return T("CSW: до {0} импульсов, {1} Гц", (b.pulses), (b.rate));
+    case 'pause': return T("пауза {0} мс{1}", (b.pauseMs), (b.pauseMs === 0 ? T(' (стоп ленты)') : ''));
+    case 'group': return T("группа «{0}»", (b.name));
+    default: return b.label ? `«${b.label}»` : b.name ? `«${b.name}»` : T("блок TZX 0x{0}", (b.id?.toString(16)));
+  }
+}
+
+// ---------- класс Tape ----------
+
+// Лента = поток импульсов (полупериодов) в тактах; уровень переключается на границе каждого.
+// Уровень во время паузы — 0. После последнего импульса уровень 0 и done=true.
+export class Tape {
+  constructor(pulses, marks = [], blocks = [], meta = {}, _levels = null) {
+    this.pulses = pulses;
+    this.marks = marks;
+    this.blocks = blocks;
+    this.meta = meta;
+    const n = pulses.length;
+    const starts = this._starts = new Float64Array(n + 1);   // префиксные суммы: начало импульса i
+    for (let i = 0; i < n; i++) starts[i + 1] = starts[i] + pulses[i];
+    this._levels = _levels || Uint8Array.from({ length: n }, (_, i) => i & 1);
+    this._blockAt = blocks.map(b => b.startPulse || 0);
+    this._pos = 0;
+    this._off = 0;                        // абсолютное время, отвечающее starts[0]
+    this._anchor = true;                  // off зафиксирован
+    this._playing = false;
+    this._done = n === 0;
+  }
+  get playing() { return this._playing; }
+  get done() { return this._done; }
+  get pos() { return this._pos; }
+  get block() {                            // текущий блок по позиции (двоичный поиск)
+    const bs = this._blockAt;
+    let lo = 0, hi = bs.length - 1;
+    while (lo < hi) { const m = (lo + hi + 1) >> 1; if (bs[m] <= this._pos) lo = m; else hi = m - 1; }
+    return bs.length ? lo : -1;
+  }
+  // абсолютное время t (такты от сбора машины); не играет → 0
+  levelAt(t) {
+    if (!this._playing || this._done) return 0;
+    if (!this._anchor) { this._off = t - this._starts[this._pos]; this._anchor = true; }
+    const S = this._starts, n = this.pulses.length;
+    if (this._off + S[n] <= t) return this._finish();      // конец ленты — тоже со сдвигом (иначе любая лента короче времени работы машины «кончалась» сразу)
+    const at = this._off + S[this._pos];
+    if (t < at || t - at > 350000) return this._seekTo(t);   // назад или далеко вперёд — поиск
+    let pos = this._pos;
+    while (pos < n && this._off + S[pos + 1] <= t) pos++;    // последовательное продвижение O(1)
+    this._pos = pos;
+    return this._levels[pos];
+  }
+  _seekTo(t) {
+    const S = this._starts, n = this.pulses.length;
+    let lo = 0, hi = n - 1;
+    while (lo < hi) { const m = (lo + hi + 1) >> 1; if (this._off + S[m] <= t) lo = m; else hi = m - 1; }
+    this._pos = lo;
+    return this._levels[lo];
+  }
+  _finish() { this._done = true; this._playing = false; this._pos = this.pulses.length; return 0; }
+  play() { if (this._done) this.rewind(); this._playing = true; this._anchor = false; }
+  pause() { this._playing = false; this._anchor = false; }
+  stop() { this._playing = false; this.rewind(); }
+  rewind() { this._pos = 0; this._off = 0; this._anchor = false; this._done = this.pulses.length === 0; }   // якорь переустановится на первом levelAt
+  startBlock(i) { this.seekBlock(i); this.play(); }
+  seekBlock(i) {                            // перемотка к началу блока i, состояние play/pause сохраняется
+    const b = this.blocks[i];
+    if (!b) return;
+    this._pos = b.startPulse || 0;
+    this._done = false;
+    this._anchor = false;
+  }
+  state() {
+    const off = this._anchor ? this._off : 0;
+    const p = Math.min(this._pos, this.pulses.length);
+    return { playing: this._playing, block: this.block, pos: p, blocks: this.blocks.length,
+             ms: (off + this._starts[p]) / T_MS };
+  }
+  static fromTAP(u8) { return tapeFromTAP(u8); }
+  static fromTZX(u8) { return tapeFromTZX(u8); }
+}
+
+// строим импульсы одного ROM-блока (пилот, синхронизация, биты, терминирующий полутакт)
+function _emit(builder, { pilotT, pilotPulses, sync, sync1 = SYNC1_T, sync2 = SYNC2_T,
+                           data, bitsLast = 8, bit0 = BIT0_T, bit1 = BIT1_T, term, pauseT }) {
+  const { pulse } = builder;
+  for (let i = 0; i < pilotPulses; i++) pulse(pilotT);
+  if (sync) { pulse(sync1); pulse(sync2); }
+  let last = 0;
+  if (data) for (let i = 0; i < data.length; i++) {
+    const nb = i === data.length - 1 ? Math.min(bitsLast || 8, 8) : 8;
+    for (let k = 7; k >= 8 - nb; k--) {
+      const t = (data[i] >> k) & 1 ? bit1 : bit0;
+      pulse(t); pulse(t);
+      last = t;
+    }
+  }
+  if (term && last) pulse(last >> 1);       // терминирующий полутакт после последнего бита
+  builder.pause(pauseT);
+}
+
+// общий конструктор ленты из блоков: блоки получают startPulse, ms и метки начала/конца
+function _buildTape(summaries, meta) {
+  const durs = [], lvls = [], marks = [], out = [];
+  let lvl = 0, tAcc = 0;
+  const builder = {
+    pulse(t) { durs.push(t); lvls.push(lvl); lvl ^= 1; tAcc += t; },
+    pause(t) { if (t > 0) { durs.push(t); lvls.push(0); tAcc += t; } lvl = 1; },
+  };
+  for (const b of summaries) {
+    const startPulse = durs.length, startT = tAcc;
+    b.startPulse = startPulse;
+    _emit(builder, b._timing);
+    delete b._timing;
+    b.ms = (tAcc - startT) / T_MS;
+    marks.push({ t: startPulse, block: b.index, kind: 'start' }, { t: Math.max(durs.length - 1, startPulse), block: b.index, kind: 'end' });
+    out.push(b);
+  }
+  return new Tape(Int32Array.from(durs), marks, out, meta, Uint8Array.from(lvls));
+}
+
+export function tapeFromTAP(u8) {
+  const blocks = parseTAP(u8).map(b => ({ ...b }));
+  for (const b of blocks) {
+    b._timing = {
+      pilotT: PILOT_T, pilotPulses: b.type === 'header' ? PILOT_HDR : PILOT_DAT,
+      sync: true, data: b.wire, term: true, pauseT: PAUSE_T,      // в ленту идёт флаг+данные+КС
+    };
+  }
+  return _buildTape(blocks, { source: 'tap' });
+}
+
+export function tapeFromTZX(u8) {
+  const all = parseTZX(u8);
+  const blocks = [];
+  let idx = 0, stopped = false, guard = 0;
+  for (let j = 0; j < all.length && !stopped; j++) {
+    if (++guard > 100000) throw new Error(T('TZX: слишком много переходов (цикл 0x23?)'));
+    const src = all[j];
+    if (src.id === 0x23) { j += src.jump - 1; continue; }          // относительный переход (следующий = j + jump)
+    const b = { index: idx++, id: src.id, type: src.type, flag: src.flag ?? 0, name: src.name || '',
+                label: src.label || '', start: 0, length: src.length || 0, param1: 0, param2: 0,
+                parityOk: src.parityOk ?? null, data: src.data, offset: src.offset, text: src.text };
+    let timing = null;
+    switch (src.id) {
+      case 0x10: case 0x11: {
+        const std = src.id === 0x10;
+        timing = {
+          pilotT: std ? PILOT_T : us2t(src.pilot),
+          pilotPulses: std ? (src.flag === 0 ? PILOT_HDR : PILOT_DAT) : src.pilotPulses,
+          sync: true,
+          sync1: std ? SYNC1_T : us2t(src.sync1), sync2: std ? SYNC2_T : us2t(src.sync2),
+          data: src.wire, bitsLast: src.bitsLast,          // в ленту идёт флаг+данные+КС
+          bit0: std ? BIT0_T : us2t(src.bit0), bit1: std ? BIT1_T : us2t(src.bit1),
+          term: std,                          // у turbo терминатора нет
+          pauseT: src.pauseMs * T_MS,
+        };
+        if (src.type === 'header') { Object.assign(b, _hdrInfo(src.data), { typeCode: src.data[0] }); }
+        break;
+      }
+      case 0x12: {                            // чистый тон
+        const t = us2t(src.pulseLen);
+        timing = { pilotT: t, pilotPulses: 0, sync: false, data: null, term: false, pauseT: 0 };
+        timing.tone = { t, count: src.count };
+        b.type = 'tone';
+        break;
+      }
+      case 0x13:                              // последовательность импульсов
+        timing = { pilotT: 0, pilotPulses: 0, sync: false, data: null, term: false, pauseT: 0 };
+        timing.tone = { t: 0, count: 0, pulses: src.pulses.map(us2t) };
+        b.type = 'pulses';
+        break;
+      case 0x14:
+        timing = { pilotT: 0, pilotPulses: 0, sync: false, data: src.data, bitsLast: src.bitsLast,
+                   bit0: us2t(src.bit0), bit1: us2t(src.bit1), term: false, pauseT: src.pauseMs * T_MS };
+        b.type = 'pure';
+        break;
+      case 0x15:
+        timing = { pilotT: 0, pilotPulses: 0, sync: false, data: src.data, bitsLast: src.bitsLast,
+                   bit0: us2t(src.tsp), bit1: us2t(src.tsp), term: false, pauseT: src.pauseMs * T_MS };
+        b.type = 'direct';
+        break;
+      case 0x18: {                            // CSW RLE: 0 → экранированные 4 байта u32 LE
+        b.type = 'csw';
+        timing = { pilotT: 0, pilotPulses: 0, sync: false, data: null, term: false, pauseT: src.pauseMs * T_MS };
+        timing.csw = { rle: src.rle, scale: 3500000 / src.rate };
+        break;
+      }
+      case 0x20:
+        b.type = 'pause';
+        timing = { pilotT: 0, pilotPulses: 0, sync: false, data: null, term: false, pauseT: src.pauseMs * T_MS };
+        if (src.pauseMs === 0) stopped = true;                 // 0 мс = стоп ленты
+        break;
+      case 0x2B:
+        timing = { pilotT: 0, pilotPulses: 0, sync: false, data: null, term: false, pauseT: 0, setLevel: src.level };
+        break;
+      case 0x2A: stopped = true; break;      // стоп-в-48K: ленту обрываем (остальное игнорируем)
+      default:                               // мета-блоки времени не занимают
+        b.ms = 0;
+        blocks.push(b);
+        continue;
+    }
+    b._timing = timing;
+    blocks.push(b);
+  }
+  return _buildTapeTZX(blocks, { source: 'tzx', stopped });
+}
+
+// вариант _buildTape с тонами/CSW/уровнем (у 0x12/0x13/0x15/0x18 нестандартная эмиссия)
+function _buildTapeTZX(summaries, meta) {
+  const durs = [], lvls = [], marks = [], out = [];
+  let lvl = 0, tAcc = 0;
+  const pulse = (t, forced) => { durs.push(t); lvls.push(forced != null ? forced : lvl); lvl = (forced != null ? forced : lvl) ^ 1; tAcc += t; };
+  const pause = t => { if (t > 0) { durs.push(t); lvls.push(0); tAcc += t; } lvl = 1; };
+  for (const b of summaries) {
+    const startPulse = durs.length, startT = tAcc;
+    b.startPulse = startPulse;
+    const t0 = b._timing;
+    if (t0) {
+      if (t0.setLevel != null) lvl = t0.setLevel;
+      if (t0.tone?.count && !t0.tone.pulses) for (let i = 0; i < t0.tone.count; i++) pulse(t0.tone.t);
+      if (t0.tone?.pulses) for (const p of t0.tone.pulses) pulse(p);
+      if (t0.csw) {
+        const { rle, scale } = t0.csw;
+        let i = 0;
+        while (i < rle.length) {
+          const v = rle[i++];
+          if (v) pulse(Math.round(v * scale));
+          else {
+            if (i + 4 > rle.length) throw new Error(T('TZX 0x18: оборванный RLE-эскейп'));
+            pulse(Math.round((rle[i] | rle[i + 1] << 8 | rle[i + 2] << 16 | rle[i + 3] << 24) * scale));
+            i += 4;
+          }
+        }
+      }
+      if (t0.pilotPulses) for (let i = 0; i < t0.pilotPulses; i++) pulse(t0.pilotT);
+      if (t0.sync) { pulse(t0.sync1 ?? SYNC1_T); pulse(t0.sync2 ?? SYNC2_T); }
+      if (t0.data) {
+        let last = 0;
+        const single = t0.bit0 === t0.bit1;                     // 0x15: один импульс на бит, уровень = бит
+        for (let i = 0; i < t0.data.length; i++) {
+          const nb = i === t0.data.length - 1 ? Math.min(t0.bitsLast || 8, 8) : 8;
+          for (let k = 7; k >= 8 - nb; k--) {
+            const bit = (t0.data[i] >> k) & 1;
+            const t = bit ? t0.bit1 : t0.bit0;
+            if (single) pulse(t, bit); else { pulse(t); pulse(t); }
+            last = t;
+          }
+        }
+        if (t0.term && last) pulse(last >> 1);
+      }
+      pause(t0.pauseT);
+    }
+    delete b._timing;
+    b.ms = (tAcc - startT) / T_MS;
+    marks.push({ t: startPulse, block: b.index, kind: 'start' }, { t: Math.max(durs.length - 1, startPulse), block: b.index, kind: 'end' });
+    out.push(b);
+  }
+  return new Tape(Int32Array.from(durs), marks, out, meta, Uint8Array.from(lvls));
+}
+
+export function describeTapeBlocks(tape) {
+  return tape.blocks.map(b => `#${b.index} ${b.text || ''}`);
+}
+
+// ---------- TRD ----------
+
+const DISK_GEO = { 0x16: [80, 2], 0x17: [80, 1], 0x18: [40, 2], 0x19: [40, 1] };
+
+// образ TR-DOS: линейная цепочка 256-байтных секторов (дорожка 0 = начало файла).
+// Принимаем и «обрезанные» образы (только занятая часть диска — частый формат в демо):
+// файл, чьи сектора выходят за конец файла, получает data покороче и truncated: true.
+export function parseTRD(u8) {
+  if (u8.length % 256) throw new Error(T('TRD: размер не кратен 256'));
+  const info = 8 * 256;                                   // системный сектор: дорожка 0, сектор 9
+  if (u8.length < 10 * 256) throw new Error(T('TRD: слишком маленький образ (нет каталога/инфо)'));
+  if (u8[info + 231] !== 0x10) throw new Error(T('TRD: нет метки TR-DOS (байт 231 ≠ 0x10)'));
+  const files = [];
+  let done = false;
+  for (let s = 0; s < 8 && !done; s++) {                  // каталог: сектора 1-8 дорожки 0
+    for (let e = 0; e < 16; e++) {
+      const o = s * 256 + e * 16;
+      const c0 = u8[o];
+      if (c0 === 0x00) { done = true; break; }            // конец каталога
+      if (c0 === 0x01) continue;                          // удалённый файл — пропускаем
+      const nSec = u8[o + 13];
+      const pos = u8[o + 15] * 16 + (u8[o + 14] - 1);     // логический номер первого сектора
+      const off = pos * 256;
+      files.push({
+        index: files.length, name: clean(str(u8, o, 8)), type: String.fromCharCode(u8[o + 8]),
+        param1: le16(u8, o + 9), param2: le16(u8, o + 11), start: le16(u8, o + 9),
+        length: nSec * 256, sectors: nSec, track: u8[o + 15], sector: u8[o + 14],
+        offset: off, deleted: false, truncated: off + nSec * 256 > u8.length,
+        data: u8.slice(off, off + nSec * 256),            // slice сам обрежет по краю образа
+      });
+    }
+  }
+  // загрузочный BASIC-файл: имя начинается с цифры (или «boot»); строка автостарта = param1
+  const boot = files.find(f => f.type === 'B' && /^[0-9]/.test(f.name)) ||
+               files.find(f => f.type === 'B' && /^boot/i.test(f.name));
+  const geo = DISK_GEO[u8[info + 227]] || [40, 1];
+  return {
+    files,
+    bootLine: boot ? boot.param1 : null,
+    info: {
+      label: clean(str(u8, info + 245, 8)),               // метка по fuse trdos.c (байты 245-252)
+      firstFreeSector: u8[info + 225], firstFreeTrack: u8[info + 226],
+      diskType: u8[info + 227], fileCount: u8[info + 228],
+      freeSectors: le16(u8, info + 229), id: u8[info + 231],
+      deletedFiles: u8[info + 244], tracks: geo[0], sides: geo[1],
+    },
+  };
+}
+
+// ---------- SCL ----------
+
+// 'SINCLAIR' + число файлов + 14-байтные записи (первые 14 байт каталога TRDOS) + данные + КС u32
+export function parseSCL(u8) {
+  if (u8.length < 10 || str(u8, 0, 8) !== 'SINCLAIR') throw new Error(T('SCL: нет сигнатуры SINCLAIR'));
+  const n = u8[8];
+  if (9 + n * 14 > u8.length) throw new Error(T('SCL: каталог оборван'));
+  const files = [];
+  let p = 9 + n * 14;
+  for (let i = 0; i < n; i++) {
+    const o = 9 + i * 14, nSec = u8[o + 13];
+    if (p + nSec * 256 > u8.length) throw new Error(T('SCL: данные файла за краем'));
+    files.push({
+      index: i, name: clean(str(u8, o, 8)), type: String.fromCharCode(u8[o + 8]),
+      param1: le16(u8, o + 9), param2: le16(u8, o + 11), start: le16(u8, o + 9),
+      sectors: nSec, length: nSec * 256, offset: p, data: u8.slice(p, p + nSec * 256),
+    });
+    p += nSec * 256;
+  }
+  let sum = 0;
+  for (let i = 0; i < p; i++) sum = (sum + u8[i]) >>> 0;
+  const stored = p + 4 <= u8.length ? (u8[p] | u8[p + 1] << 8 | u8[p + 2] << 16 | u8[p + 3] << 24) >>> 0 : null;
+  return { files, checksum: stored, checksumOk: stored != null && stored === sum };
+}
+
+// ---------- POK ----------
+
+const _num = s => {
+  s = s.toLowerCase();
+  if (s.endsWith('h')) return parseInt(s.slice(0, -1), 16);
+  if (s.startsWith('$')) return parseInt(s.slice(1), 16);
+  if (s.startsWith('0x')) return parseInt(s.slice(2), 16);
+  return parseInt(s, 10);
+};
+
+// текст POK: Name:, Y/N/Z/M адрес,значение; ';' — комментарии
+export function parsePOK(pok) {
+  const text = typeof pok === 'string' ? pok : new TextDecoder().decode(pok);
+  let title = '';
+  const pokes = [];
+  for (const raw of text.split(/\r?\n/)) {
+    const line = raw.trim();
+    if (!line || line.startsWith(';')) continue;
+    const mName = /^name\s*:\s*(.+)$/i.exec(line);
+    if (mName) { title = mName[1].trim(); continue; }
+    const m = /^([ynzm])\s+(\S+)\s*,\s*(\S+)\s*$/i.exec(line);
+    if (m) pokes.push({ addr: _num(m[2]), val: _num(m[3]) & 255, kind: m[1].toUpperCase(), on: /^y$/i.test(m[1]) });
+  }
+  return { title, pokes };
+}
+
+// ---------- detectFormat ----------
+
+const _textOf = u8 => new TextDecoder('latin1').decode(u8.subarray(0, Math.min(u8.length, 65536)));
+function _sniffText(u8) {
+  const t = _textOf(u8);
+  try { if (JSON.parse(new TextDecoder().decode(u8.subarray(0, Math.min(u8.length, 4096))))?.format === 'zxdbg-annotations/1') return 'zxdbg'; } catch { /* не JSON */ }
+  if (/^\|.*\|[LT]\|/m.test(t)) return 'sld';
+  if (/^name\s*:/im.test(t) || /^\s*[YN]\s*\d+\s*,\s*\d+/m.test(t)) return 'pok';
+  if (/^[cbtugiw]\s+[0-9A-Fa-f]{3,5}\s/m.test(t)) return 'skool';
+  if (/\b[eE][qQ][uU]\b/.test(t) && /\S+\s+[eE][qQ][uU]\s+\S+/.test(t)) return 'sym';
+  if (/^\s*\d+\s+[0-9A-Fa-f]{2,5}h?\s+(?:[0-9A-Fa-f]{2}\s){1,4}\S/m.test(t)) return 'lst';
+  return null;
+}
+
+export function detectFormat(name = '', u8 = null) {
+  const em = /\.([a-z0-9]+)$/i.exec(name.toLowerCase());
+  const ext = em ? em[1] : '';
+  const gz = u8 && u8.length >= 2 && u8[0] === 0x1f && u8[1] === 0x8b;
+  const z80ok = u8 && u8.length >= 34 && !gz &&
+    (le16(u8, 6) !== 0 || (u8[6] === 0 && u8[7] === 0 && [23, 54, 55].includes(le16(u8, 30))));
+  const snasize = u8 && (u8.length === 49179 || u8.length >= 131102);
+  const trdsize = u8 && u8.length % 256 === 0 && u8.length >= 163840 &&
+    u8.length > 8 * 256 + 231 && u8[8 * 256 + 231] === 0x10;
+  const trdShort = u8 && u8.length % 256 === 0 && u8.length >= 10 * 256 &&
+    u8.length > 8 * 256 + 231 && u8[8 * 256 + 231] === 0x10;   // обрезанный образ (только занятая часть)
+  const scl = u8 && u8.length >= 10 && str(u8, 0, 8) === 'SINCLAIR';
+  const tzx = u8 && u8.length >= 10 && str(u8, 0, 7) === 'ZXTape!' && u8[7] === 0x1a;
+  switch (ext) {
+    case 'tap': return 'tap';
+    case 'tzx': return tzx || !u8 ? 'tzx' : 'unknown';
+    case 'sna': return !u8 || snasize ? 'sna' : 'unknown';
+    case 'z80': return z80ok || !u8 ? 'z80' : 'unknown';
+    case 'trd': return !u8 || trdShort ? 'trd' : 'unknown';
+    case 'scl': return scl || !u8 ? 'scl' : 'unknown';
+    case 'pok': return 'pok';
+    case 'rom': return 'rom';
+    case 'bin': case 'zx': return 'bin';
+    case 'sym': case 'lst': case 'skool': case 'sld': case 'zxdbg':
+      return !u8 ? ext : (_sniffText(u8) || ext);
+  }
+  if (gz) return 'unknown';                       // gzip — не наш формат
+  if (tzx) return 'tzx';
+  if (scl) return 'scl';
+  if (snasize) return 'sna';
+  if (trdsize || trdShort) return 'trd';
+  if (u8) return _sniffText(u8) || 'unknown';
+  return 'unknown';
+}
+
+// ---------- makeZ80 (устарело: приложение использует Spectrum.saveZ80) ----------
+
+// RLE формата .z80: «ED ED <число> <байт>» = число копий; серии короче 5 (кроме ED) — буквально.
+// Тот же алгоритм, что Spectrum.z80Pack в machine.js (и z80.c libspectrum).
+function _z80Rle(src) {
+  const out = [];
+  let i = 0;
+  while (i < src.length) {
+    const b = src[i];
+    let run = 1;
+    while (i + run < src.length && src[i + run] === b && run < 255) run++;
+    if (run >= 5 || (b === 0xED && run >= 2)) out.push(0xED, 0xED, run, b);
+    else for (let k = 0; k < run; k++) out.push(b);
+    i += run;
+  }
+  return Uint8Array.from(out);
+}
+
+const _concat = arrs => {
+  const out = new Uint8Array(arrs.reduce((n, a) => n + a.length, 0));
+  let o = 0;
+  for (const a of arrs) { out.set(a, o); o += a.length; }
+  return out;
+};
+
+// УСТАРЕЛО (приложение пишет снапшоты через Spectrum.saveZ80). Оставлено для round-trip
+// теста и внешних инструментов: собирает .z80 v3 по официальному формату — ровно то, что
+// читает Spectrum.loadZ80 (machine.js): базовый заголовок 30 байт, расширенный 54,
+// страницы [len:u16][page:u8][RLE «ED ED n b»]; не сжалось — len 0xFFFF + сырые 16K.
+//   pages: 128K — массив из 8 Uint8Array(PAGE) (банки 0-7);
+//          48K — один Uint8Array(49152) (RAM 4000-FFFF) или массив из 8/3 (сойдёмся в 5,2,0).
+//   regs: {A,F,B,C,D,E,H,L,A2,F2,B2,C2,D2,E2,H2,L2,IX,IY,SP,PC,I,R,IFF1,IFF2,IM,border,p7,ay?,aySel?}
+//   mode: 0/1 = 48K, иначе 128K; machineId — официальный байт машины v3 (4 = 128K, 7 = +3…).
+export function makeZ80({ regs = {}, pages = null, port7ffd = null, mode = 0, machineId = null } = {}) {
+  const r = regs;
+  if (!pages) throw new Error(T('makeZ80: нет pages'));
+  const mb = machineId != null ? machineId & 255 : (mode > 1 ? 4 : 0);   // 4 = 128K в v3
+  const is128 = [3, 4, 5, 6, 7, 8, 12, 13].includes(mb);                 // 128K-семейство v3
+  const out = [];
+  const b = v => out.push(v & 255), w = v => { out.push(v & 255, (v >> 8) & 255); };
+  // базовый заголовок (30 байт): пары little-endian (C,L,E…), DE 13-14, BC' 15-16,
+  // DE' 17-18, HL' 19-20, A'F' 21-22, IFF1/2 27/28, IM 29; байт 12: бит 0 R7, биты 1-3 рамка
+  b(r.A); b(r.F); w(r.B << 8 | r.C); w(r.H << 8 | r.L);
+  w(0);                                                                  // PC = 0 → v2/v3
+  w(r.SP); b(r.I); b(r.R & 0x7f);
+  const fl12 = ((r.border & 7) << 1) | (r.R & 0x80 ? 1 : 0);
+  b(fl12);
+  w(r.D << 8 | r.E); w(r.B2 << 8 | r.C2); w(r.D2 << 8 | r.E2); w(r.H2 << 8 | r.L2);
+  b(r.A2); b(r.F2); w(r.IY); w(r.IX); b(r.IFF1 ? 255 : 0); b(r.IFF2 ? 255 : 0); b((r.IM || 0) & 3);
+  // расширенный заголовок (54 байта): PC, машина, 7FFD, флаги, AY, такты кадра, флаги ПЗУ
+  w(54);
+  w(r.PC); b(mb); b((port7ffd != null ? port7ffd : r.p7) || 0);
+  b(0); b(0);                                    // IF1 не странирован, флаги эмуляции
+  b(r.aySel != null ? r.aySel & 15 : 0);
+  const ay = r.ay instanceof Uint8Array && r.ay.length === 16 ? r.ay : new Uint8Array(16);
+  for (let i = 0; i < 16; i++) b(ay[i]);
+  w(r.tLo != null && r.tLo >= 0 ? r.tLo : 0); b(r.tHi || 0);
+  b(0); b(0); b(0);                              // spectator, MGT, multiface — выключены
+  b(0xff); b(0xff);                              // 0-16383 и 16384-24575 — ПЗУ
+  for (let i = 0; i < 23; i++) b(0);             // джойстик (20) и MGT-тип (3)
+  if (is128) {
+    if (!Array.isArray(pages) || pages.length !== 8) throw new Error(T('makeZ80: ждут 8 страниц для 128K'));
+    for (let i = 0; i < 8; i++) {                // страницы 3-10 = ОЗУ 0-7
+      const d = pages[i];
+      if (!(d instanceof Uint8Array) || d.length !== PAGE) throw new Error(T("makeZ80: страница {0} не {1} байт", (i), (PAGE)));
+      const enc = _z80Rle(d);
+      if (enc.length < PAGE) { w(enc.length); b(i + 3); for (const x of enc) out.push(x); }
+      else { w(0xffff); b(i + 3); for (const x of d) out.push(x); }
+    }
+  } else {
+    // 48K: три постраничных блока по Fuse/libspectrum — 4,5,8 = $8000,$C000,$4000
+    let b5, b2, b0;
+    if (Array.isArray(pages)) {
+      if (pages.length === 8) { b5 = pages[5]; b2 = pages[2]; b0 = pages[0]; }
+      else if (pages.length === 3) { [b5, b2, b0] = pages; }
+      else throw new Error(T('makeZ80: 3 или 8 страниц для 48K'));
+    } else {
+      if (!(pages instanceof Uint8Array) || pages.length !== 3 * PAGE) throw new Error(T('makeZ80: 48K RAM = 49152 байт'));
+      b5 = pages.subarray(0, PAGE); b2 = pages.subarray(PAGE, 2 * PAGE); b0 = pages.subarray(2 * PAGE);
+    }
+    for (const [pg, d] of [[4, b2], [5, b0], [8, b5]]) {
+      const enc = _z80Rle(d);
+      if (enc.length < PAGE) { w(enc.length); b(pg); for (const x of enc) out.push(x); }
+      else { w(0xffff); b(pg); for (const x of d) out.push(x); }
+    }
+  }
+  return Uint8Array.from(out);
+}

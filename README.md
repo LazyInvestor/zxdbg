@@ -1,0 +1,335 @@
+# zxdbg — ZX Spectrum disassembler and debugger in the browser
+
+[![CI](https://github.com/LazyInvestor/zxdbg/actions/workflows/ci.yml/badge.svg)](https://github.com/LazyInvestor/zxdbg/actions/workflows/ci.yml)
+[![Version](https://img.shields.io/badge/version-1.0.0-blue)](CHANGELOG.md)
+[![License: MIT](https://img.shields.io/badge/license-MIT-green)](LICENSE)
+
+**[Русская версия этого файла](README.ru.md)**
+
+zxdbg is a disassembler, an emulator and a debugger of the Z80 with **reverse debugging** (time travel),
+a window system, an annotation project and an AI assistant — for the **ZX Spectrum 48K, 128K, +2,
+Pentagon 128/512/1024, Scorpion ZS-256, +2A/+3**. Everything is computed locally in your browser:
+the Z80 core, the machine and the debugger engine run in a Web Worker, the interface is a plain page.
+No build step and no dependencies: the only thing you need is Python 3 for the static server.
+
+![zxdbg: the rainbow example stopped at a breakpoint in `delay`](docs/img/main-en.png)
+
+## Contents
+
+* [Quick start](#quick-start)
+* [Interface language](#interface-language)
+* [Windows and layouts](#windows-and-layouts)
+* [Disassembler](#disassembler)
+* [Debugging](#debugging)
+* [Machine screen and keyboard](#machine-screen-and-keyboard)
+* [Formats](#formats)
+* [Annotation project](#annotation-project)
+* [AI assistant](#ai-assistant)
+* [Machine models](#machine-models)
+* [Examples](#examples)
+* [Tests](#tests)
+* [Project layout](#project-layout)
+* [Versions](#versions)
+* [Limitations](#limitations)
+* [License and credits](#license-and-credits)
+
+## Quick start
+
+Requirements: **Python 3.8+** and a browser. Node.js is needed only for the tests.
+
+```sh
+git clone https://github.com/LazyInvestor/zxdbg.git
+cd zxdbg
+./run.sh path/to/program.sna            # the snapshot + same-named .sym/.lst, opens the browser
+./run.sh                                # without a snapshot: just open the page and drop files on it
+./run.sh stop                           # stop the background server
+```
+
+Options of `run.sh`:
+
+```sh
+./run.sh [file.sna|file.z80] [--sym f.sym] [--lst f.lst] [--root DIR] [--port N]
+                           [--rom [ID:]file.rom] [--fg] [--no-browser]
+```
+
+* `--root DIR` — the working folder whose files the «Files and media» window shows (default: the current
+  directory). The server serves it read-only and listens on `127.0.0.1` only.
+* `.sym`/`.lst` are picked up by the name of the snapshot: `demo.sna` → `demo.sym`, `demo.lst`; for
+  `name_part.sna` the shared `name.sym`/`name.lst` are tried as well.
+* `--rom [ID:]file.rom` — add a ROM image (can be repeated), see [Machine models](#machine-models).
+* The port can also be set with `ZXDBG_PORT`. The log is `/tmp/zxdbg-<port>.log`.
+* `Ctrl+O` or drag-and-drop opens files; `?sna=path&sym=path&lst=path` in the URL loads them at start.
+* When the snapshot on disk is rebuilt, it reloads by itself.
+
+Or start the server directly:
+
+```sh
+python3 server.py --port 8765 --root . --sna build/demo.sna --sym build/demo.sym --lst build/demo.lst \
+                  --rom 48:rom/48.rom --rom trdos:rom/trdos.rom --writable
+```
+
+`--writable` enables `POST /api/write` (saving snapshots and exports into the project folder);
+without it nothing is ever written to disk.
+
+### ROM images
+
+ROM images are not part of the repository. zxdbg looks for them in the `rom/` folder of the project, next to
+`server.py`, one level above, and in the usual ZEsarUX folders (`~/.zesarux/roms`, `/usr/share/zesarux/roms`,
+`/Applications/ZEsarUX.app/…`), or takes them from `--rom`:
+
+| file            | size | used by                              |
+|-----------------|------|--------------------------------------|
+| `rom/48.rom`    | 16K  | Spectrum 48K, ROM 0 of Pentagon, Scorpion, +2A/+3 |
+| `rom/128.rom`   | 32K  | Spectrum 128K and +2 (two 16K halves: 48K BASIC and the 128K editor) |
+| `rom/trdos.rom` | 16K  | TR-DOS in the `$3D00` window          |
+| `rom/3dos.rom`, `rom/3basic.rom` | 16K each | Spectrum +2A/+3 (the two halves of `plus3.rom`) |
+| `rom/scorp-svc.rom` | 16K | Scorpion ZS-256 service ROM       |
+
+Images that are not found are replaced: the 48K ROM is the first half of `128.rom`, for +3 and Scorpion the
+128K ROM is used; the status bar reports it.
+
+## Interface language
+
+The interface is **Russian or English**. The `RU`/`EN` button at the right end of the toolbar (or
+*Settings → Interface language*) switches it on the fly: windows are re-created in the new language and keep
+their position, the machine and the debugger are not interrupted. The choice is stored in the browser.
+Console replies, tooltips, window titles, the help window and the AI prompt are translated as well.
+
+![Disassembler layout: block graph and the function list (Russian interface)](docs/img/analysis-ru.png)
+
+All strings in the code are written in Russian inside `T('…')`; the English dictionary is `js/lang/en.js`.
+`node tools/i18n.mjs check` (part of the tests and CI) fails if a string is not wrapped or not translated.
+
+## Windows and layouts
+
+A window manager with a dockable area (a tree of splits) and floating windows.
+
+* Tabs are dragged between panes and out of them (onto the toolbar or the status bar — the window becomes
+  floating), splitters are resizable, *Window →* opens any view, right-click on a tab gives *Floating window*,
+  *Close*, *Close others*.
+* Layouts: **Debug** (default: disassembler and console on the left, screen, registers and stack on the right),
+  **Disassembler** (listing, functions, pseudocode, AI assistant, source), **Audit** (hot spots, memory map,
+  trace, dump, search, journal) — and any of your own; they are remembered.
+* Opacity of the active window and of floating windows: the contrast button in the toolbar; dragging a window
+  by its tab makes it semi-transparent.
+* `Ctrl+K` — the command palette (windows, layouts, themes, export, run/pause, steps…).
+* Right-click opens the context menu of the area (disassembler rows, the screen, a window tab, a file…).
+  The browser menu is disabled everywhere except input fields, text selections and `Alt`+right-click.
+* The toolbar adapts to the window width: labels are hidden step by step, then the toolbar scrolls.
+
+Views: Disassembler (several windows, each with its own bank pages), Screen, Registers, Stack, Dump, Journal,
+Watches, Breakpoints, Hot spots, Trace, Memory search, Console, Memory map, AY-3-8910, Files and media,
+Functions, Pseudocode, Source, AI assistant.
+
+![Audit layout: hot spots, memory map, dump and search (English interface)](docs/img/audit-en.png)
+
+## Disassembler
+
+* Labels are a separate column before the instruction (its width is the longest label; can be turned off in ⚙,
+  then the label stands before the instruction).
+* Labels from sjasmplus `.sym`, automatic labels `sub_XXXX`/`loc_XXXX`, user labels (`:`), comments (`;`),
+  code/data marks (`C`/`D`/`U`), editing of bytes (`Ctrl+E`), assembling in place (`A`).
+* Modes **Asm / Source / Graph / Pseudocode**: the listing, the source from the sjasmplus listing (click on a
+  line → the disassembler goes there and follows the PC), the block graph of a function, pseudocode.
+  A `.lst` listing also gives exact code/data: lines with `db`/`dw`/`ds` are data, with mnemonics — code.
+* Automatic comments with live values (`[HL=$5C3B] = $1D`, decoding of the `#7FFD`, AY and ULA ports),
+  the target of `ret`, the IM 2 vector; xrefs with tooltips; a tooltip with a code preview.
+* Jump arrows as in IDA, in the gutter left of the addresses: an unconditional jump is a solid line, a
+  conditional one is dashed, the arrowhead stands at the target row; short jumps run closer to the code, long
+  ones further away. A target outside the screen leaves a line going up or down. The arrow of a conditional
+  jump at the PC is green when it will be taken and pale when not; hovering a row highlights its arrows.
+* **Graph mode** («Graph» in the window toolbar or `Shift+G`) — the basic-block graph of a function as in IDA:
+  the entry on top, blocks are cards with instructions (the same highlighting, comments, breakpoints, the PC
+  and ✓/✗ of the condition), edges are green (the condition is true with the current flags), red (false) and
+  blue (an unconditional jump); back edges go along the left margin, a self-loop sits on the right, a jump
+  outside the function is a tag with the target address under the block. An overview in the lower right corner,
+  zoom with `Ctrl+wheel` / buttons / *fit*, dragging the background scrolls. Double-click on a target goes
+  there (into another function — its graph), on a block header opens the block in the listing; `↑/↓` move over
+  the graph rows; `;`, `:`, `F9` and the right-click menu work as in the listing. The worker builds the blocks
+  from the window map of the disassembler; where the analysis found no function (in ROM, for example), the graph
+  is built by following the flow from the nearest suitable label.
+* **Functions** — static analysis: the list of functions, prototype, size, calls/callees, registers and ports
+  used (`IN`, `OUT`, `MOD`, *preserves*), the map; **Pseudocode** — a lifted representation of the function.
+
+![Pseudocode of the example's `start` function](docs/img/pseudocode-en.png)
+
+* T-state profiler (XREFS/% TIME, «heat» of rows, top functions), an address minimap.
+* `G` — go to: an address (`$80d6`, `2:80d6`), a label, with suggestions; `Alt+←/→` — history; `Enter` —
+  follow the jump; `Shift+F10` — run to the line; `Ctrl+P` — pseudocode; `Shift+G` — graph / listing.
+
+## Debugging
+
+| action | keys |
+|---|---|
+| run / pause | `F5` |
+| step into / over / out | `F11` / `F10` / `Shift+F11` (also `F7` / `F8` / `Shift+F8`) |
+| to the end of the frame / to the interrupt | `Ctrl+F11` / `Ctrl+F10` |
+| step back / back over / back to the previous stop | `Ctrl+B` / `Ctrl+Shift+B` / `Ctrl+R` |
+| breakpoint on the line | `F9` (or `B`) |
+| run to the line | `Shift+F10` |
+| comment / label / bytes / assemble | `;` / `:` / `Ctrl+E` / `A` |
+| go to / command palette / AI | `Ctrl+G` / `Ctrl+K` / `Ctrl+I` |
+| save SNA / Z80, open files | `Ctrl+S` / `Ctrl+Shift+S`, `Ctrl+O` |
+| reset the machine | `Ctrl+Shift+R` |
+
+The journal of executed instructions (the last 131072) and snapshots every 4096 instructions give reverse
+debugging: the slider and a click in the **Journal** rewind the machine into the past (the state, memory, screen
+and profile are restored deterministically). Breakpoints: by address, with a condition (`a == 3`, `hl > $8000`),
+by hit count, logging without stopping; watchpoints on read/write; port breakpoints; run to a raster line
+(a click on the screen) with marks on the raster; a trace of memory accesses. Watches are arbitrary expressions
+(`(ix+2)`, `peek($bf85)`, `bank`). Speed 10…100 % and MAX (~1900 frames/s).
+
+The **Console** speaks the same commands as the keys (`bp`, `wp`, `watch`, `poke`, `fill`, `find`, `trace`,
+`machine`, `slots`…); `help` lists them, `Tab` completes.
+
+**Registers.** On top of the window are the **A** and **F** cards. A: hex, dec, signed, binary and what the
+symbol is — `'A'` (ASCII), `©`, 2×2 blocks (128–143), `UDG A…U` (144–164), a BASIC token (`PRINT`, `<=`…,
+165–255) or a control code (`ENTER`, `INK`…), next to it the real 8×8 glyph: the font and UDG are taken from the
+memory of the machine (`CHARS`, `UDG`), blocks are computed by the ROM formula; if the program has overwritten
+the system variables — the standard font of the machine's ROM. F: hex, binary, the eight flags `S Z 5 H 3 P/V N C`
+(bits 5 and 3 are not flags but copies of the result), a hint for each and a line that decodes the set ones
+(`sign · zero · carry`); a click on a flag toggles it, the hex of A and F is editable. In a narrow window the
+fields of the cards wrap by themselves. The **Stack** shows push and pop with an animation while stepping
+(into/over/out/back): on `call`/`push` a new row slides in under the header and flashes, the old ones go down;
+on `ret`/`pop` the top rows are removed and fade, the rest move up.
+
+## Machine screen and keyboard
+
+The screen is 320×240 with the border and the beam position, scale *fit*/1×/2×/3×, PNG export.
+ZX keyboard: the keyboard-icon button passes the physical keys to the machine (a letter = Caps+letter,
+Shift+letter = a keyword, digits and signs as on the PC: `+` → SS+K, `"` → SS+P…, arrows = Caps+5…8,
+`Esc` = BREAK, `Alt` = Symbol Shift; Ctrl/⌘ stay with the debugger) and the key-icon button is the on-screen
+ZX keyboard (hold the buttons with the mouse). This is how `LOAD ""`, `RUN` and the 128K menu are typed.
+
+## Formats
+
+Opens: `.sna` (48/128K), `.z80` (v1/v2/v3), `.tap`, `.tzx`, `.trd`, `.scl`, `.pok`, `.rom`, `.bin` (into memory
+at an address), `.sym`, `.lst` (sjasmplus, with banks), `.sld`, `.zxdbg.json` — the annotation project.
+Everything can be dropped on the window or taken from the file tree («Files and media»: insert a tape or a disk,
+play, rewind to a block). Export: assembler (`.asm`, everything or one bank), `.skool` for SkoolKit, `.sym`,
+the whole project. The tape is read by the stock ROM loader through the EAR bit (pilot, sync pulses, pauses,
+`BREAK`).
+
+## Annotation project
+
+Comments, labels, code/data marks, function and variable names, AI suggestions are stored next to the snapshot
+in `<snapshot>.zxdbg.json` (format `zxdbg-annotations/1`, through `POST /api/annotations`; without a server —
+a copy in localStorage). The status bar shows the state of the project (saved / ● changed / saving… / not saved;
+«no edits» — there is no project file on the server yet, it appears after the first edit). The project can be
+exported and imported.
+
+## AI assistant
+
+The **AI assistant** window (`Ctrl+I`): providers — Ollama or LM Studio (local, by default
+`http://127.0.0.1:11434`), OpenAI, Anthropic, OpenRouter, z.ai. Requests go through `/api/ai` of the server;
+the key is taken from the settings field (stored only in the browser's localStorage) or from the environment
+variables of the server (`OPENAI_API_KEY`, `ANTHROPIC_API_KEY`, `OPENROUTER_API_KEY`, `ZAI_API_KEY`) — keys are
+never written to disk and never get into the log.
+
+* *Analyze the function under the cursor* — the disassembled text of the function goes to the model, the answer
+  (name, purpose, prototype, comments per line, variables, callees) is shown as a card.
+* *Accept* / *Reject* / *Ask again* — suggestions are kept in the project until accepted; *Accept all* applies
+  them to the disassembler, the function list and the pseudocode.
+* *PC bank* / *Whole program* — batch analysis of the found functions (up to 60 per run).
+
+The quality depends on the model: a local 8B model is enough for names and short comments, complex code needs
+a large provider.
+
+## Machine models
+
+| profile | memory | paging | notes |
+|---|---|---|---|
+| Spectrum 48K | 48K | — | ROM `48.rom` |
+| Spectrum 128K / +2 | 128K | #7FFD | ROM `128.rom` (two halves) |
+| Pentagon 128/512/1024 | 128K–1M | #7FFD (+extensions) | no contention; `.z80` 512/1024 — only the first 16 banks without `full` |
+| Scorpion ZS-256 | 256K | #7FFD + #1FFD | the service ROM is a substitute |
+| Spectrum +2A/+3 | 128K | #7FFD + #1FFD | needs `3dos`/`3basic` (+3.rom), otherwise substitutes |
+
+The model is chosen by the snapshot, as Fuse and ZEsarUX do it: a 48K `.sna` opens on the Spectrum 48K, a 128K
+`.sna` on a 48K model switches to 128K, `.z80` — by its header. As soon as you pick a model yourself (the
+toolbar or the console command `machine`), snapshots stop changing it.
+
+TR-DOS: the ROM `trdos.rom` is picked up and switched on by the `$3D00` window, but **the disk controller
+(Beta128/FDC) is not emulated** — files from `.trd`/`.scl`/`.fdi` can be copied into memory, booting from a
+disk is not possible.
+
+## Examples
+
+* [`examples/rainbow`](examples/rainbow) — a small self-contained program (no ROM calls): a checkerboard in the
+  bitmap, a rainbow of attribute rows, a cycling border. A loop, a subroutine, `HALT`, a port write and a memory
+  variable — enough for breakpoints, the stack view, the trace and the block graph. Open
+  `examples/rainbow/build/rainbow.sna` in zxdbg, or type `LOAD ""` on a 48K model with a real ROM to load
+  `rainbow.tap`. To rebuild: `examples/rainbow/build.sh` (needs sjasmplus and Python 3).
+* `test/fixtures/zxtest.asm` — the test fixture: a 128K program with IM 2, bank switching through `FAR_CALL`,
+  AY music and data tables. It is what the tests and the Russian screenshots run on.
+
+## Tests
+
+```sh
+bash test/run.sh                 # everything: 15 Node test files, the server test, i18n check, syntax, version
+bash test/run.sh debug z80       # selected test files
+```
+
+Without ROM images the suite still passes: the tests that need a real ROM (keyboard, `LOAD ""`, ROM functions)
+take it from `rom/48.rom`, `rom/128.rom`, `$ZXDBG_ROM48`/`$ZXDBG_ROM128` or a ZEsarUX installation, otherwise
+they are skipped. `ZXDBG_NO_ROM=1` forces the synthetic ROM. The fixture binaries are committed, sjasmplus
+is needed only to rebuild them (`test/fixtures/build.sh`).
+
+Optional, if you have the test vectors:
+
+```sh
+node test/fuse_tests.mjs <dir with tests.in / tests.expected>    # Fuse Z80 test vectors
+node test/zexall.mjs <zexall.com>                                # ZEXALL
+```
+
+The Z80 core passes all **1356 Fuse tests** (`tests.in`/`tests.expected`, including undocumented opcodes,
+MEMPTR, the Q flags and interrupts between block iterations) and ZEXALL. The machine was compared with ZEsarUX
+13.0 (headless, ZRCP): after loading the 48K ROM and after typing `PRINT 1+2 ⏎` the memory matches ZEsarUX
+completely, except the frame counter, the key debounce and the stack.
+
+## Project layout
+
+| file | role |
+|---|---|
+| `js/z80.js` | Z80 core |
+| `js/machine.js` | the machine: memory, ports, screen, AY, tape, SNA/Z80 |
+| `js/profiles.js` | machine models |
+| `js/disasm.js` | disassembler / assembler |
+| `js/analyze.js`, `js/funcs.js`, `js/lift.js` | static analysis, functions and registers, pseudocode |
+| `js/symbols.js` | `.sym` / `.lst` |
+| `js/formats.js` | snapshots, tapes, disks |
+| `js/expr.js` | expressions (console, assembler, breakpoint conditions) |
+| `js/debug.js` | debugger engine |
+| `js/session.js` | all the worker logic (tested in Node) |
+| `js/worker.js` | the protocol |
+| `js/i18n.js`, `js/lang/en.js` | interface languages |
+| `js/ui/` | `wm.js` window manager, `icons.js` Lucide icons, `views/*` the views, `ai.js`, `app.js` the entry point |
+| `server.py` | static server + `/api/*` |
+| `tools/i18n.mjs` | the translation dictionary tool |
+| `test/` | tests and the fixture |
+| `examples/rainbow` | the example |
+
+Tooling for translations: `node tools/i18n.mjs scan` (report), `wrap` (wrap new strings in `T()`), `gen`
+(rewrite the dictionary by the current strings), `merge f1.json f2.json` (merge translations),
+`check` (non-zero exit code for CI).
+
+## Versions
+
+The version is in the `VERSION` file, in `js/version.js` (shown next to the logo and in the Help window) and in
+the heading of [CHANGELOG.md](CHANGELOG.md) ([Russian](CHANGELOG.ru.md)); `bash test/run.sh` checks that the
+three agree. Versions follow semantic versioning: `MAJOR` for incompatible changes of the interface, the
+project format or the server API, `MINOR` for new views, formats, models and commands, `PATCH` for fixes.
+Each release gets a `vX.Y.Z` tag.
+
+## Limitations
+
+* FDC/TR-DOS is not emulated (see above); +3 and Scorpion work on substitute ROMs without the native images.
+* The AI assistant gives suggestions, not guarantees: check what you accept; batch analysis — up to 60
+  functions per run.
+* Timings of Pentagon/Scorpion follow the Fuse/ZEsarUX documentation but were not verified against hardware.
+
+## License and credits
+
+The code is licensed under the [MIT License](LICENSE). The bundled [JetBrains Mono](https://www.jetbrains.com/lp/mono/)
+font is distributed under the SIL Open Font License 1.1 (`fonts/OFL.txt`); the interface icons are
+[Lucide](https://lucide.dev) (ISC), embedded in `js/ui/icons.js`. ROM images of the ZX Spectrum are not included.

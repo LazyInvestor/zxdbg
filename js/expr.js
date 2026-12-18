@@ -1,0 +1,172 @@
+import { T } from './i18n.js';
+// Вычисление выражений: числа ($hex, 0x, #, %bin, dec, 'c'), метки/переменные через ctx.get(name),
+// $ — текущий адрес (ctx.pc), унарные/бинарные операции, скобки, вызовы функций ctx.fn(name, args).
+// Используется ассемблером, консолью и условиями брейкпоинтов.
+
+const isSpace = c => c === ' ' || c === '\t';
+
+export function tokenize(src) {
+  const out = [];
+  let i = 0;
+  const n = src.length;
+  while (i < n) {
+    const c = src[i];
+    if (isSpace(c)) { i++; continue; }
+    // % — двоичный литерал, только если перед ним нет значения (иначе это оператор остатка: «5 % 2»)
+    const valueBefore = out.length && (out[out.length - 1].t === 'num' || out[out.length - 1].t === 'id' || (out[out.length - 1].t === 'op' && (out[out.length - 1].v === ')' || out[out.length - 1].v === ']')));
+    if (/[0-9]/.test(c) || (c === '$' && /[0-9a-fA-F]/.test(src[i + 1] || '')) || c === '#' || (c === '%' && !valueBefore)) {
+      let radix = 10, body = '';
+      if (c === '$' || c === '#') { radix = 16; i++; }
+      else if (c === '%') { radix = 2; i++; }
+      else if (c === '0' && (src[i + 1] === 'x' || src[i + 1] === 'X')) { radix = 16; i += 2; }
+      else if (c === '0' && (src[i + 1] === 'b' || src[i + 1] === 'B') && /[01]/.test(src[i + 2] || '')) { radix = 2; i += 2; }
+      let j = i;
+      while (j < n && (radix === 16 ? /[0-9a-fA-F]/ : radix === 2 ? /[01]/ : /[0-9]/).test(src[j])) { body += src[j]; j++; }
+      if (!body) throw new Error(T("число: «{0}»", (src.slice(i, i + 8))));
+      // суффикс h (0A h, 10h): десятичное число, за которым идёт h/hex — только если начинается с цифры и все символы hex
+      // 0FFh / 0B3h: цифры продолжаются hex-буквами, если вся последовательность кончается на h
+      if (radix === 10 && /^[0-9]/.test(body)) {
+        let k = j;
+        while (k < n && /[0-9a-fA-F]/.test(src[k])) k++;
+        if (/[hH]/.test(src[k] || '')) { body = src.slice(i, k); radix = 16; j = k + 1; }
+      }
+      i = j;
+      out.push({ t: 'num', v: parseInt(body, radix) });
+      continue;
+    }
+    if (c === "'" || c === '"') {
+      let j = i + 1, s = '';
+      while (j < n && src[j] !== c) {
+        if (src[j] === '\\' && j + 1 < n) { j++; s += src[j] === 'n' ? '\n' : src[j] === 'r' ? '\r' : src[j] === 't' ? '\t' : src[j] === '0' ? '\0' : src[j]; }
+        else s += src[j];
+        j++;
+      }
+      if (j >= n) throw new Error(T('незакрытая кавычка'));
+      i = j + 1;
+      out.push({ t: 'num', v: s.charCodeAt(0) | 0, str: s });
+      continue;
+    }
+    if (/[A-Za-z_?.@]/.test(c) || c === '$') {
+      if (c === '$' && !/[A-Za-z0-9_]/.test(src[i + 1] || '')) { out.push({ t: 'id', v: '$' }); i++; continue; }
+      let j = i;
+      while (j < n && /[A-Za-z0-9_'.@#]/.test(src[j])) j++;
+      out.push({ t: 'id', v: src.slice(i, j) });
+      i = j;
+      continue;
+    }
+    // операторы
+    const two = src.substr(i, 2);
+    if (['<<', '>>', '==', '!=', '<=', '>=', '&&', '||'].includes(two)) { out.push({ t: 'op', v: two }); i += 2; continue; }
+    if ('+-*/%&|^~!<>()[]{}:,.'.includes(c)) { out.push({ t: 'op', v: c }); i++; continue; }
+    throw new Error(T("неизвестный символ «{0}»", (c)));
+  }
+  return out;
+}
+
+// приоритеты (чем больше — тем слабее)
+const BIN = {
+  '||': 11, '&&': 10, '|': 9, '^': 8, '&': 7,
+  '==': 6, '!=': 6, '<': 6, '<=': 6, '>': 6, '>=': 6,
+  '<<': 5, '>>': 5, '+': 4, '-': 4, '*': 3, '/': 3, '%': 3,
+};
+
+export function evaluate(src, ctx = {}) {
+  const tk = tokenize(src);
+  let i = 0, quiet = 0;                           // quiet > 0: правую часть && / || только разбираем, не вычисляем (как в C — без короткого замыкания здесь лишние ошибки)
+  const peek = () => tk[i];
+  const next = () => tk[i++];
+  const get = ctx.get || (name => { throw new Error(T("неизвестное имя «{0}»", (name))); });
+  const fn = ctx.fn || null;
+  const num = v => { if (typeof v !== 'number' || Number.isNaN(v)) throw new Error(T("«{0}» — не число", (v))); return v; };
+
+  function primary() {
+    const t = next();
+    if (!t) throw new Error(T('неожиданный конец выражения'));
+    if (t.t === 'num') return t.v;
+    if (t.t === 'id') {
+      if (t.v === '$') return ctx.pc ?? 0;
+      if (peek() && peek().t === 'op' && peek().v === '(') {          // вызов функции
+        next();
+        const args = [];
+        if (!(peek() && peek().v === ')')) {
+          for (;;) { args.push(expr()); if (peek() && peek().v === ',') { next(); continue; } break; }
+        }
+        if (!(next() && tk[i - 1].v === ')')) throw new Error(T('ожидалась )'));
+        if (!fn) throw new Error(T("функции недоступны: {0}()", (t.v)));
+        return quiet ? 0 : num(fn(t.v.toLowerCase(), args));
+      }
+      return quiet ? 0 : num(get(t.v));
+    }
+    if (t.t === 'op' && t.v === '(') {
+      const v = expr();
+      const c = next();
+      if (!c || c.v !== ')') throw new Error(T('ожидалась )'));
+      return v;
+    }
+    if (t.t === 'op' && (t.v === '-' || t.v === '+' || t.v === '~' || t.v === '!' || t.v === '<' || t.v === '>')) {
+      // <label / >label — адреса меток (как в sjasmplus); unary ops
+      if ((t.v === '<' || t.v === '>') && peek() && peek().t === 'id') {
+        const name = next().v;
+        const v = quiet ? 0 : num(get(name));
+        return t.v === '<' ? v & 0xFF : (v >> 8) & 0xFF;
+      }
+      const v = primary();
+      if (t.v === '-') return -v;
+      if (t.v === '~') return ~v;
+      if (t.v === '!') return v ? 0 : 1;
+      return v;
+    }
+    throw new Error(T("неожиданное «{0}»", (t.v)));
+  }
+  // maxPrec — максимальный (самый слабый) приоритет операторов, которые разбираем; все лево-ассоциативны
+  function expr(maxPrec = 99) {
+    let left = primary();
+    for (;;) {
+      const t = peek();
+      if (!t || t.t !== 'op' || !(t.v in BIN) || BIN[t.v] > maxPrec) break;
+      next();
+      if ((t.v === '&&' && !left) || (t.v === '||' && left)) { left = left ? 1 : 0; quiet++; try { expr(BIN[t.v] - 1); } finally { quiet--; } continue; }
+      const right = expr(BIN[t.v] - 1);
+      switch (t.v) {
+        case '+': left += right; break;
+        case '-': left -= right; break;
+        case '*': left *= right; break;
+        case '/': if (!right) { if (quiet) break; throw new Error(T('деление на ноль')); } left = Math.trunc(left / right); break;
+        case '%': if (!right) { if (quiet) break; throw new Error(T('деление на ноль')); } left %= right; break;
+        case '&': left &= right; break;
+        case '|': left |= right; break;
+        case '^': left ^= right; break;
+        case '<<': left <<= right; break;
+        case '>>': left >>= right; break;
+        case '==': left = left === right ? 1 : 0; break;
+        case '!=': left = left !== right ? 1 : 0; break;
+        case '<': left = left < right ? 1 : 0; break;
+        case '<=': left = left <= right ? 1 : 0; break;
+        case '>': left = left > right ? 1 : 0; break;
+        case '>=': left = left >= right ? 1 : 0; break;
+        case '&&': left = left && right ? 1 : 0; break;
+        case '||': left = left || right ? 1 : 0; break;
+      }
+    }
+    return left;
+  }
+  const v = expr();
+  if (i < tk.length) throw new Error(T("лишнее «{0}»", (tk[i].v)));
+  return v;
+}
+
+// форматирование чисел
+export function fmtHex(v, style = '$') {
+  v = Number(v);
+  if (!Number.isFinite(v)) return '—';
+  const neg = v < 0;
+  let a = Math.abs(v) >>> 0;
+  let s;
+  if (style === '0x') s = '0x' + a.toString(16);
+  else if (style === '#') s = '#' + a.toString(16);
+  else if (style === 'h') s = a.toString(16) + 'h';
+  else if (style === 'dec') return String(v);
+  else s = '$' + a.toString(16);
+  if (neg) s = '-' + s;
+  return s;
+}

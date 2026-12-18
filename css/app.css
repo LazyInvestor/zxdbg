@@ -1,0 +1,408 @@
+/* app.css — оболочка: панель инструментов, строка состояния, общие элементы (кнопки, меню, тултипы, модальные окна,
+   список дизасемблера и его токены, формы). Оконная система — в windows.css. */
+
+.hidden { display: none !important; }
+.muted { color: var(--dim); }
+.dim { color: var(--dim); }
+
+/* ---------- каркас ---------- */
+html, body { height: 100%; overflow: hidden; }
+body { display: grid; grid-template-rows: 40px 1fr 24px; grid-template-columns: minmax(0, 1fr); }   /* колонка — по окну, а не по содержимому панели инструментов */
+#toolbar {
+  display: flex; align-items: center; gap: 4px; padding: 0 8px;
+  background: var(--bg2); border-bottom: 1px solid var(--border);
+  position: relative; z-index: 60; min-width: 0;
+}
+#toolbar .logo { font-weight: 800; letter-spacing: .06em; font-size: 14px; color: var(--text); display: flex; align-items: center; gap: 7px; margin-right: 6px; user-select: none; }
+#toolbar .logo .ver { font-weight: 500; font-size: 10px; letter-spacing: 0; opacity: .55; margin-left: -3px; }
+#toolbar .logo i { display: inline-block; width: 18px; height: 18px; border-radius: 4px;
+  background: conic-gradient(from 90deg, var(--red) 0 25%, var(--yellow) 0 50%, var(--green) 0 75%, var(--cyan) 0); box-shadow: inset 0 0 0 3px var(--bg2); }
+#toolbar .sep { width: 1px; height: 22px; background: var(--border); margin: 0 4px; }
+#toolbar .grow { flex: 1; }
+#toolbar > * { flex-shrink: 0; }
+#toolbar .tb-hide { display: none !important; }                  /* не поместилось — спрятано fitToolbar() (app.js) */
+#toolbar.tb-scroll { overflow-x: auto; overflow-y: hidden; scrollbar-width: none; }   /* совсем узкое окно: панель прокручивается */
+#toolbar.tb-scroll::-webkit-scrollbar { display: none; }
+#workspace { position: relative; overflow: hidden; background: var(--bg); }
+#statusbar {
+  display: flex; align-items: center; gap: 14px; padding: 0 10px;
+  background: var(--bg2); border-top: 1px solid var(--border); color: var(--dim); font-size: 11.5px; white-space: nowrap; overflow: hidden;
+}
+#statusbar b { color: var(--text); font-weight: 600; }
+#statusbar span { flex: none; }
+#statusbar .dim { flex: 1 1 auto; min-width: 0; overflow: hidden; text-overflow: ellipsis; }
+/* ширину панели подбирает fitToolbar() (app.js): скорость и подписи прячутся, только когда не помещается */
+@media (max-width: 1180px) { #toolbar button.tbl { padding: 0 6px; } }
+#statusbar .grow { flex: 1; }
+
+/* ---------- кнопки, поля ---------- */
+button, .btn {
+  display: inline-flex; align-items: center; justify-content: center; gap: 5px;
+  height: 26px; padding: 0 9px; border: 1px solid transparent; border-radius: 6px;
+  background: transparent; color: var(--text); cursor: pointer; font-size: 12px; white-space: nowrap;
+  transition: background .12s, border-color .12s, color .12s;
+}
+button:hover, .btn:hover { background: var(--panel3); border-color: var(--border); }
+button:active { transform: translateY(.5px); }
+button:disabled { opacity: .38; pointer-events: none; }
+button.pri { background: var(--accent); color: #04191a; font-weight: 700; border-color: transparent; }
+button.pri:hover { filter: brightness(1.1); }
+button.run { min-width: 78px; font-weight: 700; }
+button.run.on { background: var(--yellow); color: #1d1600; }
+button.on { color: var(--accent); }
+button.icon { width: 26px; padding: 0; }
+button.danger { color: var(--red); }
+/* иконки: встроенный контурный SVG (icons.js, Lucide); кнопка с иконкой — inline-flex, иконка + подпись */
+svg.ic { display: inline-block; vertical-align: -0.19em; flex: none; }
+button:has(> svg.ic), .menu .it:has(> svg.ic) { display: inline-flex; align-items: center; gap: 6px; }
+button.icon:has(> svg.ic) { display: inline-flex; align-items: center; justify-content: center; gap: 0; }
+.menu .it .mi { display: inline-flex; color: var(--dim); }
+.menu .it.danger .mi { color: var(--red); }
+.menu .it.sel .mi { color: var(--accent); }
+button kbd, .k { font-size: 10px; color: var(--dim); border: 1px solid var(--border); border-radius: 3px; padding: 0 4px; line-height: 14px; }
+button.tbl { height: 28px; border-radius: 6px; }
+button.tbl:hover { border-color: var(--border2); }
+select, input[type=text], input[type=number], textarea {
+  height: 26px; padding: 0 7px; border: 1px solid var(--border); border-radius: 6px; background: var(--panel); color: var(--text); outline: none;
+}
+select:focus, input:focus, textarea:focus { border-color: var(--accent); box-shadow: 0 0 0 2px var(--accent-bg); }
+textarea { height: auto; padding: 6px 7px; resize: vertical; user-select: text; }
+input[type=range] { accent-color: var(--accent); }
+input[type=checkbox] { accent-color: var(--accent); width: 14px; height: 14px; }
+input.edit { position: absolute; z-index: 8; height: calc(var(--row) - 2px); font-size: var(--font-list); user-select: text; }
+#goto { flex: 1 1 120px; min-width: 90px; max-width: 230px; width: auto; }
+#goto::placeholder { color: var(--dim2); }
+#goto-list { position: fixed; width: 360px; max-height: 320px; overflow: auto; z-index: 70; }   /* координаты ставит renderGoto() */
+
+/* ---------- меню / список подсказок / тултип ---------- */
+.menu {
+  position: fixed; z-index: 200; min-width: 200px; max-height: 70vh; overflow: auto;
+  background: color-mix(in srgb, var(--panel) 96%, transparent); backdrop-filter: blur(14px);
+  border: 1px solid var(--border2); border-radius: var(--radius); box-shadow: var(--shadow); padding: 4px; user-select: none;
+}
+.menu .it { display: flex; align-items: center; gap: 8px; padding: 4px 10px 4px 8px; border-radius: 5px; cursor: default; white-space: nowrap; }
+.menu .it:hover, .menu .it.sel { background: var(--accent-bg); }
+.menu .it .k { margin-left: auto; padding-left: 18px; }
+.menu .it.danger { color: var(--red); }
+.menu .it input { margin: 0; }
+.menu .it .sw { width: 12px; height: 12px; border-radius: 3px; }
+.menu .sep { height: 1px; background: var(--border); margin: 4px 6px; }
+.menu .hd { padding: 6px 10px 3px; color: var(--dim); font-size: 11px; text-transform: uppercase; letter-spacing: .08em; }
+.menu .sugg { display: flex; justify-content: space-between; gap: 18px; padding: 4px 10px; border-radius: 5px; cursor: default; user-select: text; }
+.menu .sugg span:last-child { color: var(--dim); }
+#tooltip {
+  position: fixed; z-index: 210; max-width: 520px; padding: 7px 9px; pointer-events: none; white-space: pre; user-select: text;
+  background: color-mix(in srgb, var(--panel3) 96%, transparent); backdrop-filter: blur(14px);
+  border: 1px solid var(--border2); border-radius: 7px; box-shadow: var(--shadow); font-size: 12px; line-height: 1.45;
+}
+#tooltip .h { color: var(--accent); margin-bottom: 3px; }
+
+/* ---------- модальное окно / тосты ---------- */
+#modal { position: fixed; inset: 0; z-index: 300; background: rgba(0, 0, 0, .45); display: flex; align-items: center; justify-content: center; backdrop-filter: blur(2px); }
+#modal-box { width: min(720px, 94vw); max-height: 88vh; overflow: auto; background: var(--panel); border: 1px solid var(--border2); border-radius: 12px; box-shadow: var(--shadow); padding: 16px 18px; }
+#modal-box h3 { margin: 0 0 12px; font-size: 15px; color: var(--text); }
+#modal-box .row2 { display: grid; grid-template-columns: minmax(300px, 1fr) auto minmax(0, 1.1fr); align-items: center; gap: 16px; padding: 5px 0; }
+#modal-box .row2 > label { color: var(--text); }
+#modal-box .row2 > .dim { font-size: 11.5px; }
+#modal-box .hd { margin: 12px 0 4px; color: var(--dim); font-size: 11px; text-transform: uppercase; letter-spacing: .08em; }
+#modal-box .btns { display: flex; justify-content: flex-end; gap: 8px; margin-top: 14px; }
+#modal-box .note { color: var(--dim); font-size: 12px; margin: 6px 0; user-select: text; }
+#modal-box.wide { width: min(1040px, 96vw); }
+#toasts { position: fixed; right: 14px; bottom: 34px; z-index: 400; display: flex; flex-direction: column; gap: 8px; align-items: flex-end; }
+.toast { padding: 8px 12px; background: var(--panel3); border: 1px solid var(--border2); border-radius: 8px; box-shadow: var(--shadow); color: var(--text); max-width: 460px; transition: opacity .3s; }
+.toast.err { border-color: var(--red); color: var(--red); }
+.toast.ok { border-color: var(--green); }
+#drop-file { position: fixed; inset: 10px; z-index: 500; display: flex; align-items: center; justify-content: center; border: 2px dashed var(--accent); border-radius: 16px;
+  background: color-mix(in srgb, var(--bg) 80%, transparent); backdrop-filter: blur(6px); font-size: 18px; color: var(--accent); pointer-events: none; }
+
+/* ---------- статус-«пилюля» ---------- */
+.pill { display: inline-flex; align-items: center; gap: 6px; height: 18px; padding: 0 8px; border-radius: 9px; font-size: 10.5px; font-weight: 800; letter-spacing: .06em; background: var(--panel3); color: var(--dim); }
+.pill::before { content: ''; width: 7px; height: 7px; border-radius: 50%; background: currentColor; }
+.pill.running { color: var(--green); }
+.pill.bp { color: var(--red); }
+.pill.step, .pill.time { color: var(--cyan); }
+.pill.paused { color: var(--yellow); }
+
+/* ---------- общий вид «списка» (дамп, трасса, журнал, стек, точки) ---------- */
+.list { position: relative; overflow: auto; flex: 1; min-height: 0; font-size: var(--font-list); outline: none; user-select: text; }
+.list .row { position: absolute; left: 0; width: 100%; height: var(--row); display: flex; align-items: center; }
+table.list { border-collapse: collapse; width: 100%; }
+table.list th { position: sticky; top: 0; background: var(--panel2); color: var(--dim); font-weight: 600; text-align: left; padding: 3px 8px; border-bottom: 1px solid var(--border); font-size: 11px; z-index: 2; }
+table.list td { padding: 2px 8px; border-bottom: 1px solid color-mix(in srgb, var(--border) 55%, transparent); white-space: nowrap; }
+table.list tr.sel td, table.list tr:hover td { background: var(--sel-bg); }
+table.list input[type=text] { height: 20px; width: 100%; }
+table.list input[type=checkbox] { display: block; }
+/* стек: анимация push/pop в пошаговом режиме. Копии таблицы едут в слое над телом настоящей таблицы (само тело на
+   время скрыто, шапка остаётся): push — прежние строки уходят вниз, новые ложатся сверху из-под шапки; pop — всё
+   поднимается, верхние строки снимаются и тают */
+.stack-wrap { position: relative; display: flex; flex-direction: column; flex: 1; min-height: 0; container-type: inline-size; }
+.stack-wrap > table.list { flex: 0 1 auto; }                   /* высота по содержимому, а не на всё окно: растянутые строки не совпали бы с копиями в анимации */
+@container (max-width: 310px) { .stack th:last-child, .stack td:last-child { display: none; } .stack col.cb { width: 0 !important; } }   /* узкое окно: колонка «банк» уступает метке */
+.stack-anim { position: absolute; left: 0; right: 0; bottom: 0; overflow: hidden; pointer-events: none; }
+table.list.stack { table-layout: fixed; }
+.stack-anim > table { position: absolute; table-layout: fixed; overflow: visible; will-change: transform; }
+.stack-anim > table.old-push { animation: stack-down .24s cubic-bezier(.2,.75,.25,1) both; }
+.stack-anim > table.new-push { animation: stack-land .24s cubic-bezier(.2,.75,.25,1) both; }
+.stack-anim > table.old-pop { animation: stack-up .24s cubic-bezier(.4,.1,.6,.9) both; }
+.stack-anim > table.top-pop { animation: stack-lift .24s cubic-bezier(.4,.1,.6,.9) both; }
+@keyframes stack-down { from { transform: translateY(0); } to { transform: translateY(calc(var(--k) * var(--rh))); } }
+@keyframes stack-land { from { transform: translateY(calc(var(--k) * var(--rh) * -1)); opacity: .1; } to { transform: translateY(0); opacity: 1; } }
+@keyframes stack-up { from { transform: translateY(0); } to { transform: translateY(calc(var(--k) * var(--rh) * -1)); } }
+@keyframes stack-lift { from { transform: translateY(0); opacity: 1; } to { transform: translateY(calc(var(--k) * var(--rh) * -1 - 16px)); opacity: 0; } }
+table.list.stack tr.fresh > td { animation: stack-fresh .5s ease-out both; }
+@keyframes stack-fresh { from { background: color-mix(in srgb, var(--yellow) 45%, transparent); } to { background: transparent; } }
+@media (prefers-reduced-motion: reduce) { .stack-anim { display: none; } }
+.spacer { left: 0; width: 1px; }
+.kv { display: grid; grid-template-columns: auto 1fr; gap: 2px 12px; padding: 8px 10px; font-size: var(--font-list); user-select: text; margin: 0; }
+.kv dt { color: var(--dim); } .kv dd { margin: 0; color: var(--text); }
+.kv dt.hd { grid-column: 1 / -1; margin-top: 8px; padding-bottom: 2px; border-bottom: 1px solid var(--border); color: var(--accent); font-weight: 600; font-size: 11px; text-transform: uppercase; letter-spacing: .08em; }
+.kv dt.hd:first-child { margin-top: 0; }
+#statusbar .ps { font-size: 10.5px; border-radius: 4px; padding: 0 5px; line-height: 15px; background: var(--panel3); color: var(--dim); }
+#statusbar .ps.dirty { background: var(--yellow); color: #1d1600; font-weight: 700; }
+#statusbar .ps.error { background: var(--red); color: #1d0505; font-weight: 700; }
+#statusbar .ps.saving { background: var(--accent-bg); color: var(--accent); }
+button.rev { color: var(--cyan); }
+button.rev:disabled { color: var(--dim); }
+.view-foot { display: flex; gap: 12px; align-items: center; height: auto; min-height: 20px; padding: 0 8px; border-top: 1px solid var(--border); background: var(--bg2); color: var(--dim); font-size: 11px; white-space: nowrap; overflow: hidden; flex: none; }
+.view-foot button { height: 17px; padding: 0 6px; font-size: 10.5px; }
+.view-foot b { color: var(--text); font-weight: 600; }
+.view-body { flex: 1; min-height: 0; position: relative; display: flex; flex-direction: column; overflow: hidden; }
+.view-toolbar { display: flex; gap: 4px; align-items: center; padding: 3px 6px; border-bottom: 1px solid var(--border); background: var(--bg2); flex: none; min-height: 27px; overflow-x: auto; scrollbar-width: none; }
+.view-toolbar.wrap { flex-wrap: wrap; overflow-x: visible; row-gap: 2px; }   /* узкое окно: масштаб графа переносится на вторую строку */
+.view-toolbar::-webkit-scrollbar { display: none; }
+.view-toolbar button { height: 20px; padding: 0 7px; font-size: 11.5px; }
+.view-toolbar select, .view-toolbar input[type=text] { height: 20px; font-size: 11.5px; }
+.view-toolbar .hint, .view-toolbar .dim { flex: 1 1 auto; min-width: 0; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+.view-toolbar .grow { flex: 1; }
+.chip { display: inline-flex; align-items: center; gap: 5px; height: 20px; padding: 0 7px; border-radius: 10px; border: 1px solid var(--border); color: var(--dim); font-size: 11px; cursor: default; flex: none; }
+.chip b { color: var(--text); font-weight: 600; }
+.chip.diff { border-color: var(--yellow); } .chip.diff b { color: var(--yellow); }
+.chip select { height: 16px; padding: 0 2px; border: 0; background: transparent; color: var(--text); font-size: 11px; }
+.badge { display: inline-block; min-width: 16px; padding: 0 5px; height: 15px; line-height: 15px; border-radius: 8px; background: var(--panel3); color: var(--dim); font-size: 10px; text-align: center; }
+.badge.ai { background: var(--ai-bg); color: var(--ai); }
+.badge.ok { background: rgba(61, 220, 132, .14); color: var(--green); }
+.badge.err { background: rgba(255, 92, 92, .14); color: var(--red); }
+pre.code { margin: 0; padding: 8px 10px; font-size: var(--font-list); line-height: 1.5; white-space: pre; user-select: text; color: var(--text); }
+.empty { display: flex; align-items: center; justify-content: center; height: 100%; color: var(--dim); padding: 20px; text-align: center; }
+.hint { color: var(--dim); font-size: 11.5px; padding: 6px 10px; }
+
+/* ---------- дизасемблер ---------- */
+.disasm { position: relative; overflow: auto; flex: 1; min-height: 0; font-size: var(--font-list); outline: none; overflow-anchor: none; }
+.disasm .row { position: absolute; display: flex; align-items: center; padding-right: 8px; cursor: default; border-left: 2px solid transparent; }
+.disasm .row.sel { background: var(--sel-bg); }
+.disasm .row.pc { background: var(--pc-bg); border-left-color: var(--pc-edge); }
+.disasm .row.heat { background-image: linear-gradient(90deg, rgba(255, 120, 40, .22), rgba(255, 120, 40, 0) var(--heat, 0%)); }
+.disasm .row.hl .t-lbl, .disasm .row.hl .t-num { text-decoration: underline dotted; text-underline-offset: 3px; }
+.disasm .cell { flex: none; display: flex; align-items: center; height: 100%; overflow: hidden; white-space: pre; }
+.c-gut { width: calc(34px + var(--w-arr)); justify-content: flex-start; padding-left: calc(4px + var(--w-arr)); gap: 3px; color: var(--dim); }   /* поле стрелок (--w-arr) + метки bp/wp/pc */
+.c-addr { width: 78px; } .c-addr .pg { color: var(--dim); font-size: .86em; margin-right: 1px; }
+.c-src { width: 42px; color: var(--dim2); font-size: .86em; justify-content: flex-end; padding-right: 6px; }
+.c-bytes { width: 96px; color: var(--dim); gap: 0; }
+.c-bytes span { margin-right: 3px; }
+.c-bytes .op { color: var(--text); font-weight: 600; }
+.c-bytes .smc { color: var(--yellow); }
+.c-bytes .waste { text-decoration: line-through; }
+/* в строках листинга правило .disasm .cell { flex: none } перебивало .c-code { flex: 1 } (выше специфичность):
+   колонка кода сжималась по содержимому, и XREFS/HEAT ехали вслед за текстом вместо своих мест под шапкой */
+.disasm-head .c-code, .disasm .cell.c-code { flex: 1 1 0; min-width: 0; }
+.c-label { width: var(--w-label, 132px); }
+.c-label .lbl { display: block; max-width: 100%; overflow: hidden; text-overflow: ellipsis; white-space: pre; }
+.disasm .cell.c-code .code-part { flex: none; }
+.c-xref { width: var(--w-xref, 56px); gap: 6px; font-size: .86em; }
+.c-prof { width: var(--w-prof, 92px); justify-content: flex-end; gap: 4px; color: var(--dim); font-size: .86em; }
+.c-prof .bar { width: 44px; height: 4px; border-radius: 2px; background: var(--panel3); overflow: hidden; } .c-prof .bar i { display: block; height: 100%; background: linear-gradient(90deg, var(--yellow), var(--red)); }
+.disasm.no-src .c-src, .disasm.no-xref .c-xref, .disasm.no-prof .c-prof, .disasm.no-bytes .c-bytes, .disasm.no-label .c-label,
+.disasm-head.no-src .c-src, .disasm-head.no-xref .c-xref, .disasm-head.no-prof .c-prof, .disasm-head.no-bytes .c-bytes, .disasm-head.no-label .c-label { display: none; }
+.disasm-head { display: flex; flex: none; height: 20px; background: var(--bg2); border-bottom: 1px solid var(--border); border-left: 2px solid transparent; padding-right: 8px; color: var(--dim); font-size: 10.5px; text-transform: uppercase; letter-spacing: .06em; }   /* та же рамка слева и отступ справа, что у строк: колонки шапки ровно над колонками строк */
+.disasm-head .cell { padding: 0 4px; }
+.lbl, .t-lbl { color: var(--green); }
+.t-mn { color: var(--blue); font-weight: 600; }
+.t-cc { color: var(--cyan); }
+.t-reg { color: var(--magenta); }
+.t-num { color: var(--yellow); }
+.t-mem { color: var(--red); }
+.t-str { color: var(--str); }
+.t-rel { color: var(--yellow); font-style: italic; }
+.t-p { color: var(--dim); }
+.t-lbl.jump, .t-num.jump, .t-mem.jump, .t-rel.jump { text-decoration: underline; text-decoration-style: dotted; text-underline-offset: 3px; cursor: pointer; }
+.t-lbl.jump:hover, .t-num.jump:hover, .t-mem.jump:hover, .t-rel.jump:hover, .lbl { cursor: pointer; }
+.lbl:hover { text-decoration: underline; }
+.taken { color: var(--green); font-weight: 700; margin-right: 4px; } .nottaken { color: var(--red); font-weight: 700; margin-right: 4px; }
+.c-cmt { flex: 1; margin-left: 18px; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+.cmt-u { color: var(--text); font-style: italic; }
+.cmt-s { color: var(--cmt); }
+.cmt-a { color: var(--cmt); font-style: italic; opacity: .9; }
+.cmt-ai { color: var(--cmt-ai); font-style: italic; }
+.cmt-ai .tag { font-style: normal; font-size: .8em; color: var(--ai); border: 1px solid var(--ai); border-radius: 3px; padding: 0 3px; margin-right: 4px; opacity: .8; }
+.row.data .t-mn, .row.fill .t-mn, .row.str .t-mn { color: var(--data); font-weight: 400; }
+.row.data .t-num { color: var(--data); }
+.row.unk { opacity: .62; }
+.row.src .c-code { color: var(--text); }
+.bpdot { width: 9px; height: 9px; border-radius: 50%; background: var(--bp); box-shadow: 0 0 6px var(--bp); display: inline-block; }
+.bpdot.dis { background: transparent; border: 1.5px solid var(--bp); box-shadow: none; }
+.bpdot.tmp { border-radius: 2px; }
+.wpmark { width: 8px; height: 8px; border-radius: 2px; background: var(--wp); }
+.pcmark { color: var(--pc-edge); font-size: 10px; width: 12px; }
+/* стрелки переходов (IDA-подобные): безусловный — сплошная, условный — пунктир, наконечник у цели */
+.arrows { position: absolute; left: 0; width: var(--w-arr); pointer-events: none; overflow: visible; --arr: color-mix(in srgb, var(--text) 72%, transparent); }
+.arrows .ln { fill: none; stroke: var(--arr); stroke-width: 1.25px; stroke-linecap: round; stroke-linejoin: round; }
+.arrows .hd { fill: var(--arr); }
+.arrows .jcc .ln { stroke-dasharray: 4 3; }
+.arrows .taken .ln { stroke: var(--green); } .arrows .taken .hd { fill: var(--green); }
+.arrows .nottaken { opacity: .5; }
+.arrows .hl .ln { stroke: var(--text); stroke-width: 2px; } .arrows .hl .hd { fill: var(--text); }
+.arrows .taken.hl .ln { stroke: var(--green); } .arrows .taken.hl .hd { fill: var(--green); }
+
+/* ---------- вид кода блоками: граф базовых блоков функции ---------- */
+.gwrap { position: absolute; inset: 0; z-index: 5; background: var(--bg); outline: none; overflow: hidden; }
+.gwrap.panning { cursor: grabbing; }
+.gscroll { position: absolute; inset: 0; overflow: auto; }
+.gsizer { position: relative; }
+.gcanvas { position: absolute; left: 0; top: 0; transform-origin: 0 0; }
+.gedges { position: absolute; left: 0; top: 0; overflow: visible; pointer-events: none; }
+.gedges .gl-ln { fill: none; stroke-width: 1.6px; stroke-linejoin: round; stroke-linecap: round; }
+.gedges .jmp .gl-ln { stroke: var(--blue); } .gedges .taken .gl-ln { stroke: var(--green); } .gedges .fall .gl-ln { stroke: var(--red); }
+.gedges .gh { stroke: none; } .gedges .jmp .gh { fill: var(--blue); } .gedges .taken .gh { fill: var(--green); } .gedges .fall .gh { fill: var(--red); }
+.gedges .ge { opacity: .92; }
+.gedges .ge.live .gl-ln { stroke-width: 2.6px; }
+.gedges .ge.live { opacity: 1; }
+.gblock { position: absolute; background: var(--panel); border: 1px solid var(--border2); border-radius: 4px; box-shadow: 0 3px 10px rgba(0, 0, 0, .35); font-size: var(--font-list); white-space: pre; }
+.gblock.sel { border-color: var(--text); }
+.gblock.pc { border-color: var(--pc-edge); }
+.ghead { display: flex; align-items: center; gap: 6px; height: 19px; padding: 0 9px; background: var(--panel3); border-bottom: 1px solid var(--border); border-radius: 4px 4px 0 0; font-size: 11px; color: var(--dim); user-select: none; cursor: pointer; }
+.gblock.sel .ghead { background: var(--sel-bg); color: var(--text); }
+.gblock.pc .ghead { box-shadow: inset 3px 0 0 var(--pc-edge); }
+.gh-lbl { color: var(--green); font-weight: 600; } .ghead.auto .gh-lbl { color: var(--text); font-weight: 500; }
+.gh-addr { color: var(--dim2); font-size: 10.5px; }
+.gl { position: relative; display: flex; align-items: center; height: var(--row); padding-right: 12px; }
+.gl:hover { background: color-mix(in srgb, var(--text) 7%, transparent); }
+.gl.sel { background: var(--sel-bg); } .gl.pc { background: var(--pc-bg); }
+.gl:last-child { border-radius: 0 0 4px 4px; }
+.gl-gut { width: 20px; padding-left: 7px; flex: none; display: inline-flex; align-items: center; color: var(--pc-edge); font-size: 10px; }
+.gl-addr { width: 52px; color: var(--dim); flex: none; }
+.gl-code { flex: none; white-space: pre; }
+.gl-cmt { margin-left: 16px; flex: none; max-width: 460px; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+.gover { position: absolute; right: 12px; bottom: 12px; z-index: 6; width: 184px; height: 128px; background: color-mix(in srgb, var(--panel) 90%, transparent); border: 1px solid var(--border2); border-radius: 6px; cursor: pointer; }
+.gexit { position: absolute; z-index: 2; display: inline-flex; align-items: center; gap: 5px; height: 18px; padding: 0 8px; border: 1px dashed var(--border2); border-radius: 9px; background: var(--bg); color: var(--dim); font-size: 11px; white-space: nowrap; cursor: pointer; user-select: none; }
+.gexit:hover { color: var(--text); border-color: var(--dim); }
+.gnote { position: absolute; left: 50%; top: 12px; transform: translateX(-50%); z-index: 6; max-width: 70%; background: var(--panel2); border: 1px solid var(--border2); border-radius: 6px; padding: 6px 12px; color: var(--text); font-size: 12px; line-height: 1.45; white-space: normal; }
+.minimap { position: absolute; right: 0; top: 20px; width: 10px; cursor: pointer; z-index: 3; }
+.fn-hdr { background: var(--panel2); border-top: 1px solid var(--border2); border-bottom: 1px solid var(--border2); font-weight: 600; }
+.fn-hdr .c-code { color: var(--green); }
+
+/* ---------- экран ---------- */
+.screen-wrap { flex: 1; min-height: 0; display: flex; align-items: center; justify-content: center; overflow: hidden; background: #000; position: relative; }
+.screen-wrap canvas { image-rendering: pixelated; max-width: 100%; max-height: 100%; cursor: crosshair; }
+.raster-line { position: absolute; height: 1px; background: rgba(255, 255, 255, .6); pointer-events: none; mix-blend-mode: difference; }
+.raster-marks { position: absolute; pointer-events: none; }
+.raster-marks i { position: absolute; height: 2px; background: var(--red); opacity: .85; }
+.raster-tip { position: absolute; background: var(--panel3); border: 1px solid var(--border2); border-radius: 4px; padding: 1px 6px; font-size: 11px; color: var(--text); pointer-events: none; white-space: nowrap; }
+
+/* ---------- регистры ---------- */
+/* колонки фиксированной ширины, а не «по содержимому»: десятичные значения меняют число знаков каждый кадр,
+   и таблица, подстраиваясь под них, двигала все строки */
+.regs { display: grid; grid-template-columns: repeat(2, minmax(0, 1fr)); gap: 3px 18px; padding: 8px 10px; font-size: var(--font-list); align-content: start; user-select: text; flex: 1; min-height: 0; overflow: auto; container-type: inline-size; }
+.regs .r { display: grid; grid-template-columns: 26px 62px minmax(0, 1fr); align-items: baseline; gap: 6px; }
+.regs .r label { color: var(--magenta); font-weight: 600; }
+.regs .r input { height: 19px; padding: 0 4px; font-size: var(--font-list); background: transparent; border-color: transparent; width: 58px; }
+.regs .r input:hover { border-color: var(--border); background: var(--panel2); } .regs .r input:focus { background: var(--panel); }
+.regs .r .alt { color: var(--dim); font-size: 11px; white-space: nowrap; overflow: hidden; text-overflow: ellipsis; }
+/* карточки A и F: поле = значение сверху, подпись снизу; поля — flex-wrap, в узком окне переносятся сами.
+   Ширины фиксированные — при выполнении ничего не ездит */
+.regs .cards { grid-column: 1 / -1; display: grid; grid-template-columns: minmax(0, 1fr); gap: 6px; }
+.regs .rcard { container-type: inline-size; display: grid; grid-template-columns: 12px minmax(0, 1fr); align-items: center; column-gap: 8px; padding: 6px 9px 5px; background: var(--panel2); border: 1px solid var(--border); border-radius: 6px; min-width: 0; }
+.regs .acard { grid-template-columns: 12px minmax(0, 1fr) 24px; }
+.regs .rcard > label { color: var(--magenta); font-weight: 700; }
+.regs .rcard .fields { display: flex; flex-wrap: wrap; align-items: center; column-gap: 8px; row-gap: 2px; min-width: 0; }
+.regs .rcard .fld { display: grid; flex: none; min-width: 0; }
+.regs .rcard .fld.ch { flex: 1 1 64px; }                     /* символ и флаги забирают остаток ряда; переносятся, когда его мало */
+.regs .rcard .fld.flags-fld { flex: 1 1 196px; }
+.regs .rcard .v { white-space: pre; min-width: 0; overflow: hidden; text-overflow: ellipsis; }
+.regs .rcard .v.hex { overflow: visible; }
+.regs .rcard input { width: 36px; height: 19px; padding: 0; font: inherit; font-weight: 700; color: var(--text); background: transparent; border-color: transparent; }
+.regs .rcard input:hover { border-color: var(--border); background: var(--panel); } .regs .rcard input:focus { background: var(--panel); }
+.regs .rcard .cap { color: var(--dim2); font-size: 10px; line-height: 1.3; white-space: nowrap; overflow: hidden; text-overflow: ellipsis; }
+.regs .acard .glyph { width: 24px; height: 24px; justify-self: end; image-rendering: pixelated; background: var(--panel3); border-radius: 3px; color: var(--text); }
+.regs .acard .glyph.none { opacity: .35; }
+.regs .fcard .flags { display: flex; gap: 3px; }
+.regs .fcard .flags-fld .cap { color: var(--dim); }
+.regs .fcard .flags i { font-style: normal; width: 21px; height: 19px; line-height: 17px; text-align: center; border-radius: 4px; border: 1px solid var(--border); color: var(--dim2); font-size: 11px; cursor: pointer; transition: color .1s, border-color .1s, background .1s; }
+.regs .fcard .flags i:nth-child(6) { width: 28px; }                  /* P/V */
+.regs .fcard .flags i:hover { border-color: var(--dim); color: var(--dim); }
+.regs .fcard .flags i.on { color: var(--cyan); border-color: var(--cyan); background: var(--accent-bg); }
+@container (max-width: 325px) { .acard .fld.sgn { display: none; } }
+@container (max-width: 345px) { .fcard .fld.bin { display: none; } }
+@container (max-width: 245px) { .fcard .flags { flex-wrap: wrap; max-width: 104px; } }     /* совсем узко: флаги в два ряда по четыре */
+@container (min-width: 620px) { .regs .cards { grid-template-columns: minmax(0, 1.15fr) minmax(0, 1fr); } }
+/* сводка — из неделимых «ключ значение»; разделитель «·» стоит в отрицательном поле элемента, и у перенесённого
+   в начало строки элемента он обрезается (overflow: hidden) */
+.regs .meta { grid-column: 1 / -1; display: flex; flex-wrap: wrap; align-items: baseline; column-gap: 13px; overflow: hidden; color: var(--dim); font-size: 11.5px; line-height: 1.6; margin-top: 6px; }
+.regs .meta .m { white-space: nowrap; margin-left: -13px; }
+.regs .meta .m::before { content: '·'; display: inline-block; width: 13px; text-align: center; color: var(--dim2); }
+.regs .meta .brk { flex-basis: 100%; height: 0; }
+.regs .meta b { color: var(--text); }
+.regs .meta .off { color: var(--dim2); }
+/* в узкой панели десятичные значения не помещаются — показываем только шестнадцатеричные, без обрезанных «1…» */
+@container (max-width: 350px) { .regs .r .alt { display: none; } }
+.tbar { position: relative; height: 5px; border-radius: 3px; background: var(--panel3); overflow: hidden; margin: 3px 0 6px; grid-column: 1 / -1; }
+.tbar > i { position: absolute; left: 0; top: 0; bottom: 0; background: var(--accent); }
+.tbar > b { position: absolute; top: 0; bottom: 0; width: 2px; background: var(--pc-edge); }
+
+/* ---------- дамп памяти ---------- */
+.dump { font-size: var(--font-list); }
+.dump .addr { color: var(--dim); position: sticky; left: 0; background: var(--panel); z-index: 1; padding-right: 8px; }
+.dump td.b { padding: 1px 5px; cursor: text; } .dump td.b:hover { outline: 1px solid var(--accent); }
+.dump tr.pc td.addr { color: var(--pc-edge); }
+.dump td.ch { color: var(--str); letter-spacing: var(--font-list); }
+.dump td.smc { color: var(--yellow); }
+.dump th { color: var(--dim); font-weight: 400; }
+
+/* ---------- карта памяти ---------- */
+.memmap { display: grid; grid-template-columns: 24px repeat(8, 1fr); gap: 3px; padding: 10px; font-size: 11px; align-content: start; }
+.memmap .cellmap { height: 30px; border-radius: 4px; border: 1px solid var(--border); display: flex; align-items: center; justify-content: center; color: var(--dim); cursor: default; position: relative; overflow: hidden; }
+.memmap .cellmap.mapped { border-color: var(--accent); color: var(--text); }
+.memmap .cellmap.cur::after { content: ''; position: absolute; left: 0; right: 0; bottom: 0; height: 2px; background: var(--accent); }
+.memmap .cellmap .w { position: absolute; top: 1px; right: 3px; font-size: 9px; color: var(--accent); }
+
+/* ---------- консоль ---------- */
+.console { flex: 1; min-height: 0; overflow: auto; padding: 6px 8px; font-size: var(--font-list); user-select: text; }
+.console .l { white-space: pre-wrap; } .console .in { color: var(--accent); } .console .out { color: var(--text); } .console .warn { color: var(--yellow); }
+.console .error { color: var(--red); } .console .trace { color: var(--dim); } .console .log { color: var(--str); }
+.console-in { display: flex; gap: 6px; padding: 4px 6px; border-top: 1px solid var(--border); background: var(--bg2); flex: none; }
+.console-in span { color: var(--accent); line-height: 22px; }
+.console-in input { flex: 1; height: 22px; background: transparent; border-color: transparent; user-select: text; }
+.console-in input:focus { border-color: var(--border2); background: var(--panel); }
+
+/* ---------- функции / ИИ ---------- */
+.fn-card { padding: 8px 10px; border-bottom: 1px solid var(--border); font-size: var(--font-list); user-select: text; }
+.fn-card h4 { margin: 0 0 4px; font-size: 13px; color: var(--green); display: flex; gap: 8px; align-items: center; }
+.fn-card h4 .where { color: var(--dim); font-weight: 400; font-size: 11px; }
+.fn-card .proto { color: var(--magenta); } .fn-card .proto b { color: var(--yellow); font-weight: 600; }
+.fn-card .feat { color: var(--dim); margin-top: 3px; }
+.fn-card .sum { color: var(--text); margin-top: 5px; white-space: pre-wrap; }
+.fn-card .sum.ai { color: var(--ai); }
+.ai-log { font-size: var(--font-list); user-select: text; } .ai-log .l { padding: 2px 6px; border-bottom: 1px solid color-mix(in srgb, var(--border) 50%, transparent); }
+.ai-log .l.ok { color: var(--green); } .ai-log .l.err { color: var(--red); } .ai-log .l.dim { color: var(--dim); }
+.diff { font-size: var(--font-list); user-select: text; white-space: pre; padding: 6px 8px; }
+.diff .add { color: var(--green); background: rgba(61, 220, 132, .10); } .diff .del { color: var(--red); background: rgba(255, 92, 92, .10); text-decoration: line-through; }
+.ai-banner { display: flex; gap: 8px; align-items: center; padding: 5px 8px; background: var(--ai-bg); color: var(--ai); border-bottom: 1px solid var(--border); font-size: 11.5px; flex: none; }
+.progress { height: 3px; background: var(--panel3); position: relative; overflow: hidden; flex: none; }
+.progress i { position: absolute; left: 0; top: 0; bottom: 0; background: var(--ai); transition: width .25s; }
+
+/* ---------- дерево файлов ---------- */
+.tree { font-size: var(--font-list); overflow: auto; flex: 1; } .tree div.d { padding: 1px 6px; color: var(--dim); cursor: default; display: flex; gap: 8px; } .tree div.f { padding: 1px 6px 1px 18px; cursor: default; white-space: nowrap; display: flex; gap: 8px; }
+.tree div.f:hover, .tree div.f.sel { background: var(--sel-bg); } .tree div.f .sz { margin-left: auto; color: var(--dim2); }
+.tree .icon { color: var(--accent); display: inline-flex; width: 15px; justify-content: center; }
+
+/* ---------- полосы прокрутки ---------- */
+::-webkit-scrollbar { width: 10px; height: 10px; } ::-webkit-scrollbar-thumb { background: var(--border2); border-radius: 5px; border: 2px solid transparent; background-clip: content-box; }
+::-webkit-scrollbar-thumb:hover { background: var(--dim2); background-clip: content-box; border: 2px solid transparent; } ::-webkit-scrollbar-corner { background: transparent; }
+* { scrollbar-width: thin; scrollbar-color: var(--border2) transparent; }
+
+/* ---------- экранная клавиатура ZX ---------- */
+.vkbd { display: grid; gap: 3px; padding: 4px 6px 5px; background: var(--bg2); border-top: 1px solid var(--border); flex: none; user-select: none; }
+.vkbd .kr { display: grid; grid-template-columns: repeat(10, 1fr); gap: 3px; }
+.vkbd .k { height: 20px; border: 1px solid var(--border2); border-radius: 4px; background: var(--panel2); color: var(--text); font-size: 11px; display: flex; align-items: center; justify-content: center; cursor: pointer; }
+.vkbd .k.mod { color: var(--accent); }
+.vkbd .k:hover { background: var(--panel3); }
+.vkbd .k.down { background: var(--accent); color: #04191a; border-color: var(--accent); }

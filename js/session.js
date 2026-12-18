@@ -1,0 +1,616 @@
+import { T, setLang } from './i18n.js';
+// Сессия отладчика: машина + движок + статический анализ + экспорт + обработка сообщений UI.
+// Без worker-обвязки (postMessage/таймеры/аудио) — тестируется в Node; js/worker.js — тонкая оболочка.
+import { Spectrum } from './machine.js';
+import { Debugger, J_MASK } from './debug.js';
+import { PAGE, PAGE_SHIFT, W, H } from './consts.js';
+import { analyze } from './analyze.js';
+import { decode, text as fmtText } from './disasm.js';
+import { Program, describeFeatures } from './funcs.js';
+import { lift, liftText } from './lift.js';
+import { exportAsm, exportSkool } from './export.js';
+import { PROFILES, PROFILE_ORDER, defaultProfileForSnapshot } from './profiles.js';
+import { tapeFromTAP, tapeFromTZX, parseTRD, parseSCL, detectFormat, describeTapeBlocks } from './formats.js';
+
+const PM = PAGE - 1;
+const SENT = { __sent: true };
+const KIND_BY_EXT = { sna: 'sna', z80: 'z80', sym: 'sym', lst: 'lst', tap: 'tap', tzx: 'tzx', trd: 'trd', scl: 'scl', pok: 'pok', rom: 'rom', zxdbg: 'ann' };
+const u8of = d => d instanceof Uint8Array ? d : new Uint8Array(d || 0);
+
+export class Session {
+  // post(msg, transfer?) — отправка сообщения UI
+  constructor(post) {
+    this.post = post;
+    this.m = new Spectrum('s128', null);
+    this.dbg = new Debugger(this.m);
+    this.m.autoRender = false;
+    this.m.needRender = true;
+    this.loadedName = '';
+    this.autoModel = true;                     // модель выбирается по снимку, пока пользователь не выберет сам
+    this.lastAnalysis = null;                 // код/данные последних 4 окон (логические карты)
+    this.romDirty = true;                     // переслать страницы ПЗУ в UI
+    this.mediaRev = 1; this._mediaSent = 0;   // версия «лента/диск»: описание пересылается в UI только при изменении
+    this._prog = null;
+    this._code = new Map();                   // страница → карта кода (для страниц вне текущей карты)
+    // аннотации из UI (физические адреса): метки/комментарии/пометки кода и данных/функции/переменные
+    this.ann = { labels: new Map(), comments: new Map(), code: new Set(), data: new Set(), functions: new Map(), vars: new Map() };
+    this.romImgs = new Map();                 // id образа → Uint8Array (для повторного заполнения после смены модели)
+  }
+
+  // ---------- эффекты для worker'а ----------
+  fx(kind) { return kind ? { __fx: kind } : {}; }
+  stopped() { return { __fx: 'stopped' }; }
+  // ---------- служебное ----------
+  profileInfo() { return this.dbg.profileInfo(); }
+  romPages() {
+    const out = [], m = this.m;
+    for (let p = m.romBase; p < m.mem.length / PAGE; p++) out.push({ page: p, buf: m.mem.slice(p * PAGE, (p + 1) * PAGE).buffer });
+    this.romDirty = false;
+    return out;
+  }
+  journal(from, count) {
+    const dbg = this.dbg;
+    from = Math.max(from, dbg.seq - dbg.jcount);
+    count = Math.max(0, Math.min(from + count, dbg.seq) - from);
+    const out = new Uint32Array(count * 8), banks = new Uint8Array(count);
+    for (let i = 0; i < count; i++) { const k = (from + i) & J_MASK, src = k << 3; out.set(dbg.jbuf.subarray(src, src + 8), i * 8); banks[i] = dbg.jbank[k * 2] & 255; }
+    return { from, count, buf: out.buffer, banks: banks.buffer };
+  }
+  // кадр для UI: изображение + лёгкие живые данные
+  framePayload() {
+    const m = this.m, c = m.cpu, dbg = this.dbg;
+    if (m.needRender) { m.renderFull(); m.needRender = false; }
+    const upto = m.compose();
+    const img = m.imgCur.buffer.slice(0);
+    const fm = { type: 'frame', img, beamRow: upto, w: W, h: H, regs: c.regs(), t: c.t, frame: c.frame, pc: c.pc, pcPhys: dbg.physOf(c.pc), map: Array.from(m.map),
+      port7ffd: m.port7ffd, port1ffd: m.port1ffd, border: m.border, ulaLast: m.ulaLast, ay: Array.from(m.ay.regs), aySel: m.ay.sel, running: dbg.running, seq: dbg.seq, mt: dbg.mt,
+      watches: dbg.watchValues, frameT: m.frameT, lines: m.lines, screenLine: m.screenLine, speed: dbg.speed, reason: dbg.reason, detail: dbg.detail,
+      tape: m.tape ? m.tape.state() : null, trdosOn: !!m.trdosOn, hasAy: m.hasAy };
+    const tr = [img];
+    return { fm, tr };
+  }
+  statePayload(withMem, all = false, extra = {}) {
+    const m = this.m;
+    if (all) m.dirtyAll();
+    const st = this.dbg.state(withMem);
+    const tr = [];
+    if (st.mem) { st.mem = st.mem.slice(0); tr.push(st.mem); }
+    if (this.romDirty) {
+      const rp = this.romPages();
+      st.romPages = rp.map(r => r.page); st.romData = rp.map(r => r.buf); for (const r of rp) tr.push(r.buf);
+    }
+    st.console = this.dbg.consoleOut.splice(0);
+    if (this.mediaRev !== this._mediaSent) {       // состав ленты/диска — только когда он изменился
+      this._mediaSent = this.mediaRev;
+      st.tapeInfo = this.tapeInfo; st.disk = this.disk ? this.diskState().disk : null;
+    }
+    Object.assign(st, extra);
+    if (extra.journal) tr.push(extra.journal.buf, extra.journal.banks);
+    return { msg: { type: 'state', ...st }, tr };
+  }
+  postState(withMem, all, extra) { const { msg, tr } = this.statePayload(withMem, all, extra); this.post(msg, tr); }
+  postFrame(force) { const { fm, tr } = this.framePayload(); this.post(fm, tr); }
+  flushConsole() { if (!this.dbg.consoleOut.length) return false; this.post({ type: 'console', lines: this.dbg.consoleOut.splice(0) }); return true; }
+  // полное состояние после остановки; msg/result — ответ на запрос, вызвавший остановку
+  stoppedAll(msg, result) {
+    if (msg && msg.rid !== undefined) this.post({ type: 'id', rid: msg.rid, result: result || {} });
+    this.m.needRender = true;
+    this.postFrame(true);
+    const jt = this.journal(this.dbg.seq - 600, 600);
+    this.postState(true, false, { journal: jt });
+    this.flushConsole();
+  }
+  invalidate() { this._prog = null; this._code.clear(); }
+
+  // ---------- метки ----------
+  // логический адрес страницы в «типовом» окне: банк 5 → $4000, банк 2 → $8000, ПЗУ → как есть, остальные → $C000
+  logicalOfPhys(phys) {
+    const pg = phys >> 14, off = phys & PM, rb = this.m.romBase;
+    return pg === 5 ? 0x4000 | off : pg === 2 ? 0x8000 | off : pg >= rb ? off : 0xC000 | off;
+  }
+  labelAt(phys) {
+    if (phys === null || phys === undefined) return null;
+    return this.ann.labels.get(phys) || this.dbg.symbols.label(phys >> 14, this.logicalOfPhys(phys)) || null;
+  }
+  // карта кода страницы (page-relative bitmap 2048 Б) или null
+  pageCode(page) {
+    if (page === null || page === undefined || page < 0 || page >= this.m.mem.length / PAGE) return null;
+    if (this._code.has(page)) return this._code.get(page);
+    const m = this.m, dbg = this.dbg, A = this.lastAnalysis;
+    let bm = null;
+    if (A) { const w = A.map.indexOf(page); if (w >= 0) bm = A.code.subarray(w * 2048, (w + 1) * 2048); }
+    if (!bm) {
+      // страница вне текущей карты: seeds — исполнявшиеся PC, метки, пользовательские пометки
+      const base = page * PAGE, syms = dbg.symbols.list;
+      let any = false;
+      for (let off = 0; off < PAGE && !any; off++) if (dbg.hits[base + off]) any = true;
+      const labels = [], forceCode = [], forceData = [];
+      if (!any) for (const s of syms) if (s.value >= 0x4000 && (!s.pages || s.pages.includes(page))) { labels.push(0x8000 | (s.value & PM)); any = true; }
+      for (const p of this.ann.code) if ((p >> 14) === page) { forceCode.push(p); any = true; }
+      if (!any && page < m.romBase) return null;
+      for (const p of this.ann.data) if ((p >> 14) === page) forceData.push(p);
+      const map = [page, page, page, page];
+      const r = analyze(m.mem, map, { seeds: [], labels, forceCode, forceData, romBase: m.romBase, executed: this.execBitmap() });
+      bm = r.code.subarray(2 * 2048, 3 * 2048);
+    }
+    this._code.set(page, bm);
+    return bm;
+  }
+  execBitmap() {
+    if (!this._exec) {
+      const N = this.m.mem.length, b = new Uint8Array(N >> 3);
+      for (let p = 0; p < N; p++) if (this.dbg.hits[p]) b[p >> 3] |= 1 << (p & 7);
+      this._exec = b;
+    }
+    return this._exec;
+  }
+  program() {
+    if (!this._prog) {
+      const m = this.m;
+      this._exec = null;
+      this._prog = new Program({ mem: m.mem, romBase: m.romBase, ramPages: m.ramPages, map: () => m.map,
+        label: (page, off) => this.labelAt(page * PAGE + off), codeOf: page => this.pageCode(page) });
+      if (this.lastAnalysis) this.setCodeFrom(this.lastAnalysis);
+    }
+    return this._prog;
+  }
+  setCodeFrom(A) {
+    if (!this._prog) return;
+    for (let w = 0; w < 4; w++) this._prog.setCode(A.map[w], A.code.subarray(w * 2048, (w + 1) * 2048));
+  }
+
+  // ---------- загрузка ----------
+  kindOf(name, u8) {
+    const ext = (name.lastIndexOf('.') >= 0 ? name.slice(name.lastIndexOf('.') + 1) : '').toLowerCase();
+    try { const k = detectFormat(name, u8); if (k && k !== 'unknown' && k !== 'bin') return k; } catch { /* по расширению */ }
+    return KIND_BY_EXT[ext] || null;
+  }
+  loadSnapshot(name, u8) {
+    const m = this.m, dbg = this.dbg;
+    const kind = this.kindOf(name, u8);
+    // модель из снапшота (Z80): другая → переключаем до загрузки памяти
+    // 48K-снимок на модели с ПЗУ 128K (Spectrum 128K/+2) с прерываниями IM 1 не работает: обработчик ПЗУ уходит в $5B00,
+    // где в 48K-памяти снимка его нет. Как в Fuse/ZEsarUX, модель берётся из снимка, пока пользователь не выберет её сам
+    const snap = kind === 'z80' ? Spectrum.loadZ80(u8) : null;
+    const want = defaultProfileForSnapshot(snap ? { machine: snap.machine } : kind === 'sna' ? { is128: u8.length > 49179 } : null, m.prof.id);
+    let switched = false;
+    if (this.autoModel && want && want !== m.prof.id) { dbg.setMachine(want); switched = true; }
+    const info = snap ? m.applyZ80(snap) : m.loadSNA(u8);
+    this.loadedName = name;
+    dbg.afterLoad();
+    dbg.stop('load');
+    this.invalidate();
+    this.lastAnalysis = null;
+    m.needRender = true;
+    return { name, kind, ...info, switched, profile: this.profileInfo(), symCount: dbg.symbols.list.length, lstLines: dbg.symbols.lst.length, hasRom: m.hasRom };
+  }
+  afterSnapshot(opts) {
+    const dbg = this.dbg, m = this.m;
+    if (opts.sym) dbg.symbols.loadSym(opts.sym);
+    if (opts.lst) dbg.symbols.loadLst(opts.lst, m.mem, m.ramPages);
+    if (opts.pok && this.applyPok) this.applyPok(opts.pok);
+  }
+
+  // ---------- функции ----------
+  fnSummary(f, prog) {
+    const dbg = this.dbg;
+    const name = this.labelAt(f.entry) || null;
+    const fi = this.ann.functions.get(f.entry);
+    return { entry: f.entry, page: f.page, off: f.off, end: f.end, kind: f.kind, insns: f.insns.length, calls: f.calls.length, tailCalls: f.tailCalls.length,
+      callers: prog.callersOf(f.entry).length, indirect: f.indirect, name, ai: fi ? { title: fi.title, summary: fi.summary, accepted: fi.accepted } : null,
+      guess: name ? [] : prog.guess(f).slice(0, 3).map(g => ({ name: g.name, why: g.why, score: g.score })),
+      hits: dbg.hits[f.entry] || 0, ts: Math.round(dbg.ts[f.entry] || 0) };
+  }
+  fnInfo(f, prog) {
+    const m = this.m, dbg = this.dbg, base = f.page * PAGE, la0 = f.win * PAGE;
+    const rd = a => m.mem[base | (a & PM)];
+    const s = this.fnSummary(f, prog);
+    const r = prog.regs(f);
+    const lf = a => this.labelAt(prog.resolve(a, f.win, f.page));
+    const asm = f.insns.map(({ off, d }) => { const phys = base | off; return { phys, len: d.len, text: fmtText(d, { label: lf }), bytes: Array.from(m.mem.subarray(phys, phys + d.len)), comment: this.ann.comments.get(phys) || null }; });
+    const callees = new Map();
+    for (const c of f.calls) { if (c.phys === null) continue; const e = callees.get(c.phys) || { phys: c.phys, n: 0, name: this.labelAt(c.phys), from: [] }; e.n++; if (e.from.length < 4) e.from.push(c.from); callees.set(c.phys, e); }
+    const callers = prog.callersOf(f.entry).map(x => ({ ...x, name: this.labelAt(x.from) }));
+    return { ...s, win: f.win, regs: r, features: describeFeatures(f, prog), asm, callees: [...callees.values()], callers, shares: f.shares, fallsTo: f.fallsTo, tailCalls: f.tailCalls,
+      runtime: this.dbg.callArgs(f.entry, 8) };
+  }
+  listing(f, prog) { return this.fnInfo(f, prog).asm; }
+  // базовые блоки функции для вида «Граф» — в карте окон дизасемблера (банки в окне могут отличаться от машинных):
+  // свой Program по этой карте и анализ для неё; строится лениво, только страница с функцией
+  fnGraph(phys, map, msg = {}) {
+    const dbg = this.dbg, m = this.m;
+    const A = this.lastAnalysis && this.lastAnalysis.map.join(',') === map.join(',') ? this.lastAnalysis : dbg.analysis(map, { forceCode: [...this.ann.code], forceData: [...this.ann.data] });
+    const prog = new Program({ mem: m.mem, romBase: m.romBase, ramPages: m.ramPages, map: () => map, label: (page, off) => this.labelAt(page * PAGE + off),
+      codeOf: page => { const w = map.indexOf(page); return w >= 0 ? A.code.subarray(w * 2048, (w + 1) * 2048) : null; } });
+    for (let w = 0; w < 4; w++) prog.setCode(map[w], A.code.subarray(w * 2048, (w + 1) * 2048));
+    const page0 = phys >> PAGE_SHIFT, off = phys & PM, win0 = map.indexOf(page0);
+    const bm = win0 >= 0 ? A.code.subarray(win0 * 2048, (win0 + 1) * 2048) : this.pageCode(page0);   // страница вне окон дизасемблера — своя карта кода
+    if (bm && win0 < 0) prog.setCode(page0, bm);
+    const pg = prog.page(page0);
+    const inBlocks = x => x.page === page0 && x.blocks.some(b => { const l = b.insns[b.insns.length - 1]; return phys >= x.entry - x.off + b.start && phys < x.entry - x.off + (l ? l.off + l.d.len : b.start); });
+    const f = pg.owner.get(off) || pg.funcs.find(inBlocks) || null;
+    // в ОЗУ адрес не код и без метки — это данные: показываем фрагмент (анализ ПЗУ неполный, там — обход потока)
+    if (!f && page0 < m.romBase && !(bm && (bm[off >> 3] >> (off & 7) & 1)) && !this.labelAt(phys)) return { error: T('не код'), phys };
+    if (!f || msg.local || (phys !== f.entry && this.labelAt(phys) && !f.blocks.some(b => f.page * PAGE + b.start === phys))) return this.fnGraphLocal(phys, prog);
+    const base = f.page * PAGE;
+    return { entry: f.entry, page: f.page, win: f.win, name: this.labelAt(f.entry) || null, kind: f.kind, indirect: f.indirect,
+      blocks: f.blocks.map(b => { const last = b.insns[b.insns.length - 1]; return { start: base | b.start, end: base | (last.off + last.d.len), term: b.term, tgt: b.tgt === undefined ? null : b.tgt }; }) };
+  }
+  // анализ не выделил здесь функцию (ПЗУ, ещё не обойдённый код): граф строится обходом потока в пределах страницы.
+  // Вход — самая дальняя метка не выше 0x300 байт назад, от которой линейное декодирование доходит до адреса курсора
+  // без ret/jp/halt; иначе сам адрес. call не заходим, jp вперёд на именованную цель — выход (хвостовой вызов)
+  fnGraphLocal(phys, prog) {
+    const m = this.m, dbg = this.dbg, page = phys >> PAGE_SHIFT, off = phys & PM, base = phys & ~PM, win = prog.windowOf(page), la0 = win << PAGE_SHIFT;
+    const rd = a => m.mem[base | (a & PM)], flow = a => decode(la0 | a, rd), isData = a => this.ann.data.has(base | a);
+    const cands = new Set([off]), lo = Math.max(0, off - 0x300);
+    for (const [p] of this.ann.labels) if ((p >> PAGE_SHIFT) === page && (p & PM) >= lo && (p & PM) < off) cands.add(p & PM);
+    for (const s of dbg.symbols.list) if (!s.sys && s.pages && s.pages.includes(page) && (s.value & PM) >= lo && (s.value & PM) < off) cands.add(s.value & PM);
+    const rom = dbg.symbols.rom.get(page);
+    if (rom) for (const k in rom) if (+k >= lo && +k < off) cands.add(+k);
+    let entry = off;
+    for (const c of [...cands].sort((a, b) => b - a)) {
+      let a = c;
+      while (a < off && !isData(a)) { const d = flow(a); if (d.flow === 'jmp' || d.flow === 'ret' || d.flow === 'halt') break; a += d.len; }
+      if (a === off) { entry = c; break; }
+    }
+    // 1) обход потока: собираем адреса инструкций и цели переходов; 2) блоки — от лидеров (вход, цели, после передач управления)
+    const code = new Map(), targets = new Set([entry]), queue = [entry]; let count = 0, indirect = false;
+    while (queue.length && count < 4000 && code.size < 4000) {
+      let a = queue.pop();
+      while (a >= 0 && a < PAGE && !code.has(a) && !isData(a)) {
+        const d = flow(a); code.set(a, d); count++;
+        const n = a + d.len, tp = d.target === null || d.indirect ? null : prog.resolve(d.target, win, page), t = tp !== null && (tp >> PAGE_SHIFT) === page ? tp & PM : -1;
+        if (d.flow === 'jmp') {
+          indirect = indirect || !!d.indirect;
+          if (t >= 0 && !code.has(t) && !(t > n && t !== entry && this.labelAt(base | t))) { targets.add(t); queue.push(t); }   // вперёд на именованную цель — выход
+          break;
+        }
+        if (d.flow === 'jcc') { if (t >= 0) { targets.add(t); queue.push(t); } }
+        if (d.flow === 'retcc' || d.flow === 'jcc') { if (n < PAGE && !code.has(n)) queue.push(n); break; }   // после условной передачи код продолжается
+        if (d.flow === 'ret' || d.flow === 'halt') break;
+        a = n;
+      }
+    }
+    const blocks = []; let cur = null, prevEnd = -1;
+    for (const a of [...code.keys()].sort((x, y) => x - y)) {
+      const d = code.get(a);
+      if (!cur || a !== prevEnd || cur.term !== null || targets.has(a)) { cur = { start: a, insns: [], term: null, tgt: undefined }; blocks.push(cur); }
+      cur.insns.push({ off: a, d });
+      if (d.flow === 'jmp') { cur.term = d.indirect ? 'ijmp' : 'jmp'; cur.tgt = d.target; }
+      else if (d.flow === 'jcc') { cur.term = 'jcc'; cur.tgt = d.target; }
+      else if (d.flow === 'ret' || d.flow === 'retcc' || d.flow === 'halt') cur.term = d.flow;
+      prevEnd = a + d.len;
+    }
+    const home = blocks.find(b => entry >= b.start && b.insns.length && entry < b.insns[b.insns.length - 1].off + b.insns[b.insns.length - 1].d.len);
+    if (home && home.start !== entry) entry = home.start;
+    return { entry: base | entry, page, win, name: this.labelAt(base | entry) || null, kind: 'local', indirect, local: true,
+      blocks: blocks.map(b => { const last = b.insns[b.insns.length - 1]; return { start: base | b.start, end: base | (last.off + last.d.len), term: b.term, tgt: b.tgt === undefined ? null : b.tgt }; }) };
+  }
+
+  // ответ с типизированными массивами: переносятся КОПИИ (перенос отсоединяет буфер у отправителя — оригиналы нужны worker'у)
+  postTyped(msg, obj, keys) {
+    const out = { ...obj }, tr = [];
+    for (const k of keys) { if (obj[k]) { const c = obj[k].slice(); out[k] = c; tr.push(c.buffer); } }
+    this.post({ type: 'id', rid: msg.rid, result: out }, tr);
+  }
+  // полная обработка сообщения (вызывает worker): ответ + эффекты; возвращает эффект ('stopped'|'run'|'light'|null)
+  async dispatch(msg) {
+    try {
+      const r = await this.handle(msg);
+      if (r === SENT) return null;
+      let fx = null;
+      if (r && r.__fx) { fx = r.__fx; delete r.__fx; }
+      // результат с полем error — это отказ: UI получает rejected promise (единое правило для всех сообщений)
+      if (msg.rid !== undefined) this.post(r && typeof r.error === 'string' ? { type: 'id', rid: msg.rid, ...r } : { type: 'id', rid: msg.rid, result: r || {} });
+      if (fx === 'stopped') this.stoppedAll();
+      else if (fx === 'light') this.postState(false);
+      return fx;
+    } catch (err) {
+      this.dbg.log(T("ошибка: {0}", (err.message)), 'error');
+      this.flushConsole();
+      this.post({ type: 'werror', message: `${msg.type}: ${err.message}`, stack: err && err.stack || '' });
+      if (msg.rid !== undefined) this.post({ type: 'id', rid: msg.rid, error: err.message });
+      return null;
+    }
+  }
+
+  // ---------- главный обработчик: возвращает SENT (ответ уже отправлен) или объект результата ----------
+  handle(msg) {
+    const m = this.m, dbg = this.dbg;
+    switch (msg.type) {
+      case 'lang': setLang(msg.lang); return { ok: true };                    // язык сообщений worker'а — словарь общий с интерфейсом
+      case 'init': {
+        if (msg.lang) setLang(msg.lang);
+        this.autoModel = msg.autoModel !== false;             // сохранённый выбор модели в настройках — считаем выбором пользователя
+        if (msg.roms) for (const id in msg.roms) if (msg.roms[id] && msg.roms[id].byteLength) { this.romImgs.set(id, u8of(msg.roms[id])); m.setRomImage(id, this.romImgs.get(id)); }
+        if (msg.profile && msg.profile !== m.prof.id) dbg.setMachine(msg.profile);
+        m.reset(true); dbg.afterLoad(); dbg.stop('reset');
+        this.romDirty = true; this.invalidate(); this.lastAnalysis = null;
+        return { hasRom: m.hasRom, profile: this.profileInfo() };
+      }
+      case 'rom': { this.romImgs.set(msg.id, u8of(msg.data)); m.setRomImage(msg.id, this.romImgs.get(msg.id)); this.romDirty = true; this.invalidate(); this.lastAnalysis = null; return { profile: this.profileInfo() }; }
+      case 'machine': {
+        if (msg.model === 'list') return { models: PROFILE_ORDER.map(id => ({ id, ...PROFILES[id], needs: PROFILES[id].roms.map(r => r.id) })) };
+        if (msg.model === m.prof.id) return { profile: this.profileInfo() };
+        this.autoModel = false;                            // выбрал пользователь — снимки модель больше не меняют
+        dbg.setMachine(msg.model);
+        for (const [id, d] of this.romImgs) m.setRomImage(id, d);
+        this.romDirty = true; this.invalidate(); this.lastAnalysis = null;
+        return { profile: this.profileInfo(), __fx: 'stopped' };
+      }
+      case 'load': {
+        if (msg.name.endsWith('.sym') || this.kindOf(msg.name, u8of(msg.data)) === 'sym') { const n = dbg.symbols.loadSym(msg.text || new TextDecoder().decode(u8of(msg.data))); this.invalidate(); return { n, __fx: 'light' }; }
+        if (msg.name.endsWith('.lst') || this.kindOf(msg.name, u8of(msg.data)) === 'lst') { const n = dbg.symbols.loadLst(msg.text || new TextDecoder().decode(u8of(msg.data)), m.mem, m.ramPages); this.invalidate(); return { n, files: dbg.symbols.lstFiles, __fx: 'light' }; }
+        const kind = this.kindOf(msg.name, u8of(msg.data));
+        if (kind === 'tap' || kind === 'tzx') { this.post({ type: 'id', rid: msg.rid, result: this.insertTape(msg.name, u8of(msg.data), kind) }); this.postState(false); return SENT; }
+        if (kind === 'trd' || kind === 'scl') { this.post({ type: 'id', rid: msg.rid, result: this.insertDisk(msg.name, u8of(msg.data), kind) }); this.postState(false); return SENT; }
+        const r = this.loadSnapshot(msg.name, u8of(msg.data));
+        this.afterSnapshot(msg);
+        this.romDirty = true;
+        const tr = [];
+        this.post({ type: 'id', rid: msg.rid, result: r }, tr);
+        this.stoppedAll();
+        return SENT;
+      }
+      case 'sym': { const n = dbg.symbols.loadSym(msg.text); this.invalidate(); return { n, __fx: 'light' }; }
+      case 'lst': { const n = dbg.symbols.loadLst(msg.text, m.mem, m.ramPages); this.invalidate(); return { n, files: dbg.symbols.lstFiles, __fx: 'light' }; }
+      // аннотации UI (физ. адреса): метки → символы, остальное — для листинга/анализа/экспорта
+      case 'ann': {
+        const A = this.ann;
+        A.labels = new Map((msg.labels || []).map(l => [l.phys, l.name]));
+        A.comments = new Map(msg.comments || []);
+        A.code = new Set(msg.code || []); A.data = new Set(msg.data || []);
+        A.functions = new Map((msg.functions || []).map(f => [f.phys, f]));
+        A.vars = new Map((msg.vars || []).map(v => [v.phys, v]));
+        dbg.symbols.setUser([...A.labels].map(([phys, name]) => ({ name, value: this.logicalOfPhys(phys), pages: [phys >> 14] })));
+        this._prog = null;
+        return { n: A.labels.size, __fx: 'light' };
+      }
+      case 'reset': { m.reset(true); dbg.afterLoad(); dbg.stop('reset'); this.stoppedAll(msg); return SENT; }
+      case 'run': dbg.resume(); this.postState(false); return { __fx: 'run' };
+      case 'pause': dbg.pause(); this.stoppedAll(msg); return SENT;
+      case 'step': {
+        const k = msg.kind || 'into';
+        if (k === 'into') dbg.stepInto();
+        else if (k === 'over') dbg.stepOver();
+        else if (k === 'out') dbg.stepOut();
+        else if (k === 'frame') dbg.stepFrame();
+        else if (k === 'int') dbg.stepInt();
+        else if (k === 'back') dbg.stepBack(msg.n || 1);
+        else if (k === 'backover') dbg.stepBackOver();
+        else if (k === 'backout') dbg.stepBackOut();
+        else if (k === 'backrun') dbg.reverseRun();
+        else if (k === 'goto') dbg.reverseTo(msg.seq);
+        if (!dbg.running) { this.stoppedAll(msg, { lines: dbg.command('regs') }); return SENT; }
+        this.postState(false); return { __fx: 'run' };
+      }
+      case 'runto': dbg.runTo(msg.page, msg.addr); this.postState(false); return { __fx: 'run' };
+      case 'raster': dbg.stepRaster(msg.line, msg.off || 0); this.postState(false); return { __fx: 'run' };
+      case 'tbreak': dbg.stepToT(msg.t); this.postState(false); return { __fx: 'run' };
+      case 'speed': dbg.speed = msg.v === 'max' || msg.v === 0 ? 0 : Math.max(1, +msg.v); return { speed: dbg.speed, __fx: 'light' };
+      case 'state': { const { msg: sm, tr } = this.statePayload(!!msg.mem, !!msg.all); if (msg.rid !== undefined) { sm.type = 'id'; sm.rid = msg.rid; sm.result = { ...sm }; delete sm.result.type; delete sm.result.rid; } this.post(sm, tr); return SENT; }
+      case 'mem': {                                       // страницы целиком (зеркало UI)
+        const pages = (msg.pages || []).filter(p => p >= 0 && p < m.ramPages), bufs = [];
+        for (const p of pages) { m.dirty[p] = 0; bufs.push(m.mem.slice(p * PAGE, (p + 1) * PAGE).buffer); }
+        this.post({ type: 'id', rid: msg.rid, result: { pages, data: bufs } }, bufs); return SENT;
+      }
+      case 'journal': { const j = this.journal(msg.from, msg.count); this.post({ type: 'id', rid: msg.rid, result: j }, [j.buf]); return SENT; }
+      case 'analyze': {
+        const r = dbg.analysis(msg.map, { forceCode: [...this.ann.code], forceData: [...this.ann.data] });
+        this.lastAnalysis = r; this._exec = null;
+        this._code.clear();                             // кэш страниц держит виды прежней карты кода — сбрасываем всегда
+        if (this._prog) this.setCodeFrom(r);
+        this.postTyped(msg, r, ['code', 'bytes', 'data', 'rw', 'xrTo', 'xrFrom', 'hits', 'heat']);   // копии: оригиналы остаются в worker (program/setCodeFrom)
+        return SENT;
+      }
+      case 'bp': {
+        if (msg.op === 'add') { const b = dbg.setBp({ page: msg.page, addr: msg.addr, cond: msg.cond || null, log: msg.log || null, enabled: msg.enabled !== false, hits: 0, countMode: msg.countMode, countN: msg.countN, logOnly: !!msg.logOnly, ignore: msg.ignore || 0 }); return { bp: { ...b }, bps: dbg.state(false).bps, __fx: 'light' }; }
+        if (msg.op === 'del') dbg.delBp(msg.id);
+        if (msg.op === 'toggle') { for (const b of dbg.bps.values()) if (b.id === msg.id) b.enabled = b.enabled === false; dbg.rebuildMasks(); }
+        if (msg.op === 'update') dbg.updateBp(msg.id, msg.patch || {});
+        if (msg.op === 'clear') dbg.clearBps();
+        return { bps: dbg.state(false).bps, __fx: 'light' };
+      }
+      case 'portbp': {
+        if (msg.op === 'add') { const b = dbg.addPortBp({ port: msg.port, mask: msg.mask, rw: msg.rw, cond: msg.cond || null, log: msg.log || null, logOnly: !!msg.logOnly, enabled: msg.enabled !== false, ignore: msg.ignore || 0 }); return { bp: { ...b }, portBps: dbg.portBpList(), __fx: 'light' }; }
+        if (msg.op === 'del') dbg.delPortBp(msg.id);
+        if (msg.op === 'update') { for (const b of dbg.portBps) if (b.id === msg.id) Object.assign(b, msg.patch || {}); }
+        if (msg.op === 'clear') dbg.clearPortBps();
+        return { portBps: dbg.portBpList(), __fx: 'light' };
+      }
+      case 'wp': {
+        if (msg.op === 'add') { const id = dbg.addWp(msg.page, msg.addr, msg.len || 1, msg.rw || 'rw', msg.cond || null, msg.enabled !== false); return { id, wps: dbg.state(false).wps, __fx: 'light' }; }
+        if (msg.op === 'del') dbg.delWp(msg.id);
+        if (msg.op === 'update') dbg.updateWp(msg.id, msg.patch || {});
+        if (msg.op === 'clear') { dbg.wps.clear(); dbg.rebuildMasks(); }
+        return { wps: dbg.state(false).wps, __fx: 'light' };
+      }
+      case 'watch': dbg.setWatches(msg.list || []); return { watches: dbg.watchValues, __fx: 'light' };
+      case 'cmd': {
+        dbg.log('❯ ' + msg.text, 'in');
+        if (/^\s*machine\s/i.test(msg.text)) this.autoModel = false;   // консольная команда machine — выбор пользователя
+        const lines = dbg.command(msg.text);
+        for (const l of lines) dbg.log(l, 'out');
+        if (/^(poke|fill|a|asm)\b/i.test(msg.text.trim())) { this.invalidate(); this.romDirty = true; }   // консольная запись может попасть и в ПЗУ
+        if (!dbg.running) { this.postState(true); this.postFrame(true); } else { this.postState(false); }
+        return { lines, __fx: dbg.running ? 'run' : undefined };
+      }
+      case 'poke': {
+        if (msg.page >= 0 && msg.page < m.ramPages) {
+          const base = msg.page * PAGE;
+          for (let i = 0; i < msg.bytes.length; i++) m.mem[base + ((msg.addr + i) & PM)] = msg.bytes[i] & 255;
+          m.touchPage(msg.page);
+          this.invalidate();
+        }
+        m.needRender = true;
+        this.postState(true);
+        return {};
+      }
+      case 'setreg': { const out = dbg.command(`set ${msg.name} = ${msg.value}`); return { lines: out, __fx: 'light' }; }
+      case 'keys': m.keys.set(msg.matrix); return { __fx: 'light' };
+      case 'save': { const sna = m.saveSNA(); this.post({ type: 'id', rid: msg.rid, result: { data: sna.buffer, name: this.loadedName } }, [sna.buffer]); return SENT; }
+      case 'savez80': {
+        const z = m.saveZ80({ full: !!msg.full });
+        this.post({ type: 'id', rid: msg.rid, result: { data: z.buffer, name: this.loadedName } }, [z.buffer]); return SENT;
+      }
+      case 'settings': {
+        if (msg.audio !== undefined) m.audio = !!msg.audio;
+        if (msg.contention !== undefined) m.setContention(!!msg.contention);
+        if (msg.history !== undefined) dbg.history = !!msg.history;
+        if (msg.profile !== undefined) dbg.profile = !!msg.profile;
+        if (msg.stopAtFrame !== undefined) dbg.stopAtFrame = !!msg.stopAtFrame;
+        if (msg.ayAddOn !== undefined) m.setAyAddOn(!!msg.ayAddOn);
+        if (msg.cdlog !== undefined) dbg.setCdLog(msg.cdlog === 'clear' ? dbg.cdOn : !!msg.cdlog);
+        return { __fx: 'light' };
+      }
+      case 'cdlog': { if (msg.on === 'clear') { dbg.cd.fill(0); dbg.cdVersion++; } else dbg.setCdLog(msg.on === undefined ? true : !!msg.on); return { cdOn: dbg.cdOn, cdVersion: dbg.cdVersion }; }
+      case 'trace': { dbg.setTrace(!!msg.on, msg.filter || null); return { trace: { on: dbg.trace.on, count: 0, first: 0 }, __fx: 'light' }; }
+      case 'traceGet': {
+        const t = dbg.trace, from = msg.from || 0, skipped = Math.max(0, from - t.first);
+        const lines = t.lines.slice(skipped, skipped + (msg.max || 2000));
+        return { lines, from: t.first + skipped, count: t.count, first: t.first, on: t.on };
+      }
+      case 'search': return dbg.search(msg.spec || msg);
+      case 'mark': return { bytes: dbg.memMark() };
+      case 'diff': return dbg.memDiff() || { ranges: [], total: 0, missing: true };
+      case 'slots': {
+        if (msg.op === 'save') { const r = dbg.slotSave(msg.i); this.postState(false); return { ...r, slots: this.dbg.slots.map(s => s ? { seq: s.seq, frame: s.frame, pc: s.regs.pc } : null) }; }
+        if (msg.op === 'load') { const r = dbg.slotLoad(msg.i); if (r) this.stoppedAll(msg, r); return r ? SENT : { error: T('слот пуст') }; }
+        return { slots: dbg.slots.map(s => s ? { seq: s.seq, frame: s.frame, pc: s.regs.pc } : null) };
+      }
+      case 'callargs': return dbg.callArgs(msg.phys, msg.max || 12);
+      case 'hot': return { hot: dbg.hot(msg.n || 40, msg.page) };
+      case 'profile': return { top: dbg.hot(msg.n || 40), totalTs: dbg.totalTs };
+      case 'funcs': {
+        const prog = this.program();
+        if (msg.op === 'list') {
+          const want = msg.pages === 'mapped' ? [...new Set(m.map)] : (msg.pages || [...Array(m.ramPages).keys()]);
+          const out = [];
+          for (const p of want) { const pg = prog.page(p); for (const f of pg.funcs) out.push(this.fnSummary(f, prog)); }
+          return { funcs: out };
+        }
+        const phys = msg.phys;
+        if (msg.op === 'graph') return this.fnGraph(phys, msg.map || m.map, msg);
+        let f = prog.functionAt(phys);
+        if (!f && msg.page !== undefined) { const pg = prog.page(msg.page); f = pg.funcs.find(x => x.off === (phys & PM)) || null; }
+        if (!f) return { error: T('функция не найдена'), phys };
+        if (msg.op === 'asm') return { asm: this.fnInfo(f, prog).asm, entry: f.entry };
+        if (msg.op === 'lift') { const t = liftText(f, prog, { name: this.labelAt(f.entry) || undefined, where: T("страница {0}:${1}", (f.page), (f.off.toString(16).padStart(4, '0'))) }); return { ...t, entry: f.entry }; }
+        if (msg.op === 'liftLines') return { lines: lift(f, prog, { name: this.labelAt(f.entry) || undefined }), entry: f.entry };
+        return { ...this.fnInfo(f, prog) };
+      }
+      case 'lift': {
+        const prog = this.program();
+        const f = prog.functionAt(msg.phys);
+        if (!f) return { error: T('функция не найдена') };
+        return { ...liftText(f, prog, { name: this.labelAt(f.entry) || undefined, where: T("страница {0}:${1}", (f.page), (f.off.toString(16).padStart(4, '0'))) }), entry: f.entry };
+      }
+      case 'context': return this.aiContext(msg.phys, msg);
+      case 'export': return this.doExport(msg);
+      case 'tape': return this.tapeOp(msg);
+      case 'disk': return this.diskOp(msg);
+      default: throw new Error(T('неизвестное сообщение ') + msg.type);
+    }
+  }
+
+  // ---------- лента ----------
+  insertTape(name, u8, kind) {
+    const t = kind === 'tap' ? tapeFromTAP(u8) : tapeFromTZX(u8);
+    this.m.tape = t; this.mediaRev++;
+    const texts = describeTapeBlocks(t);
+    this.tapeInfo = { name, kind, blocks: t.blocks.map((b, i) => ({ index: b.index ?? i, type: b.type, name: b.name || '', flag: b.flag, length: b.length, param1: b.param1, param2: b.param2, start: b.start, parityOk: b.parityOk, ms: Math.round(b.ms), text: texts[i] || '' })) };
+    return { kind, ...this.tapeState() };
+  }
+  tapeState() {
+    const t = this.m.tape;
+    if (!t) return { tape: null, tapeInfo: null };
+    const total = t.blocks.reduce((a, b) => a + (b.ms || 0), 0);          // длительность — сумма блоков (с паузами)
+    return { tape: { name: this.tapeInfo.name, totalMs: Math.round(total), ...t.state() }, tapeInfo: this.tapeInfo };
+  }
+  tapeOp(msg) {
+    const t = this.m.tape;
+    if (msg.op === 'state') return this.tapeState();
+    if (msg.op === 'eject') { if (t) t.pause(); this.m.tape = null; this.tapeInfo = null; this.mediaRev++; return { ...this.tapeState(), __fx: 'light' }; }
+    if (!t) throw new Error(T('лента не вставлена'));
+    if (msg.op === 'play') t.play();
+    else if (msg.op === 'pause') t.pause();
+    else if (msg.op === 'stop') t.stop();
+    else if (msg.op === 'rewind') t.rewind();
+    else if (msg.op === 'block') t.startBlock(msg.i);
+    else if (msg.op === 'seek') t.seekBlock(msg.i);
+    else if (msg.op === 'insert') return this.insertTape(msg.name, u8of(msg.data), msg.kind || this.kindOf(msg.name, u8of(msg.data)));
+    // «играть» не запускает машину сама: отладчик остаётся на паузе, пока пользователь не нажмёт F5
+    return { ...this.tapeState(), __fx: 'light' };
+  }
+  // ---------- диск (TR-DOS): разбор образа; файлы можно загрузить в память напрямую ----------
+  insertDisk(name, u8, kind) {
+    const d = kind === 'trd' ? parseTRD(u8) : parseSCL(u8);
+    this.disk = { name, kind, u8, info: d }; this.mediaRev++;
+    if (this.m.fdc && this.m.fdc.attach) this.m.fdc.attach(u8);
+    return { kind, name, ...this.diskState() };
+  }
+  diskState() {
+    const d = this.disk;
+    if (!d) return { disk: null };
+    return { disk: { name: d.name, kind: d.kind, bootLine: d.info.bootLine || '', info: d.info.info || null, checksumOk: d.info.checksumOk, attached: !!(this.m.fdc && this.m.fdc.image),
+      files: d.info.files.map(f => ({ index: f.index, name: f.name, type: f.type, param1: f.param1, param2: f.param2, start: f.start, length: f.length, sectors: f.sectors, deleted: !!f.deleted })) } };
+  }
+  diskOp(msg) {
+    if (msg.op === 'state') return this.diskState();
+    if (msg.op === 'eject') { this.disk = null; this.mediaRev++; if (this.m.fdc && this.m.fdc.eject) this.m.fdc.eject(); return { ...this.diskState(), __fx: 'light' }; }
+    const d = this.disk;
+    if (!d) throw new Error(T('диск не вставлен'));
+    if (msg.op === 'insert') return this.insertDisk(msg.name, u8of(msg.data), msg.kind || this.kindOf(msg.name, u8of(msg.data)));
+    const f = d.info.files[msg.i];
+    if (!f) throw new Error(T('нет файла'));
+    if (msg.op === 'load') {                               // код-файл → в память по его стартовому адресу
+      if (f.type === 'B') throw new Error(T('BASIC-файл нельзя просто положить в память: загрузите через TR-DOS'));
+      const m = this.m, data = f.data, start = f.start;
+      for (let i = 0; i < data.length; i++) { const a = (start + i) & 0xFFFF; const pg = m.map[a >> 14]; if (pg < m.ramPages) m.mem[(pg << 14) | (a & 0x3FFF)] = data[i]; }
+      for (let w = start >> 14; w <= ((start + data.length - 1) >> 14) && w < 4; w++) if (m.map[w] < m.ramPages) m.touchPage(m.map[w]);
+      this.invalidate(); this.m.needRender = true;
+      this.postState(true);
+      return { name: f.name, start, length: data.length };
+    }
+    if (msg.op === 'read') return { name: f.name, start: f.start, length: f.length, type: f.type, data: f.data.buffer.slice(0) };
+    return this.diskState();
+  }
+
+  // контекст для ИИ: листинг + псевдокод + прототип + особенности + аргументы вызовов + сведения о callee
+  aiContext(phys, msg = {}) {
+    const prog = this.program(), m = this.m, dbg = this.dbg;
+    const f = prog.functionAt(phys) || (phys !== undefined ? prog.page(phys >> 14).funcs.find(x => x.off === (phys & PM)) : null);
+    if (!f) return { error: T('функция не найдена') };
+    const info = this.fnInfo(f, prog);
+    const la = a => { const w = f.win; return (w << 14) | (a & PM); };
+    // адреса в листинге — логические (окно функции), в том же виде, что требует схема ответа ИИ (0x8000)
+    const listing = info.asm.map(l => `  0x${la(l.phys).toString(16).padStart(4, '0')}: ${l.bytes.map(b => b.toString(16).padStart(2, '0')).join(' ').padEnd(11)}  ${l.text}${l.comment ? '   ; ' + l.comment : ''}`);
+    const callees = info.callees.map(c => { const cf = prog.functionAt(c.phys); const cr = cf ? prog.regs(cf) : null; const fi = this.ann.functions.get(c.phys);
+      return { phys: c.phys, name: c.name || (cf ? prog.bestName(cf) : null) || `sub_${(c.phys & PM).toString(16)}`, n: c.n, proto: cr ? `IN ${cr.in.join(',') || '-'} → OUT ${cr.out.join(',') || '-'}; MOD ${cr.mod.join(',') || '-'}` : null, title: fi ? fi.title : null, summary: fi ? fi.summary : null }; });
+    const vars = [...this.ann.vars.values()].filter(v => v.phys >= f.entry && v.phys <= f.end).map(v => ({ phys: v.phys, name: v.name, type: v.type, size: v.size, comment: v.comment }));
+    return { entry: f.entry, page: f.page, off: f.off, win: f.win, end: f.end, kind: f.kind, where: T("страница {0} (банк), окно ${1} — смещение ${2}", (f.page), ((f.win * PAGE).toString(16)), (f.off.toString(16).padStart(4, '0'))),
+      name: info.name, title: msg.title || null, regs: { in: info.regs.in, out: info.regs.out, mod: info.regs.mod, keep: info.regs.keep },
+      features: info.features, asm: listing.join('\n'), addrs: info.asm.map(l => la(l.phys)), pseudo: liftText(f, prog, { name: info.name || undefined }).text,
+      callees, callers: info.callers.slice(0, 8), vars, runtime: info.runtime, hits: info.hits, ts: info.ts, profile: this.profileInfo() };
+  }
+
+  // экспорт: собираемый исходник / skool-файл; аннотации приходят из UI
+  doExport(msg) {
+    const m = this.m, prog = this.program();
+    const L = this.ann.labels, C = this.ann.comments, F = this.ann.functions, V = this.ann.vars;
+    const pageCode = new Map(), pageData = new Map();
+    const pages = msg.pages || [...Array(m.ramPages).keys()];
+    for (const p of pages) { const bm = this.pageCode(p); if (bm) pageCode.set(p, bm); }
+    const A = this.lastAnalysis;
+    if (A) for (let w = 0; w < 4; w++) pageData.set(A.map[w], A.data.subarray(w * 2048, (w + 1) * 2048));
+    const ctx = { name: msg.name || this.loadedName || 'snapshot', mem: m.mem, romBase: m.romBase, ramPages: m.ramPages, pageCode, pageData,
+      label: (page, off) => this.labelAt((page << 14) | off), comment: phys => C.get(phys) || null, fnInfo: phys => F.get(phys) || null,
+      vars: V, userData: this.ann.data, stats: msg.stats || null,
+      userLabelsIn: p => [...L].filter(([ph]) => (ph >> 14) === p).map(([ph]) => ph & PM), fnEntriesIn: p => [...F.keys()].filter(ph => (ph >> 14) === p).map(ph => ph & PM) };
+    if (msg.kind === 'skool') { const text = exportSkool(ctx, prog); this.post({ type: 'id', rid: msg.rid, result: { text } }, []); return SENT; }
+    const r = exportAsm(ctx, { ...(msg.opts || {}), pages });
+    this.post({ type: 'id', rid: msg.rid, result: { text: r.text, bins: r.bins, stats: r.stats } });
+    return SENT;
+  }
+}
+export { SENT };

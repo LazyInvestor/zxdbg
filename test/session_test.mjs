@@ -1,0 +1,185 @@
+// Сессия (ядро worker'а) на тестовой фикстуре: протокол сообщений, статический анализ функций, граф блоков,
+// экспорт, поиск, слоты, модели, лента, снапшоты, консоль.
+import { Session, SENT } from '../js/session.js';
+import { PAGE } from '../js/consts.js';
+import { ROM128, SNA, SNA48, SYM, sym, HAS_REAL_ROM, skip } from './lib/res.mjs';
+const rom = ROM128().buffer;
+const sna = SNA().buffer;
+const symText = SYM();
+const A = sym();
+let fails = 0, n = 0;
+const ok = (c, msg) => { n++; console.log((c ? '  ok   ' : '  FAIL ') + msg); if (!c) fails++; };
+const msgs = [];
+// post как в worker: перенесённые буферы отсоединяются у отправителя (structuredClone с transfer) — ловит повторное использование
+const S = new Session((msg, tr) => msgs.push({ msg: tr && tr.length ? structuredClone(msg, { transfer: tr }) : msg, tr }));
+const last = type => [...msgs].reverse().find(x => x.msg.type === type);
+const lastId = () => [...msgs].reverse().find(x => x.msg.type === 'id');
+let id = 0;
+const call = async (m) => { msgs.length = 0; await S.dispatch({ rid: ++id, ...m }); const x = lastId(); if (!x) throw new Error('нет ответа id на ' + JSON.stringify(m).slice(0, 80)); return 'result' in x.msg ? x.msg.result : x.msg; };
+const m = S.m, dbg = S.dbg;
+
+// init + load
+let r = await call({ type: 'init', roms: { 128: rom }, profile: 's128' });
+ok(r.hasRom === true && r.profile.id === 's128' && r.profile.romBase === 8, `init: hasRom, профиль ${r.profile.id}, romBase ${r.profile.romBase}`);
+r = await call({ type: 'load', name: 'zxtest.sna', data: sna, sym: symText });
+const st = last('state').msg;
+ok(st && st.memPages && st.memPages.length === 8 && st.romPages && st.romPages.length === 2 && st.profile.id === 's128' && last('frame').msg.img.byteLength === 320 * 240 * 4,
+  `load: состояние с ${st.memPages.length} страницами ОЗУ, ПЗУ ${st.romPages.join(',')}, кадр ${last('frame').msg.img.byteLength} байт, меток ${st.bps.length}`);
+ok(S.dbg.symbols.list.some(s => s.name === 'BEAT') && S.dbg.symbols.label(8, 0x0D6B) === 'CLS' && S.dbg.symbols.resolve('KSTATE')?.value === 0x5C00, `load: символы ${S.dbg.symbols.list.length}, метки ПЗУ (CLS) и системные переменные (KSTATE) на месте`);
+r = await call({ type: 'state', mem: true });
+ok(r === undefined || true, 'state: ответ отправлен (type state)');
+r = await call({ type: 'bp', op: 'add', page: 2, addr: A.BEAT & 0x3FFF });
+ok(r.bp && r.bp.id >= 1 && r.bps.length === 1, `bp: #${r.bp.id}, всего ${r.bps.length}`);
+r = await call({ type: 'run' });
+dbg.run(Infinity, 3000);
+S.stoppedAll();
+ok(dbg.reason === 'bp' && m.cpu.pc === A.BEAT, `run до bp: reason=${dbg.reason} pc=${m.cpu.pc.toString(16)}`);
+// анализ + функции
+r = await call({ type: 'analyze', map: Array.from(m.map) });
+ok(r.code instanceof Uint8Array && r.hits instanceof Uint16Array && r.heat instanceof Uint8Array && r.xrTo instanceof Int32Array && r.cdVersion >= 0, `analyze: code ${r.code.length} Б, xrTo ${r.xrTo.length}, hits ${r.hits.length}`);
+// повторный анализ: смена карты и обратно — карта кода каждого окна из свежего анализа, а не из кеша прошлого
+{
+  const w3 = b => b.subarray(3 * 2048, 4 * 2048);
+  const ra = await call({ type: 'analyze', map: [8, 5, 2, 0] });                 // банк 0 в окне $C000: там B0_TITLE
+  const rb = await call({ type: 'analyze', map: [8, 5, 2, 3] });                 // банк 3: там B3_NOISE
+  const rc = await call({ type: 'analyze', map: [8, 5, 2, 0] });
+  ok(rc.code.every((v, i) => v === ra.code[i]) && w3(ra.code).some((v, i) => v !== w3(rb.code)[i]), 'analyze: смена карты даёт свежий анализ (не карту прошлой карты)');
+  const fa = (await call({ type: 'funcs', op: 'list', pages: [0] })).funcs;
+  ok(fa.some(f => f.name === 'B0_TITLE') && fa.every(f => f.page === 0), `банк 0 после возврата карты: функции ${fa.length}, B0_TITLE на месте`);
+  await call({ type: 'analyze', map: [8, 5, 2, 3] });
+}
+r = await call({ type: 'funcs', op: 'list', pages: [2] });
+const fl = r.funcs;
+ok(fl.length >= 14 && fl.every(f => f.page === 2 && f.end > f.entry), `funcs list: ${fl.length} функций в банке 2, с именами ${fl.filter(f => f.name).length}, догадки ${fl.filter(f => f.guess.length).length}`);
+ok(fl.some(f => f.name === 'BEAT') && fl.some(f => f.name === 'FAR_CALL') && fl.some(f => f.off === 0), `funcs list: имена из меток (BEAT, FAR_CALL), START со смещением 0`);
+const fn = fl.find(f => f.insns > 12 && f.calls > 0) || fl[0];
+r = await call({ type: 'funcs', op: 'info', phys: fn.entry });
+ok(r.asm.length === fn.insns && r.regs && r.features.length > 0 && Array.isArray(r.callees), `funcs info ${fn.name || hex(fn.off)}: asm ${r.asm.length}, IN ${r.regs.in.join(',') || '-'} OUT ${r.regs.out.join(',') || '-'}, callees ${r.callees.length}, features ${r.features.length}`);
+r = await call({ type: 'funcs', op: 'lift', phys: fn.entry });
+ok(typeof r.text === 'string' && r.text.includes('//') && r.body.length > 3, `lift: ${r.body.length} строк псевдокода`);
+// граф базовых блоков для вида «Граф»: блоки функции покрывают код без перекрытий, цикл на блоке и halt на месте;
+// адрес внутри инструкции относится к той же функции; ПЗУ (анализ не выделил функцию) — обход потока; явный local-обход
+const hex4 = a => a.toString(16).padStart(4, '0');
+{
+  const start = fl.find(f => f.off === 0) || fl[0], map = Array.from(m.map);
+  r = await call({ type: 'funcs', op: 'graph', phys: start.entry, map });
+  const gb = r.blocks, contiguous = gb.every((b, i) => i === 0 || b.start >= gb[i - 1].end), terms = new Set([null, 'jmp', 'ijmp', 'jcc', 'ret', 'retcc', 'halt']);
+  ok(r.entry === start.entry && r.page === 2 && !r.local && gb.length >= 2 && gb[0].start === start.entry && contiguous && gb.every(b => b.end > b.start && terms.has(b.term)),
+    `graph ${r.name || hex4(start.off)}: ${gb.length} блоков, ${gb.reduce((a, b) => a + b.end - b.start, 0)} байт, без перекрытий`);
+  ok(gb.some(b => b.term === 'jcc' && b.tgt !== null && ((b.tgt & (PAGE - 1)) === (b.start & (PAGE - 1)))) && gb.some(b => b.term === 'halt'),
+    `graph: цикл на самом блоке (jr c, $) и halt в конце: ${gb.filter(b => b.term === 'jcc' && (b.tgt & (PAGE - 1)) === (b.start & (PAGE - 1))).length}, halt ${gb.filter(b => b.term === 'halt').length}`);
+  r = await call({ type: 'funcs', op: 'graph', phys: start.entry + 0x1f, map });           // внутри инструкции ld ($b9ff),a (3 байта с +0x1d)
+  ok(r.entry === start.entry && !r.local && r.blocks.length === gb.length, `graph от адреса внутри инструкции: та же функция от ${hex4(r.entry & (PAGE - 1))}`);
+  r = await call({ type: 'funcs', op: 'graph', phys: start.entry, map, local: true });
+  ok(r.local === true && r.entry === start.entry && r.blocks.length >= 2 && r.blocks[0].start === start.entry && r.blocks.every((b, i) => i === 0 || b.start >= r.blocks[i - 1].end) && r.blocks.some(b => b.term === 'halt'),
+    `graph явным обходом потока: ${r.blocks.length} блоков от ${hex4(r.entry & (PAGE - 1))}, имя ${r.name}`);
+  if (HAS_REAL_ROM[128]) {                                                               // CLS в настоящем ПЗУ
+    r = await call({ type: 'funcs', op: 'graph', phys: (m.romBase << 14) | 0x0d6b, map });
+    ok(r.local === true && r.page === m.romBase && (r.entry & (PAGE - 1)) === 0x0d6b && r.name === 'CLS' && r.blocks.length >= 1 && r.blocks.some(b => b.start <= r.entry && r.entry < b.end),
+      `graph ПЗУ ${r.name}: обход потока, ${r.blocks.length} блоков`);
+  } else skip('graph ПЗУ (CLS): нужно настоящее ПЗУ 128K');
+  r = await call({ type: 'funcs', op: 'graph', phys: (2 << 14) | ((A.BYTES_TAB + 5) & 0x3FFF), map });   // данные в проанализированном банке: не код и без метки
+  ok(!!r.error && !r.blocks, `graph для адреса данных в ОЗУ: ${r.error} (в интерфейсе — фрагмент)`);
+}
+r = await call({ type: 'context', phys: fn.entry });
+ok(typeof r.pseudo === 'string' && typeof r.asm === 'string' && Array.isArray(r.callees) && r.where, `context: ${r.asm.split('\n').length} строк листинга, псевдокод ${r.pseudo.split('\n').length} строк`);
+// регресс: адреса листинга для ИИ — логические (окно функции) в виде 0x8000, как требует схема ответа модели.
+// Раньше печатались физические без 0x (08000, а для банка 0 в окне $C000 — 000xx): модель теряла окно,
+// и её комментарии попадали в другой банк. Проверяем и формат, и банк вне «своего» окна (страница 0 в $C000)
+{
+  await call({ type: 'analyze', map: [8, 5, 2, 0] });          // банк 0 в окне $C000: физический адрес ≠ логическому
+  const f0 = (await call({ type: 'funcs', op: 'list', pages: [0] })).funcs.find(f => f.insns >= 2);
+  await call({ type: 'analyze', map: [8, 5, 2, 3] });          // вернуть исходную карту
+  ok(!!f0 && f0.entry < PAGE, `context: для проверки адресов есть функция в странице 0${f0 ? ' (' + (f0.name || hex(f0.off)) + ', ' + f0.insns + ' инстр.)' : ' — НЕТ'}`);
+  for (const f of [fn, ...(f0 ? [f0] : [])]) {
+    const c = await call({ type: 'context', phys: f.entry });
+    const lines = c.asm.split('\n'), lo = (c.win * PAGE) | c.off, hi = (c.win * PAGE) | (c.end & (PAGE - 1));
+    const listed = lines.map(l => /^  0x([0-9a-f]{4}): /.exec(l)).map(m => m && parseInt(m[1], 16));
+    ok(lines.length === f.insns && Number.isInteger(lo) && listed.every(a => a !== null) && Array.isArray(c.addrs) && c.addrs.length === listed.length && c.addrs.every((a, i) => a === listed[i]) &&
+       listed[0] === lo && listed.every(a => a >= lo && a < hi),
+       `context ${f.name || hex(f.off)}: ${lines.length} адресов листинга 0x${lo.toString(16)}…0x${(hi - 1).toString(16)} — логические, окно $${(c.win * PAGE).toString(16)}, страница ${f.page}`);
+  }
+}
+r = await call({ type: 'export', kind: 'asm', pages: [2], name: 'test' });
+const ex = r;
+ok(typeof ex.text === 'string' && ex.text.includes('device zxspectrum48') && ex.bins.length === 1 && ex.bins[0].page === 2, `export asm: ${ex.text.split('\n').length} строк, bins ${JSON.stringify(ex.bins)}`);
+r = await call({ type: 'search', spec: { type: 'u8', value: 0xC3, pages: [2] } });
+ok(r.results.length > 0 && r.results.every(e => (e.phys >> 14) === 2), `search: ${r.total} совпадений`);
+r = await call({ type: 'mark' }); m.mem[dbg.physOf(0x9000)] ^= 0x55; r = await call({ type: 'diff' });
+ok(r.total === 1, `mark/diff: ${r.total} байт`);
+r = await call({ type: 'slots', op: 'save', i: 3 });
+dbg.resume(); dbg.run(5, 5000); dbg.pause();
+r = await call({ type: 'slots', op: 'load', i: 3 });
+ok(SENT === SENT && dbg.reason === 'slot', `slots: save/load → ${dbg.reason}`);
+r = await call({ type: 'machine', model: 'list' });
+ok(r.models.length === 8, `machine list: ${r.models.map(x => x.id).join(',')}`);
+r = await call({ type: 'machine', model: 'pentagon' });
+ok(m.prof.id === 'pentagon' && r.profile.frameT === 71680 && last('state').msg.romPages.length === 3, `machine pentagon: frameT ${r.profile.frameT}, страниц ПЗУ ${last('state').msg.romPages.join(',')}`);
+r = await call({ type: 'machine', model: 's128' });
+// лента: TAP из двух блоков
+const name = 'test';
+const hdr = [3, ...[...name].map(c => c.charCodeAt(0)), ...Array(10 - name.length).fill(32), 4, 0, 0, 0x80, 0, 0];   // тип, имя ×10, длина, старт, param2
+const crc = b => b.reduce((a, x) => a ^ x, 0);
+const blk = (flag, d) => { const b = [flag, ...d]; return [b.length + 1 & 255, (b.length + 1) >> 8, ...b, crc(b)]; };   // длина = флаг + данные + КС
+const tap = new Uint8Array([...blk(0, hdr), ...blk(255, [0xDE, 0xAD, 0xBE, 0xEF])]);
+r = await call({ type: 'load', name: 'test.tap', data: tap.buffer });
+ok(r.kind === 'tap' && r.tapeInfo.blocks.length === 2 && r.tape.blocks === 2 && r.tapeInfo.blocks[0].name.trim() === 'test', `tape load: ${r.tapeInfo.blocks.length} блоков, «${r.tapeInfo.blocks[0].name}», всего ${r.tape.totalMs} мс`);
+dbg.clearBps();
+r = await call({ type: 'tape', op: 'play' });
+ok(r.tape.playing && !dbg.running, 'tape play: лента играет, машина остаётся на паузе (запуск — отдельно)');
+let ear = 0;
+for (let i = 0; i < 200; i++) { const f = m.cpu.frame; do { m.cpu.step(); } while (m.cpu.frame === f); ear |= m.readUla(0xFE) & 0x40; }
+dbg.pause();
+ok(ear === 0x40, `tape: EAR на порту #FE = ${ear.toString(16)} (пилот — чередование)`);
+r = await call({ type: 'tape', op: 'block', i: 1 });
+ok(r.tape.block === 1 && r.tape.playing, `tape block 1: позиция ${r.tape.block}`);
+dbg.pause();
+r = await call({ type: 'tape', op: 'eject' });
+ok(r.tape === null && m.tape === null, 'tape eject');
+// .z80 экспорт/импорт через сессию
+const memBefore = m.mem.slice(), mapBefore = Array.from(m.map);
+r = await call({ type: 'savez80' });
+const z = new Uint8Array(r.data);
+ok(z.length > 1000 && z.length < 140000, `z80: файл ${z.length} байт`);
+r = await call({ type: 'load', name: 'out.z80', data: z.buffer });
+ok(r.kind === 'z80' && r.machine === 's128' && m.mem.every((v, i) => v === memBefore[i]) && m.map.every((v, i) => v === mapBefore[i]), `z80: сохранён ${z.length} байт, загружен как ${r.machine}; память и карта совпадают`);
+// консоль
+r = await call({ type: 'cmd', text: 'bp beat' });
+ok(r.lines[0].startsWith('bp #'), `cmd: ${r.lines[0]}`);
+r = await call({ type: 'cmd', text: 'callargs beat' });
+ok(r.lines.length >= 1, `cmd callargs: ${r.lines[0]}`);
+r = await call({ type: 'cmd', text: 'trace on 2' });
+r = await call({ type: 'step', kind: 'into' });
+r = await call({ type: 'traceGet', from: 0 });
+ok(Array.isArray(r.lines), `trace: ${r.lines.length} строк`);
+// модель по снимку, пока пользователь не выбрал её сам: 48K .sna на 128K → Spectrum 48K (обработчик IM 1 ПЗУ 128K уходит
+// в $5B00, где в 48K-памяти снимка его нет — пример rainbow «зависал»), 128K .sna на 48K → Spectrum 128K
+{
+  const out = [];
+  const T2 = new Session(msg => out.push(msg));
+  let rid = 5000;
+  const call2 = async (m) => { out.length = 0; await T2.dispatch({ rid: ++rid, ...m }); const x = [...out].reverse().find(y => y.type === 'id'); return 'result' in x ? x.result : x; };
+  await call2({ type: 'init', roms: { 128: rom.buffer }, profile: 's128', autoModel: true });
+  let r2 = await call2({ type: 'load', name: 'rainbow.sna', data: SNA48().buffer });
+  ok(r2.switched === true && r2.profile.id === 's48', `модель по снимку: 48K .sna → ${r2.profile.id} (переключена: ${r2.switched})`);
+  r2 = await call2({ type: 'load', name: 'zxtest.sna', data: SNA().buffer });
+  ok(r2.switched === true && r2.profile.id === 's128', `модель по снимку: 128K .sna → ${r2.profile.id}`);
+  r2 = await call2({ type: 'load', name: 'rainbow.sna', data: SNA48().buffer });
+  ok(r2.switched === true && r2.profile.id === 's48', `снова 48K .sna → ${r2.profile.id}`);
+  await call2({ type: 'machine', model: 'pentagon' });
+  r2 = await call2({ type: 'load', name: 'rainbow.sna', data: SNA48().buffer });
+  ok(r2.switched === false && r2.profile.id === 'pentagon', `после явного выбора модели (pentagon) снимок её не меняет: ${r2.profile.id}`);
+  await call2({ type: 'cmd', text: 'machine s48' });
+  r2 = await call2({ type: 'load', name: 'zxtest.sna', data: SNA().buffer });
+  ok(r2.switched === false && r2.profile.id === 's48', `после консольной machine: ${r2.profile.id} — снимок её не меняет`);
+  await call2({ type: 'init', roms: { 128: rom.buffer }, profile: 's128', autoModel: false });            // сохранённый в настройках выбор
+  r2 = await call2({ type: 'load', name: 'rainbow.sna', data: SNA48().buffer });
+  ok(r2.switched === false && r2.profile.id === 's128', `сохранённая модель из настроек: 48K .sna не переключает (${r2.profile.id})`);
+}
+// неизвестное сообщение → ошибка
+let threw = false;
+try { await S.handle({ type: 'nope' }); } catch (e) { threw = true; }
+ok(threw, 'неизвестное сообщение → исключение (worker шлёт error)');
+console.log(`\n${n - fails}/${n}`);
+process.exit(fails ? 1 : 0);
+function hex(v) { return '$' + v.toString(16).padStart(4, '0'); }

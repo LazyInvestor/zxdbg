@@ -1,0 +1,403 @@
+// Тест форматов: TAP/TZX (импульсы и лента), TRD/SCL (диски), POK, makeZ80 (round-trip),
+// detectFormat. Запуск: node test/formats_test.mjs
+import fs from 'node:fs';
+import { Spectrum } from '../js/machine.js';
+import { PAGE } from '../js/consts.js';
+import zlib from 'node:zlib';
+import { inflateRaw } from '../js/inflate.js';
+import { SNA, ROM128, fixture } from './lib/res.mjs';
+import {
+  parseTAP, parseTZX, Tape, tapeFromTAP, tapeFromTZX, describeTapeBlocks,
+  parseTRD, parseSCL, parsePOK, detectFormat, makeZ80,
+} from '../js/formats.js';
+
+let pass = 0, fail = 0;
+const ok = (cond, name) => {
+  if (cond) { pass++; console.log(`  ок  ${name}`); }
+  else { fail++; console.error(`FAIL  ${name}`); }
+};
+const eq = (a, b, name) => ok(a === b, `${name} (${JSON.stringify(a)} ${a === b ? '==' : '!='} ${JSON.stringify(b)})`);
+const bytesEq = (a, b, name) => {
+  ok(a.length === b.length && a.every((v, i) => v === b[i]), name);
+};
+
+const ascii = s => [...s].map(c => c.charCodeAt(0));
+
+// ---------- (a) TAP: сборка, разбор, импульсы ----------
+
+function buildTAP() {
+  const hdr = [0, 3, ...ascii('HELLO     '), 4, 0, 0x00, 0x80, 0x04, 0x80];  // Bytes "HELLO", 4 байта, 8000
+  hdr.push(hdr.reduce((a, b) => a ^ b, 0));                                  // КС: XOR флага и данных = 0
+  const dat = [0xFF, 0x21, 0x43, 0x65, 0x87];
+  dat.push(dat.reduce((a, b) => a ^ b, 0));
+  const blk = b => [b.length & 255, b.length >> 8, ...b];
+  return { tap: new Uint8Array([...blk(hdr), ...blk(dat)]), hdr, dat };
+}
+
+console.log('(a) TAP');
+const { tap, hdr, dat } = buildTAP();
+const blocks = parseTAP(tap);
+eq(blocks.length, 2, 'блоков в TAP');
+const b0 = blocks[0], b1 = blocks[1];
+eq(b0.type, 'header', 'тип блока 0');
+eq(b0.name, 'HELLO', 'имя');
+eq(b0.typeCode, 3, 'тип Program=3 (Bytes)');
+eq(b0.length, 4, 'длина из заголовка');
+eq(b0.start, 0x8000, 'старт');
+eq(b0.param1, 0x8000, 'param1');
+eq(b0.param2, 0x8004, 'param2');
+ok(b0.parityOk, 'КС заголовка');
+eq(b1.type, 'data', 'тип блока 1');
+eq(b1.headerIndex, 0, 'связь данных с заголовком');
+eq(b1.length, 4, 'длина данных');
+bytesEq(b1.data, dat.slice(1, 5), 'байты данных');
+ok(b1.parityOk, 'КС данных');
+
+const tape = tapeFromTAP(tap);
+const P = tape.pulses;
+// в ленту идёт флаг+данные+КС: заголовок 19 байт, данные 6
+// заголовок: 8071 пилот + 2 синхро + 19*8*2 бита + 1 терминатор + 1 пауза = 8379
+// данные: 3223 + 2 + 6*8*2 + 2 = 3323; всего 11702
+const HDR_PULSES = 8071 + 2 + 19 * 8 * 2 + 1 + 1;
+const DAT_PULSES = 3223 + 2 + 6 * 8 * 2 + 1 + 1;
+eq(P.length, HDR_PULSES + DAT_PULSES, 'всего импульсов');
+eq(P[0], 2168, 'первый пилот 2168 T');
+eq(P[8070], 2168, 'последний пилот 2168 T');
+eq(P[8071], 667, 'sync1 667 T');
+eq(P[8072], 735, 'sync2 735 T');
+eq(P[8073], 855, 'бит 0 → 855 T');
+eq(P[8074], 855, 'бит 0 → вторая половина 855 T');
+eq(P[8073 + 16 + 12], 1710, 'биты 1 → 1710 T');             // седьмой бит второго байта (тип 3 = 0b11)
+const hdrCrc = hdr[hdr.length - 1], datCrc = dat[dat.length - 1];
+eq(P[HDR_PULSES - 2], (hdrCrc & 1) ? 855 : 427, 'терминатор заголовка (полутакт)');
+eq(P[HDR_PULSES - 1], 3500000, 'пауза 1000 мс на уровне 0');
+eq(P[HDR_PULSES], 2168, 'пилот блока данных');
+eq(P[P.length - 2], (datCrc & 1) ? 855 : 427, 'терминатор данных');
+eq(P[P.length - 1], 3500000, 'пауза данных');
+
+// levelAt: проверяем переключения уровня
+const startAt = i => { let t = 0; for (let k = 0; k < i; k++) t += P[k]; return t; };
+tape.play();
+eq(tape.levelAt(0), 0, 'уровень в начале 0');
+eq(tape.levelAt(2167), 0, 'внутри первого импульса 0');
+eq(tape.levelAt(2168), 1, 'граница импульса → 1');
+eq(tape.levelAt(2168 + 2167), 1, 'внутри второго импульса 1');
+eq(tape.levelAt(2168 * 2), 0, 'снова 0');
+eq(tape.levelAt(startAt(8071)), 1, 'sync1 на нечётном месте → 1');
+eq(tape.levelAt(startAt(HDR_PULSES - 1) + 100), 0, 'пауза держит уровень 0');
+eq(tape.levelAt(startAt(HDR_PULSES)), 1, 'после паузы пилот данных');
+eq(tape.levelAt(1e12), 0, 'за концом ленты 0');
+ok(tape.done, 'done после конца');
+ok(!tape.playing, 'playing сбросился');
+// регресс: лента, запущенная при большом времени машины (t ≫ длины ленты), не должна «кончаться» сразу
+const T0 = 1e9;                                  // ≈ 8 часов работы машины
+tape.play();                                     // play после done → перемотка
+eq(tape.levelAt(T0), 0, 'сдвиг: уровень в начале 0');
+eq(tape.levelAt(T0 + 2168), 1, 'сдвиг: граница импульса → 1');
+eq(tape.levelAt(T0 + 2168 * 2), 0, 'сдвиг: снова 0');
+ok(tape.playing && !tape.done, 'сдвиг: лента играет, а не закончилась');
+const total = startAt(P.length);
+eq(tape.levelAt(T0 + total - 10), tape.levelAt(T0 + total - 10), 'сдвиг: перед концом уровень определён');
+ok(tape.playing && !tape.done, 'сдвиг: перед концом всё ещё играет');
+eq(tape.levelAt(T0 + total + 1), 0, 'сдвиг: конец ленты → 0');
+ok(tape.done && !tape.playing, 'сдвиг: done только на реальном конце');
+tape.play();                                     // снова с начала, при ещё большем t (якорь — первый опрос)
+eq(tape.levelAt(T0 + 5e9), 0, 'сдвиг 2: начало');
+eq(tape.levelAt(T0 + 5e9 + 2168), 1, 'сдвиг 2: снова первый импульс с нового времени');
+tape.rewind();                                   // перемотка при игре переустанавливает якорь
+eq(tape.levelAt(T0 + 6e9), 0, 'rewind() при игре: начало');
+eq(tape.levelAt(T0 + 6e9 + 2168), 1, 'rewind() при игре: якорь переустановлен');
+tape.rewind();
+tape.levelAt(T0 + 7e9);                          // якорь
+tape.levelAt(T0 + 7e9 + startAt(P.length) + 1);  // вернуть состояние «конец ленты» для следующих проверок
+ok(tape.done && !tape.playing && tape.pos === P.length, 'сдвиг: состояние «конец ленты» восстановлено');
+eq(tape.pos, P.length, 'pos в конце');
+
+tape.rewind();
+ok(!tape.done, 'rewind: не done');
+eq(tape.pos, 0, 'rewind: позиция 0');
+tape.seekBlock(1);                                          // перемотка без запуска
+eq(tape.pos, HDR_PULSES, 'seekBlock(1) → начало пилота данных');
+ok(!tape.playing, 'seekBlock сохраняет паузу');
+tape.startBlock(0);                                         // к заголовку + играем
+eq(tape.pos, 0, 'startBlock(0) → 0');
+ok(tape.playing, 'startBlock запускает');
+const st = tape.state();
+ok(st.playing && st.blocks === 2 && st.block === 0, 'state()');
+ok(st.ms === 0, 'state().ms = 0');
+
+const descr = describeTapeBlocks(tape);
+ok(/#0 заголовок: Байты «HELLO», 4 байт, старт 0x8000/.test(descr[0]), `описание заголовка: ${descr[0]}`);
+ok(/#1 данные: 4 байт/.test(descr[1]) && /КС ок/.test(descr[1]), `описание данных: ${descr[1]}`);
+
+// ---------- (b) TZX: 0x10 + 0x11 turbo + 0x20 пауза ----------
+
+console.log('(b) TZX');
+const data4 = dat.slice(1, 5);
+function tzxBlock(id, body) { return [id, ...body]; }
+const b10 = tzxBlock(0x10, [0xE8, 0x03, dat.length & 255, dat.length >> 8, ...dat]);       // пауза 1000 мс
+const turbo = { pilot: 2168, s1: 667, s2: 735, z: 855, o: 1710, n: 3223, bits: 8, pause: 1000 };
+const b11 = tzxBlock(0x11, [
+  turbo.pilot & 255, turbo.pilot >> 8, turbo.s1 & 255, turbo.s1 >> 8, turbo.s2 & 255, turbo.s2 >> 8,
+  turbo.z & 255, turbo.z >> 8, turbo.o & 255, turbo.o >> 8, turbo.n & 255, turbo.n >> 8,
+  turbo.bits, turbo.pause & 255, turbo.pause >> 8,
+  dat.length & 255, (dat.length >> 8) & 255, dat.length >> 16, ...dat,
+]);
+const b20 = tzxBlock(0x20, [0xF4, 0x01]);                                                   // пауза 500 мс
+const tzxU8 = new Uint8Array([...ascii('ZXTape!'), 0x1A, 1, 20, ...b10, ...b11, ...b20]);
+
+const tzxB = parseTZX(tzxU8);
+eq(tzxB.length, 3, 'блоков TZX');
+eq(tzxB[0].id, 0x10, 'id 0x10');
+eq(tzxB[1].id, 0x11, 'id 0x11');
+eq(tzxB[2].id, 0x20, 'id 0x20');
+eq(tzxB[2].pauseMs, 500, 'пауза 500 мс');
+ok(tzxB.every(b => typeof b.text === 'string' && b.text.length > 0), 'текстовые описания блоков');
+ok(tzxB[0].parityOk && tzxB[1].parityOk, 'КС блоков TZX');
+
+const tzxTape = tapeFromTZX(tzxU8);
+const Z = tzxTape.pulses;
+const us = v => Math.round(v * 3.5);
+// блок 0x10 (стандартные timings) обязан совпасть с блоком данных TAP один в один
+const tapDat = Array.from(P.slice(HDR_PULSES, HDR_PULSES + DAT_PULSES));
+const tzx10 = Array.from(Z.slice(0, DAT_PULSES));
+bytesEq(tzx10, tapDat, 'TZX 0x10 == блок данных TAP (импульс в импульс)');
+// turbo: пилот 2168µs → 7588 T, без терминатора
+const off11 = DAT_PULSES;
+eq(Z[off11], us(2168), 'turbo пилот 2168 мкс → 7588 T');
+eq(Z[off11 + 3223], us(667), 'turbo sync1 667 мкс');
+eq(Z[off11 + 3224], us(735), 'turbo sync2 735 мкс');
+eq(Z[off11 + 3225], us(1710), 'turbo первый бит флага 0xFF → 1710 мкс');
+eq(Z[off11 + 3225 + 96 - 2], us(1710), 'turbo последний бит 1 → 1710 мкс');
+eq(Z.length, DAT_PULSES + (3223 + 2 + 96 + 1) + 1, 'всего импульсов TZX (турбо без терминатора)');
+const pauseMs500 = Z[Z.length - 1];
+eq(pauseMs500, 500 * 3500, 'блок 0x20 → пауза 500 мс на уровне 0');
+eq(tzxTape.blocks.length, 3, '3 блока в ленте TZX');
+eq(Math.round(tzxTape.blocks[2].ms), 500, 'ms паузы');
+eq(Math.round(tzxTape.blocks[0].ms), Math.round(tzx10.reduce((a, b) => a + b, 0) / 3500), 'ms блока 0x10 по сумме импульсов');
+ok(/пауза 500 мс/.test(tzxTape.blocks[2].text), 'текст паузы');
+try { parseTZX(new Uint8Array([1, 2, 3])); ok(false, 'битый TZX должен бросить'); }
+catch (e) { ok(/сигнатур/.test(e.message), `битый TZX: ${e.message}`); }
+
+// ---------- (c) TRD ----------
+
+console.log('(c) TRD');
+const trd = new Uint8Array(655360);                         // 640K: 40 цилиндров × 2 стороны × 16 секторов
+const wr = (o, arr) => trd.set(arr, o);
+const entry = (name, type, p1, p2, nSec, sec, trk) => [
+  ...ascii(name.padEnd(8).slice(0, 8)), type.charCodeAt(0),
+  p1 & 255, p1 >> 8, p2 & 255, p2 >> 8, nSec, sec, trk,
+];
+wr(0, entry('0boot', 'B', 10, 5, 2, 10, 0));                // загрузочный BASIC, автостарт 10
+wr(16, entry('code', 'C', 0x8000, 0x8000, 3, 12, 0));
+wr(32, [0]);                                                // конец каталога
+// системный сектор (дорожка 0, сектор 9 = смещение 2048) по fuse trdos.c
+const I = 8 * 256;
+wr(I + 245, ascii('DEMO64  '));
+trd[I + 225] = 15; trd[I + 226] = 0; trd[I + 227] = 0x16;   // первый свободный сектор/дорожка, 80T DS
+trd[I + 228] = 2;
+trd[I + 229] = 2544 & 255; trd[I + 230] = 2544 >> 8;
+trd[I + 231] = 0x10; trd[I + 244] = 0;
+// данные: boot → сектор 10 дорожки 0 = смещение 9*256; code → сектор 12 = смещение 11*256
+const bootData = new Uint8Array(512).map((_, i) => (i * 7 + 3) & 255);
+const codeData = new Uint8Array(768).map((_, i) => (i * 13 + 11) & 255);
+wr(9 * 256, bootData);
+wr(11 * 256, codeData);
+
+const disk = parseTRD(trd);
+eq(disk.files.length, 2, 'файлов в TRD');
+const f0 = disk.files[0], f1 = disk.files[1];
+eq(f0.name, '0boot', 'имя 1');
+eq(f0.type, 'B', 'тип B');
+eq(f0.start, 10, 'старт-строка BASIC');
+eq(f0.param2, 5, 'длина BASIC-части');
+eq(f0.sectors, 2, 'секторов');
+eq(f0.track, 0, 'дорожка');
+eq(f0.sector, 10, 'сектор');
+bytesEq(f0.data, bootData, 'данные boot');
+eq(f1.name, 'code', 'имя 2');
+eq(f1.type, 'C', 'тип C');
+eq(f1.start, 0x8000, 'адрес кода');
+eq(f1.length, 768, 'длина кода');
+bytesEq(f1.data, codeData, 'данные code');
+eq(disk.bootLine, 10, 'строка автостарта');
+eq(disk.info.label, 'DEMO64', 'метка диска');
+eq(disk.info.fileCount, 2, 'число файлов в инфо-секторе');
+eq(disk.info.freeSectors, 2544, 'свободные сектора');
+eq(disk.info.diskType, 0x16, 'тип диска 0x16');
+eq(disk.info.id, 0x10, 'id TR-DOS');
+eq(disk.info.firstFreeSector, 15, 'первый свободный сектор');
+eq(disk.info.tracks, 80, 'дорожек');
+eq(disk.info.sides, 2, 'сторон');
+// обрезанный образ: только занятая часть диска (сектора 1-62), boot-файл цел
+const trdShort = trd.slice(0, 13 * 256);          // только 13 секторов: данные code обрезаны
+const dShort = parseTRD(trdShort);
+eq(dShort.files.length, 2, 'файлов в обрезанном TRD');
+ok(dShort.files[0].data.length === 512 && !dShort.files[0].truncated, 'boot-файл цел');
+eq(dShort.files[1].truncated, true, 'code помечен как обрезанный');
+ok(dShort.files[1].data.length < 768, 'данные code покороче');
+eq(detectFormat('x.trd', trdShort), 'trd', 'обрезанный TRD по расширению');
+eq(detectFormat('x.trd', trd), 'trd', 'полный TRD по расширению');
+try { parseTRD(new Uint8Array(655360)); ok(false, 'пустой TRD должен бросить'); }
+catch (e) { ok(/TR-DOS/.test(e.message), `пустой TRD: ${e.message}`); }
+
+// ---------- (d) SCL ----------
+
+console.log('(d) SCL');
+const sclFiles = [
+  { name: 'boot', type: 'B', p1: 10, p2: 5, n: 1 },
+  { name: 'code', type: 'C', p1: 0x8000, p2: 0, n: 2 },
+];
+const sclData = [...new Uint8Array(256).map((_, i) => i & 255), ...new Uint8Array(512).map((_, i) => (255 - i) & 255)];
+const sclArr = [...ascii('SINCLAIR'), sclFiles.length];
+for (const f of sclFiles) sclArr.push(...ascii(f.name.padEnd(8).slice(0, 8)), f.type.charCodeAt(0),
+  f.p1 & 255, f.p1 >> 8, f.p2 & 255, f.p2 >> 8, f.n);
+sclArr.push(...sclData);
+let sum = 0; for (const b of sclArr) sum = (sum + b) >>> 0;
+sclArr.push(...[sum & 255, (sum >> 8) & 255, (sum >> 16) & 255, (sum >>> 24) & 255]);
+const scl = new Uint8Array(sclArr);
+const sclParsed = parseSCL(scl);
+eq(sclParsed.files.length, 2, 'файлов в SCL');
+eq(sclParsed.files[0].name, 'boot', 'имя 1');
+eq(sclParsed.files[0].start, 10, 'старт');
+eq(sclParsed.files[0].length, 256, 'длина 1');
+eq(sclParsed.files[1].start, 0x8000, 'старт кода');
+eq(sclParsed.files[1].length, 512, 'длина 2');
+bytesEq(sclParsed.files[0].data, sclData.slice(0, 256), 'данные 1');
+bytesEq(sclParsed.files[1].data, sclData.slice(256), 'данные 2');
+ok(sclParsed.checksumOk, 'контрольная сумма SCL');
+const scl2 = scl.slice(); scl2[100] ^= 0xFF;
+ok(!parseSCL(scl2).checksumOk, 'битая КС обнаружена');
+try { parseSCL(new Uint8Array(16)); ok(false, 'пустой SCL должен бросить'); }
+catch (e) { ok(/SINCLAIR/.test(e.message), `пустой SCL: ${e.message}`); }
+
+// ---------- (e) POK ----------
+
+console.log('(e) POK');
+const pokText = `; читы для теста
+Name: Test Game
+Z 32768,201
+Y 32768,201
+N 32770,0
+M $9C40,255
+; конец
+Y 0x5000,0x2A
+`;
+const pok = parsePOK(pokText);
+eq(pok.title, 'Test Game', 'название');
+eq(pok.pokes.length, 5, 'поков');
+eq(pok.pokes[0].addr, 32768, 'адрес 1');
+eq(pok.pokes[0].val, 201, 'значение 1');
+eq(pok.pokes[0].kind, 'Z', 'тип Z');
+eq(pok.pokes[1].kind, 'Y', 'тип Y');
+ok(pok.pokes[1].on, 'Y = вкл');
+ok(!pok.pokes[2].on, 'N = выкл');
+eq(pok.pokes[2].addr, 32770, 'адрес N');
+eq(pok.pokes[3].addr, 0x9C40, 'адрес $hex');
+eq(pok.pokes[3].val, 255, 'значение M');
+eq(pok.pokes[4].addr, 0x5000, 'адрес 0xhex');
+eq(pok.pokes[4].val, 0x2A, 'значение 0xhex');
+
+// ---------- (f) makeZ80: round-trip через Spectrum.loadZ80 ----------
+
+console.log('(f) makeZ80');
+const sna = SNA(), snaPath = fixture('zxtest.sna');
+ok(sna.length === 131103 && sna[49181] === 3, `снапшот фикстуры на месте: ${sna.length} байт, #7FFD=$${sna[49181].toString(16)}`);
+const m = new Spectrum('s128', ROM128());
+m.loadSNA(sna);
+const c = m.cpu;
+const regs = {
+  A: c.a, F: c.f, B: c.b, C: c.c, D: c.d, E: c.e, H: c.h, L: c.l,
+  A2: c.a2, F2: c.f2, B2: c.b2, C2: c.c2, D2: c.d2, E2: c.e2, H2: c.h2, L2: c.l2,
+  IX: c.ix, IY: c.iy, SP: c.sp, PC: c.pc, I: c.i, R: c.r,
+  IFF1: c.iff1, IFF2: c.iff2, IM: c.im,
+  border: m.border, p7: m.port7ffd, p1ffd: 0,
+};
+const pages = [];
+for (let i = 0; i < 8; i++) pages.push(m.mem.slice(i * PAGE, (i + 1) * PAGE));
+const z80out = makeZ80({ regs, pages, port7ffd: m.port7ffd, mode: 2 });
+ok(z80out instanceof Uint8Array, 'makeZ80 вернул Uint8Array');
+const snap = Spectrum.loadZ80(z80out);
+const rr = snap.regs;
+for (const k of ['A', 'F', 'B', 'C', 'D', 'E', 'H', 'L', 'A2', 'F2', 'B2', 'C2', 'D2', 'E2', 'H2', 'L2',
+  'IX', 'IY', 'SP', 'PC', 'I', 'R', 'IFF1', 'IFF2', 'IM', 'border', 'p7', 'p1ffd']) {
+  eq(rr[k], regs[k], `reg ${k}`);
+}
+eq(snap.machine, 's128', 'машина 128K');
+eq(snap.version, 3, 'версия v3');
+const byBank = new Map(snap.pages.map(([pg, d]) => [pg, d]));
+eq(snap.pages.length, 8, '8 страниц памяти');
+for (let i = 0; i < 8; i++) {
+  const d = byBank.get(i);
+  ok(d && d.length === PAGE && d.every((v, k) => v === pages[i][k]), `банк ${i} совпал`);
+}
+// первый блок — RLE-сжатый и короче 16K (или 0xFFFF, если не сжался)
+const dlen = z80out[86] | z80out[87] << 8;
+ok(dlen === 0xffff || dlen < PAGE, `первый блок: длина ${dlen === 0xffff ? '0xFFFF (сырой)' : dlen + ' (RLE)'}`);
+// 48K-вариант: постранично, как в Fuse (страницы 4,5,8 = $8000,$C000,$4000)
+const flat = new Uint8Array(3 * PAGE);
+flat.fill(7, 0, PAGE);
+const z80_48 = makeZ80({ regs: { ...regs, PC: 0x5ac3 }, pages: flat });
+const snap48 = Spectrum.loadZ80(z80_48);
+eq(snap48.machine, 's48', 'машина 48K');
+eq(snap48.pages.length, 3, '3 страницы 48K');
+const b48 = new Map(snap48.pages.map(([pg, d]) => [pg, d]));
+for (const [bank, seg] of [[5, 0], [2, PAGE], [0, 2 * PAGE]]) {
+  const d = b48.get(bank);
+  ok(d && d.length === PAGE && d.every((v, k) => v === flat[seg + k]), `48K банк ${bank} совпал`);
+}
+eq(snap48.regs.PC, 0x5ac3, 'PC 48K');
+
+// ---------- (g) detectFormat ----------
+
+console.log('(g) detectFormat');
+eq(detectFormat('game.tap', tap), 'tap', 'TAP');
+eq(detectFormat('game.tzx', tzxU8), 'tzx', 'TZX');
+eq(detectFormat('', tzxU8), 'tzx', 'TZX по содержимому');
+eq(detectFormat('disk.trd', trd), 'trd', 'TRD');
+eq(detectFormat('disk.scl', scl), 'scl', 'SCL');
+eq(detectFormat('', scl), 'scl', 'SCL по содержимому');
+eq(detectFormat('chets.pok', new TextEncoder().encode(pokText)), 'pok', 'POK');
+eq(detectFormat('snap.z80', z80out), 'z80', 'Z80');
+eq(detectFormat('snap.sna', sna), 'sna', 'SNA');
+eq(detectFormat('game.bin', new Uint8Array(100)), 'bin', 'BIN');
+eq(detectFormat('game.rom', new Uint8Array(100)), 'rom', 'ROM');
+const enc = s => new TextEncoder().encode(s);
+eq(detectFormat('', enc('|label|L|24576|main|')), 'sld', 'SLD');
+eq(detectFormat('', enc('c 24576 LD A,(HL)\nb 24576 loop\n')), 'skool', 'skool');
+eq(detectFormat('', enc('start EQU 0x8000\nmain EQU 0x8010\n')), 'sym', 'SYM');
+eq(detectFormat('', enc('  12  8000  3E 2F    LD A,2F\n')), 'lst', 'LST');
+eq(detectFormat('', enc('{"format":"zxdbg-annotations/1","items":[]}')), 'zxdbg', 'ZXDBG');
+eq(detectFormat('', new Uint8Array([0x1f, 0x8b, 0, 0])), 'unknown', 'gzip → unknown');
+eq(detectFormat('', new Uint8Array(64).fill(0x55)), 'unknown', 'мусор → unknown');
+
+// ---------- (h) TZX: пустые блоки и служебные блоки 0x26/0x28; inflate: обрыв потока ----------
+console.log('(h) TZX служебные, inflate');
+const blk = (flag, d) => { const b = [flag, ...d]; const k = b.reduce((a, v) => a ^ v, 0); return [b.length + 1 & 255, (b.length + 1) >> 8, ...b, k]; };
+const blk10 = dat => tzxBlock(0x10, [0xE8, 0x03, dat.length & 255, dat.length >> 8, ...dat]);
+const wire = blk(255, [0xDE, 0xAD, 0xBE, 0xEF]).slice(2);
+const tzxH = new Uint8Array([...ascii('ZXTape!'), 0x1A, 1, 20,
+  ...tzxBlock(0x10, [0xE8, 0x03, 0, 0]),                 // пустой блок 0x10
+  ...tzxBlock(0x11, [0x87, 0x08, 0x9B, 0x02, 0xDF, 0x02, 0x57, 0x03, 0xAE, 0x06, 0xE7, 0x0C, 8, 0xE8, 0x03, 1, 0, 0, 0xFF]),   // turbo из одного флага
+  ...tzxBlock(0x26, [2, 0, 0, 0, 10, 0]),                // CALL: 2 вызова, смещения 0 и 10
+  ...tzxBlock(0x28, [2, 0, 2, 0, 65, 66, 1, 0, 67]),     // SELECT: 2 пункта — «AB» и «C»
+  ...blk10(wire)]);
+const bh = parseTZX(tzxH);
+eq(bh.length, 5, 'блоков TZX с пустыми и служебными');
+ok(bh[0].id === 0x10 && bh[0].parityOk === false && bh[0].length === 0, 'пустой 0x10: без исключения, КС не сходится');
+ok(bh[1].id === 0x11 && bh[1].parityOk === false && bh[1].length === 0, 'turbo из одного байта: без исключения');
+ok(bh[2].id === 0x26 && bh[3].id === 0x28 && bh[4].id === 0x10 && bh[4].parityOk === true, 'служебные 0x26/0x28 прочитаны, за ними блок данных');
+const tapeH = tapeFromTZX(tzxH);
+ok(tapeH.blocks.length === 5 && tapeH.blocks[4].parityOk === true && tapeH.blocks[4].data.join() === '222,173,190,239', `лента из такого TZX: ${tapeH.blocks.length} блока, данные на месте`);
+const desc = describeTapeBlocks(tapeH);
+ok(/ОШИБКА КС/.test(desc[0]) && /КС ок/.test(desc[4]) && /блок TZX 0x26/.test(desc[2]), `описание: «${desc[0]}» / «${desc[2]}» / «${desc[4]}»`);
+{ // inflate: сырой deflate из zlib и обрыв
+  const raw = new Uint8Array(zlib.deflateRawSync(new Uint8Array([...Array(300)].map((_, i) => i & 255))));
+  const up = inflateRaw(raw);
+  ok(up.data.length === 300 && up.data.every((v, i) => v === (i & 255)) && up.consumed === raw.length, `inflateRaw: ${up.data.length} байт, использовано ${up.consumed} из ${raw.length}`);
+  let cut = null; try { inflateRaw(raw.subarray(0, raw.length - 3)); } catch (e) { cut = e.message; }
+  ok(/обрыв потока/.test(cut || ''), `обрыв потока: «${cut}»`);
+}
+
+console.log(`\nитог: ${pass} ок, ${fail} fail`);
+process.exit(fail ? 1 : 0);

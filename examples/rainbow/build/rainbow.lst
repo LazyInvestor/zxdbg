@@ -1,0 +1,60 @@
+# file opened: rainbow.asm
+ 1    0000              ; rainbow.asm — zxdbg example: a small self-contained ZX Spectrum program (no ROM calls).
+ 2    0000              ; It fills the bitmap with a checkerboard, paints the attribute rows with a rainbow
+ 3    0000              ; (BRIGHT on every other row) and cycles the border colour. Loops, a subroutine, HALT,
+ 4    0000              ; a port write and a memory variable — enough for breakpoints, the stack view, the
+ 5    0000              ; trace and the block graph to have something to show.
+ 6    0000              ;
+ 7    0000              ; Build:  examples/rainbow/build.sh   (needs sjasmplus + python3)  →  build/rainbow.{tap,sna,sym,lst,bin}
+ 8    0000              ; Tape:   type LOAD "" (48K, real ROM): the BASIC loader loads the code and starts it;
+ 9    0000              ;         or just open build/rainbow.sna in zxdbg.
+10    0000
+11    0000                      ORG $8000
+12    8000
+13    8000              ; ---- interrupts the ROM way: IM 1, vector page $3F (HALT below waits for it) ----
+14    8000 ED 56        start   im 1
+15    8002 3E 3F                ld a, $3f
+16    8004 ED 47                ld i, a
+17    8006 FB                   ei
+18    8007
+19    8007              ; ---- pixels: 8-pixel checkerboard over the whole 6144-byte bitmap ----
+20    8007 21 00 40             ld hl, $4000
+21    800A 11 01 40             ld de, $4001
+22    800D 01 FF 17             ld bc, $17ff
+23    8010 36 AA                ld (hl), $aa
+24    8012 ED B0                ldir
+25    8014
+26    8014              ; ---- attributes: PAPER = row mod 8, BRIGHT on even colours ----
+27    8014 21 00 58             ld hl, $5800
+28    8017 06 18                ld b, 24                ; 24 text rows
+29    8019 78           rows    ld a, b
+30    801A 3D                   dec a
+31    801B E6 07                and 7                   ; paper colour 0..7
+32    801D CB 47                bit 0, a
+33    801F 28 02                jr z, dim
+34    8021 F6 40                or $40                  ; BRIGHT
+35    8023 0E 20        dim     ld c, 32                ; 32 cells per row
+36    8025 77           fill    ld (hl), a
+37    8026 23                   inc hl
+38    8027 0D                   dec c
+39    8028 20 FB                jr nz, fill
+40    802A 10 ED                djnz rows
+41    802C
+42    802C              ; ---- main loop: border rainbow, five frames per colour ----
+43    802C 3A 42 80     loop    ld a, (colour)
+44    802F 3C                   inc a
+45    8030 E6 07                and 7
+46    8032 32 42 80             ld (colour), a
+47    8035 D3 FE                out ($fe), a            ; border colour in bits 0..2
+48    8037 CD 3C 80             call delay              ; pushes the return address — watch the stack view
+49    803A 18 F0                jr loop
+50    803C
+51    803C              ; delay: 5 × HALT — returns when five interrupt frames have passed
+52    803C 06 05        delay   ld b, 5
+53    803E 76           wait    halt                    ; waits for the INT signal
+54    803F 10 FD                djnz wait
+55    8041 C9                   ret
+56    8042
+57    8042 00           colour  db 0                    ; current border colour
+58    8043
+# file closed: rainbow.asm
