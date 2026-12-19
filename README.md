@@ -1,7 +1,7 @@
 # zxdbg — ZX Spectrum disassembler and debugger in the browser
 
 [![CI](https://github.com/LazyInvestor/zxdbg/actions/workflows/ci.yml/badge.svg)](https://github.com/LazyInvestor/zxdbg/actions/workflows/ci.yml)
-[![Version](https://img.shields.io/badge/version-1.0.3-blue)](CHANGELOG.md)
+[![Version](https://img.shields.io/badge/version-1.1.0-blue)](CHANGELOG.md)
 [![License: MIT](https://img.shields.io/badge/license-MIT-green)](LICENSE)
 
 **[Русская версия этого файла](README.ru.md)**
@@ -23,6 +23,7 @@ No build step and no dependencies: the only thing you need is Python 3 for the s
 * [Debugging](#debugging)
 * [Machine screen and keyboard](#machine-screen-and-keyboard)
 * [Formats](#formats)
+* [Working with SkoolKit](#working-with-skoolkit)
 * [Annotation project](#annotation-project)
 * [AI assistant](#ai-assistant)
 * [Machine models](#machine-models)
@@ -129,7 +130,7 @@ A window manager with a dockable area (a tree of splits) and floating windows.
 
 Views: Disassembler (several windows, each with its own bank pages), Screen, Registers, Stack, Dump, Journal,
 Watches, Breakpoints, Hot spots, Trace, Memory search, Console, Memory map, AY-3-8910, Files and media,
-Functions, Pseudocode, Source, AI assistant.
+Functions, Pseudocode, Source, AI assistant, BASIC.
 
 ![Audit layout: hot spots, memory map, dump and search (English interface)](docs/img/audit-en.png)
 
@@ -217,12 +218,50 @@ ZX keyboard (hold the buttons with the mouse). This is how `LOAD ""`, `RUN` and 
 
 ## Formats
 
-Opens: `.sna` (48/128K), `.z80` (v1/v2/v3), `.tap`, `.tzx`, `.trd`, `.scl`, `.pok`, `.rom`, `.bin` (into memory
-at an address), `.sym`, `.lst` (sjasmplus, with banks), `.sld`, `.zxdbg.json` — the annotation project.
-Everything can be dropped on the window or taken from the file tree («Files and media»: insert a tape or a disk,
-play, rewind to a block). Export: assembler (`.asm`, everything or one bank), `.skool` for SkoolKit, `.sym`,
-the whole project. The tape is read by the stock ROM loader through the EAR bit (pilot, sync pulses, pauses,
-`BREAK`).
+Opens: `.sna` (48/128K), `.z80` (v1/v2/v3), `.szx` (Fuse, ZEsarUX; zlib-compressed RAM pages too), `.tap`, `.tzx`,
+`.pzx`, `.trd`, `.scl`, `.pok`, `.rom`, `.bin` (into memory at an address), `.sym`, `.lst` (sjasmplus, with
+banks), `.sld`, `.skool` and `.ctl` (SkoolKit), `.ref` (skool2html settings — the pokes are taken from it),
+`.map` (code map), `.zxdbg.json` — the annotation project. Everything can be dropped on the window or taken from
+the file tree («Files and media»: insert a tape or a disk, play, rewind to a block). Export: assembler (`.asm`,
+everything or one bank), `.skool`, `.ctl`, an HTML disassembly (one self-contained file with a table of contents
+and cross-references), the code map `.map`, `.sym`, the whole project. The tape is read by the stock ROM loader
+through the EAR bit (pilot, sync pulses, pauses, `BREAK`); a `.pzx` written in the standard way is recognised as
+ordinary header and data blocks, so «show listing» works for it too.
+
+The **BASIC** window lists the program (`PROG…VARS`) and the variables of the snapshot — numbers, strings,
+numeric and string arrays, `FOR` loop counters — as `snapinfo --basic` does; «show listing» in the tape and disk
+views shows the text of a Program header, of an array or of a TR-DOS BASIC file. A click on a line or a variable
+opens it in the disassembler.
+
+![BASIC window: the variables of the snapshot and the same area in the disassembler (English interface)](docs/img/basic-en.png)
+
+## Working with SkoolKit
+
+[SkoolKit](https://skoolkid.github.io/skoolkit/) is a disassembler and a documentation generator for the ZX
+Spectrum. zxdbg does not include its code (SkoolKit is GPL-3, zxdbg is MIT): it reads and writes the *formats*,
+so the two tools complement each other.
+
+| direction | what | how |
+|---|---|---|
+| import | `.skool`: blocks, labels, comments, titles, descriptions, register effects `I:`/`O:` | «Files and media», drag-and-drop or `Ctrl+O`. The labels become the labels of the project, comments and code/data marks go to the disassembler, the block descriptions become function cards |
+| import | `.ctl`: the control file (`c/b/t/w/s/g…`, sub-blocks `B/C/S/T/W`, `R`, `D`, `N`, `E`, `M`, `@ label=`, `@equ=`, `org`, `bank`) | the same; the lengths of the instructions missing in the file are taken from the memory |
+| import | `.ref`: the settings of `skool2html` | only the `[Poke:…]` sections (as POK) |
+| import | `.map`: the code map of an emulator | the addresses become code entry points for the analysis: `rzxplay.py`, Fuse, Spud, SpecEmu, Zero (text), Z80 and SpecEmu (binary); ROM addresses are skipped |
+| export | `.skool` | *File → Export skool*: all RAM banks (or one) as a valid file for `skool2asm.py` and `skool2html.py` |
+| export | `.ctl` | *File → Export ctl*: the current 64K window in the `skool2ctl` format |
+| export | `.map` | *File → Export code map* or the *Hot spots* window: the addresses visited by the PC in the `rzxplay.py --map` format — for `sna2ctl.py --map` |
+
+Typical round trips:
+
+```sh
+skool2asm.py game.skool > game.asm            # check a file exported from zxdbg
+skool2html.py -d game_html game.skool         # the SkoolKit web documentation from the same file
+sna2skool.py game.sna > game.skool            # a draft .skool from a snapshot — then import it into zxdbg
+sna2ctl.py game.sna --map game.map > game.ctl # a ctl file with the code map exported from zxdbg after a run
+```
+
+`.skool` files of other authors are copyrighted works: zxdbg reads them, but they must not be put into this
+repository.
 
 ## Annotation project
 
@@ -260,7 +299,7 @@ a large provider.
 | Spectrum +2A/+3 | 128K | #7FFD + #1FFD | needs `3dos`/`3basic` (+3.rom), otherwise substitutes |
 
 The model is chosen by the snapshot, as Fuse and ZEsarUX do it: a 48K `.sna` opens on the Spectrum 48K, a 128K
-`.sna` on a 48K model switches to 128K, `.z80` — by its header. As soon as you pick a model yourself (the
+`.sna` on a 48K model switches to 128K, `.z80` and `.szx` — by their headers. As soon as you pick a model yourself (the
 toolbar or the console command `machine`), snapshots stop changing it.
 
 TR-DOS: the ROM `trdos.rom` is picked up and switched on by the `$3D00` window, but **the disk controller
@@ -280,7 +319,7 @@ disk is not possible.
 ## Tests
 
 ```sh
-bash test/run.sh                 # everything: 18 Node test files (incl. fuzzing of the parsers), the server test, i18n check, syntax, version
+bash test/run.sh                 # everything: 21 Node test files (incl. fuzzing of the parsers), the server test, i18n check, syntax, version
 bash test/run.sh debug z80       # selected test files
 ```
 
@@ -307,11 +346,16 @@ completely, except the frame counter, the key debounce and the stack.
 |---|---|
 | `js/z80.js` | Z80 core |
 | `js/machine.js` | the machine: memory, ports, screen, AY, tape, SNA/Z80 |
+| `js/szx.js` | SZX snapshots |
 | `js/profiles.js` | machine models |
 | `js/disasm.js` | disassembler / assembler |
 | `js/analyze.js`, `js/funcs.js`, `js/lift.js` | static analysis, functions and registers, pseudocode |
 | `js/symbols.js` | `.sym` / `.lst` |
-| `js/formats.js` | snapshots, tapes, disks |
+| `js/formats.js` | TAP/TZX/PZX tapes, TR-DOS disks, POK, format detection |
+| `js/skool.js`, `js/htmlexport.js` | SkoolKit formats (`.skool`, `.ctl`), HTML disassembly |
+| `js/basic.js` | the BASIC listing (program and variables) |
+| `js/codemap.js` | the code map |
+| `js/romfx.js` | register effects of the standard ROM routines |
 | `js/expr.js` | expressions (console, assembler, breakpoint conditions) |
 | `js/debug.js` | debugger engine |
 | `js/session.js` | all the worker logic (tested in Node) |
@@ -341,6 +385,10 @@ Each release gets a `vX.Y.Z` tag.
 * The AI assistant gives suggestions, not guarantees: check what you accept; batch analysis — up to 60
   functions per run.
 * Timings of Pentagon/Scorpion follow the Fuse/ZEsarUX documentation but were not verified against hardware.
+* SkoolKit is not called from the interface: the commands above are run by hand. SkoolKit macros in `.skool`
+  (`#UDG`, `#FONT`, `#MACRO`) turn into plain text.
+* Of an `.szx` only the machine is read (registers, ports, AY, RAM); ROM, disk and interface blocks are ignored.
+  A `.pzx` with a non-standard turbo loader plays as is, without block names.
 
 ## License and credits
 

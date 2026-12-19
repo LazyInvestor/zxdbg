@@ -10,6 +10,52 @@ versions follow [Semantic Versioning](https://semver.org/). The Russian version 
 The version is stored in three places and checked by `bash test/run.sh`:
 the `VERSION` file, `js/version.js` (shown in the toolbar and the Help window) and the `## [X.Y.Z]` heading below.
 
+## [1.1.0] — 2026-12-20
+
+Integration with [SkoolKit](https://skoolkid.github.io/skoolkit/) — its file formats, not its GPL code — plus new
+snapshot and tape formats, the BASIC listing and the code map.
+
+### Added
+
+- **SkoolKit formats.** Import of `.skool` and `.ctl` files (SkoolKit 10.1 grammar: entry headers with titles,
+  descriptions and `I:`/`O:` registers, `@label`, `*` entry points, `{…}` comments, `@bank`, `@equ`; blocks,
+  sub-blocks, `R`, `D`, `N`, `E`, `M`, `@` directives) and of `.ref` settings (their pokes). Export of a valid
+  `.skool` for `skool2asm.py`/`skool2html.py` and of a `.ctl` in the `skool2ctl` format; every RAM byte gets into
+  the file. Before, the «skool» export was a listing with `;` comments that SkoolKit could not read, and real
+  `.skool` files were not recognised.
+- **HTML disassembly** (*File → Export HTML*): one self-contained file with a table of contents and a filter,
+  entries with titles, descriptions and registers, listing lines, links to `CALL`/`JP`/`RST` targets,
+  «calls / called by» lists, light and dark theme.
+- **Register effects of the ROM routines** (`js/romfx.js`): `{in, out, keep}` for 148 routines of the 48K BASIC and
+  73 of the 128K editor, obtained by static analysis of the ROM code and checked against execution in the
+  emulator; applied only when the bytes of the page match the reference ROM. A call into the ROM no longer
+  «spoils everything»: the function cards, the pseudocode and the listing hint (`; CLS: MOD AF BC DE HL`) are exact.
+- **Exact register analysis** of the program: mutual recursion is resolved to a fixed point instead of «all
+  registers»; tail calls and a fall-through into another entry count as the callee's effect; jumps into the middle
+  of a function give «part» functions; indirect jumps can use the targets seen at run time; `EXX` and
+  `EX AF,AF'` are tracked for the alternate registers; `PUSH`/`POP` keep a value only when it is really kept.
+  The literals of the calculator after `RST $28` are shown as data when the 48K BASIC ROM is in slot 0.
+- **BASIC window** — the analogue of `snapinfo --basic`: the program (`PROG…VARS`) and the variables of the
+  snapshot (numbers, strings, numeric and string arrays, `FOR` loop counters); «show listing» for a Program or
+  array block of a tape and for a TR-DOS BASIC file; a click opens the line in the disassembler; the listing can
+  be copied and exported.
+- **SZX snapshots** (Fuse, ZEsarUX): registers, ports, AY, RAM pages including zlib-compressed ones, `HALT`,
+  `EI` and `memptr` state; machines 48K, 128K, +2, +2A/+3, Pentagon 128/512/1024, Scorpion.
+- **PZX tapes**: standard blocks (pilot, two sync pulses, two equal pulses per bit) are recognised as header and
+  data, so the BASIC listing works; anything else plays as is.
+- **Code map**: import of the maps of `rzxplay.py`, Fuse, Spud, SpecEmu and Zero and of the binary Z80 and SpecEmu
+  maps — the addresses become code entry points; export of the executed addresses in the `rzxplay.py --map`
+  format for `sna2ctl.py --map` (*File → Export code map* and the *Hot spots* window).
+
+### Fixed
+
+- A view that used `pane` for its own container broke the window manager (the new BASIC window opened with
+  `TypeError: pane.items is not iterable`).
+- The tape status line showed `NaN s` as the total length after the first state update.
+- «Go to» from another window (the function list, hot spots, memory search, registers…) did nothing while the
+  disassembler was hidden behind another tab of its pane: now the tab is shown and the line is selected;
+  following the PC does not take the tab away.
+
 ## [1.0.3] — 2026-12-20
 
 Everything that was left after the second review.
@@ -259,6 +305,7 @@ First public release. Before it the whole code base went through a review; the f
   `mksna.py` is fixed, the snapshot is rebuilt, and the tape test now checks that the example really runs
   both from the tape and from the snapshot.
 
+[1.1.0]: https://github.com/LazyInvestor/zxdbg/releases/tag/v1.1.0
 [1.0.3]: https://github.com/LazyInvestor/zxdbg/releases/tag/v1.0.3
 [1.0.2]: https://github.com/LazyInvestor/zxdbg/releases/tag/v1.0.2
 [1.0.1]: https://github.com/LazyInvestor/zxdbg/releases/tag/v1.0.1

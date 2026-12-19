@@ -524,9 +524,12 @@ export class DisasmView extends View {
   // ---------- навигация ----------
   gotoAddr(page, addr, opts = {}) {
     const d = this.d;
-    // явный переход из другого окна: спрятанное вкладкой докера окно показываем (иначе выбор не виден, а строк в нём ещё нет), плавающее — поднимаем;
-    // слежение за PC (без show) вкладки не перехватывает
-    if (opts.show) { if (!this.visible && this.pane) WM.activate(this); else if (this.fwin) WM.focus(this); }
+    // явный переход из другого окна: спрятанное вкладкой докера окно показываем, только если ни один дизасемблер не виден
+    // (иначе выбор не виден, а строк в нём ещё нет), плавающее — поднимаем; слежение за PC (без show) вкладки не перехватывает
+    if (opts.show) {
+      const shown = [...WM.views.values()].some(v => v !== this && v.alive && v.type === this.type && v.visible);
+      if (!this.visible && this.pane && !shown) WM.activate(this); else if (this.fwin) WM.focus(this);
+    }
     if (this.mode === 'decompile') this.setMode('disasm');
     if (this.mode === 'graph') {                                 // страница может и не быть в окнах — граф показывает её сам
       const phys = (page << PAGE_SHIFT) | (addr & (PAGE - 1));
@@ -538,7 +541,7 @@ export class DisasmView extends View {
     if (w < 0) { if (page >= S.romBase) { d.map[0] = page; w = 0; } else { d.map[3] = page; w = 3; } d.pin[w] = true; this.winKeyReset(); this.updateChips(); this.requestAna(); }
     this.rebuild(true);
     const idx = this.rowOfAddr(page, addr);
-    if (idx < 0) return false;
+    if (idx < 0) { if (!this.visible) this.pendingSel = [page, addr]; return false; }   // спрятанное окно без строк: выберем при показе
     this.select(d.rows[idx], { center: opts.center !== false });
     if (opts.nav !== false) { d.nav = d.nav.slice(0, d.navIdx + 1); d.nav.push({ page, addr }); d.navIdx = d.nav.length - 1; }
     return true;
