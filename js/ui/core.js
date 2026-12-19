@@ -487,7 +487,7 @@ export async function loadFiles(files, opts = {}) {
   try {
     const items = await Promise.all(list.map(kindOf));
     const pick = k => items.filter(x => x.kind === k);
-    const snap = pick('sna')[0] || pick('z80')[0];
+    const snap = pick('sna')[0] || pick('z80')[0] || pick('szx')[0];
     const symF = pick('sym')[0], lstF = pick('lst')[0];
     if (snap) {
       await loadSnapshot({ name: list[items.indexOf(snap)].name, data: snap.buf, sym: symF ? await txt(list[items.indexOf(symF)]) : null, lst: lstF ? await txt(list[items.indexOf(lstF)]) : null });
@@ -498,7 +498,7 @@ export async function loadFiles(files, opts = {}) {
     for (const x of items) {
       const f = list[items.indexOf(x)];
       if (x === snap || x === symF || x === lstF) continue;
-      if (x.kind === 'tap' || x.kind === 'tzx') { const r = await send('load', { name: f.name, data: x.buf }, true); toast(T("лента: {0}, блоков {1}", (f.name), (r.tapeInfo.blocks.length))); }
+      if (x.kind === 'tap' || x.kind === 'tzx' || x.kind === 'pzx') { const r = await send('load', { name: f.name, data: x.buf }, true); toast(T("лента: {0}, блоков {1}", (f.name), (r.tapeInfo.blocks.length))); }
       else if (x.kind === 'trd' || x.kind === 'scl') { const r = await send('load', { name: f.name, data: x.buf }, true); toast(T("диск: {0}, файлов {1}", (f.name), (r.disk.files.length))); }
       else if (x.kind === 'rom') { const id = romIdFor(f.name, x.buf); await send('rom', { id, data: x.buf }); toast(T("ПЗУ: {0} → {1}", (f.name), (id))); }
       else if (x.kind === 'pok') emit('pok-file', { name: f.name, buf: x.buf });
@@ -561,12 +561,12 @@ export async function saveSna() {
     if (what === 'z80') return saveZ80(true);
   }
   const r = await send('save', {}, true);
-  download((S.snapName || 'snapshot').replace(/\.(sna|z80)$/i, '') + '.dbg.sna', r.data);
+  download((S.snapName || 'snapshot').replace(/\.(sna|z80|szx)$/i, '') + '.dbg.sna', r.data);
   toast(T('SNA сохранён'));
 }
 export async function saveZ80(full = false) {
   const r = await send('savez80', { full }, true);
-  download((S.snapName || 'snapshot').replace(/\.(sna|z80)$/i, '') + '.dbg.z80', r.data);
+  download((S.snapName || 'snapshot').replace(/\.(sna|z80|szx)$/i, '') + '.dbg.z80', r.data);
   toast(T('.z80 сохранён') + (full ? T(' (все банки)') : ''));
 }
 

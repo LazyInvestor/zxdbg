@@ -639,6 +639,7 @@ export class Spectrum {
     c.a2 = r.A2; c.f2 = r.F2; c.b2 = r.B2; c.c2 = r.C2; c.d2 = r.D2; c.e2 = r.E2; c.h2 = r.H2; c.l2 = r.L2;
     c.ix = r.IX; c.iy = r.IY; c.sp = r.SP; c.pc = r.PC; c.i = r.I; c.r = r.R; c.iff1 = r.IFF1; c.iff2 = r.IFF2; c.im = Math.min(2, r.IM);
     c.wz = 0; c.q = 0; c.eiLock = 0; c.halted = false;
+    if (r.wz !== undefined) { c.wz = r.wz & 0xFFFF; c.eiLock = r.eiLock ? 1 : 0; c.halted = !!r.halted; }   // SZX: memptr, последняя инструкция — EI, HALT
     this.mem.fill(0, 0, RP * PAGE);
     for (const [p, d] of snap.pages) if (p < RP) this.mem.set(d.subarray(0, PAGE), p * PAGE);
     this.port7ffd = (r.p7 || 0) & 255; this.port1ffd = r.p1ffd || 0;
@@ -649,8 +650,9 @@ export class Spectrum {
     this.bL.fill(border); this.bR.fill(border);
     this.frames = 0;
     this.dirtyAll();
-    // позиция в кадре: из заголовка v3; иначе считаем, что /INT этого кадра уже прошёл
-    if (r.tLo >= 0) {
+    // позиция в кадре: из заголовка v3 (или такты от прерывания в SZX); иначе считаем, что /INT этого кадра уже прошёл
+    if (r.tStates !== undefined) c.t = r.tStates % this.frameT;
+    else if (r.tLo >= 0) {
       const q = Math.floor(this.frameT / 4);
       const t = ((r.tHi + 1) % 4 + 1) * q - (r.tLo + 1);
       c.t = t >= 0 && t < this.frameT ? t : 0;

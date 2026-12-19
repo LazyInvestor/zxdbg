@@ -507,6 +507,124 @@ function _buildTapeTZX(summaries, meta) {
   return new Tape(Int32Array.from(durs), marks, out, meta, Uint8Array.from(lvls));
 }
 
+// ---------- PZX ----------
+
+// PZX (Fuse, ZEsarUX, pzxtools): блоки [id:4][длина:u32][данные], время — в тактах.
+//   PZXT — версия ([ст.][мл.]) и произвольный текст; BRWS — описание; PAUS — dword: бит 31 — уровень, мл. 31 бит — длительность;
+//   PULS — слова: меньше $8000 — один импульс такой длительности, иначе счётчик повторов (мл. 15 бит, 0 = 1) и
+//   длительность (с битом 15 — длинная: (мл. 15 бит << 16) | следующее слово). Уровень переключается в конце каждого
+//   импульса, в PULS начинается с 0;
+//   DATA — [биты: dword, бит 31 — начальный уровень][хвост: word][p0][p1][p0 слов][p1 слов][байты, ст. бит первым]:
+//   бит кодируется p0 или p1 импульсами, после последнего бита — ещё один («хвост»).
+// Блок ROM (пилот, два разных синхроимпульса, DATA с двумя одинаковыми импульсами на бит) показываем как заголовок/данные.
+export function tapeFromPZX(u8) {
+  if (u8.length < 8 || str(u8, 0, 4) !== 'PZXT') throw new Error(T('не PZX: нет блока PZXT'));
+  const segs = [];
+  let p = 0;
+  while (p + 8 <= u8.length) {
+    const tag = str(u8, p, 4), len = (u8[p + 4] | u8[p + 5] << 8 | u8[p + 6] << 16 | u8[p + 7] << 24) >>> 0, s = p + 8;
+    if (s + len > u8.length) throw new Error(T('PZX: блок {0} обрывается за концом файла', (tag)));
+    segs.push({ tag, s, len });
+    p = s + len;
+  }
+  if (p !== u8.length) throw new Error(T('PZX: оборванный заголовок блока'));
+  const w = o => u8[o] | u8[o + 1] << 8, dw = o => (u8[o] | u8[o + 1] << 8 | u8[o + 2] << 16 | u8[o + 3] << 24) >>> 0;
+  const need = (g, n) => { if (g.len < n) throw new Error(T('PZX: короткий блок {0}', (g.tag))); };
+  const total = rs => rs.reduce((a, r) => a + r.cnt, 0);
+  // PULS → [{ cnt, dur }]
+  const runs = g => {
+    const out = [];
+    let q = g.s;
+    const word = () => { if (q + 2 > g.s + g.len) throw new Error(T('PZX: оборванный блок PULS')); const v = w(q); q += 2; return v; };
+    while (q < g.s + g.len) {
+      let v = word(), cnt = 1;
+      if (v > 0x8000) { cnt = (v & 0x7FFF) || 1; v = word(); }
+      if (v >= 0x8000) v = ((v & 0x7FFF) << 16) | word();
+      out.push({ cnt, dur: v });
+    }
+    return out;
+  };
+  const dataOf = g => {
+    need(g, 8);
+    const bits = dw(g.s), n0 = u8[g.s + 6], n1 = u8[g.s + 7];
+    need(g, 8 + 2 * (n0 + n1));
+    const p0 = [], p1 = [];
+    for (let k = 0; k < n0 + n1; k++) (k < n0 ? p0 : p1).push(w(g.s + 8 + 2 * k));
+    const at = g.s + 8 + 2 * (n0 + n1), nbytes = Math.ceil((bits & 0x7FFFFFFF) / 8);
+    return { bits: bits & 0x7FFFFFFF, level: bits >>> 31, tail: w(g.s + 4), p0, p1, data: u8.slice(at, Math.min(at + nbytes, g.s + g.len)) };
+  };
+  // пилот + два разных синхроимпульса, данные — по два одинаковых импульса на бит, целое число байт
+  const romLike = (rs, d) => rs.length >= 3 && rs[rs.length - 1].cnt === 1 && rs[rs.length - 2].cnt === 1 && rs[rs.length - 1].dur !== rs[rs.length - 2].dur &&
+    d.p0.length === 2 && d.p0[0] === d.p0[1] && d.p1.length === 2 && d.p1[0] === d.p1[1] && d.p1[0] !== d.p0[0] && d.bits > 0 && d.bits % 8 === 0;
+
+  let estimate = 0;
+  const guard = n => { estimate += n; if (estimate > MAX_PULSES) throw new Error(T('лента слишком длинная: больше {0} млн импульсов', (MAX_PULSES / 1e6))); };
+  const durs = [], lvls = [], marks = [], out = [];
+  let lvl = 0, tAcc = 0, idx = 0, lastHeader = -1, info = '';
+  const pulse = (t, forced) => { durs.push(t); lvls.push(forced != null ? forced : lvl); lvl = (forced != null ? forced : lvl) ^ 1; tAcc += t; };
+  const open = () => ({ index: idx++, startPulse: durs.length, _t0: tAcc });
+  const close = b => {
+    b.ms = (tAcc - b._t0) / T_MS; delete b._t0; b.text = _blockText(b);
+    marks.push({ t: b.startPulse, block: b.index, kind: 'start' }, { t: Math.max(durs.length - 1, b.startPulse), block: b.index, kind: 'end' });
+    out.push(b);
+  };
+  const emitRuns = rs => { for (const r of rs) for (let k = 0; k < r.cnt; k++) pulse(r.dur); };
+  const emitData = d => {
+    lvl = d.level;
+    for (let i = 0; i < d.bits && (i >> 3) < d.data.length; i++) {   // данных меньше, чем бит, — обрезанный файл: играем что есть
+      const seq = (d.data[i >> 3] >> (7 - (i & 7))) & 1 ? d.p1 : d.p0;
+      for (const t of seq) pulse(t);
+    }
+    if (d.tail) pulse(d.tail);
+  };
+  for (let i = 0; i < segs.length; i++) {
+    const g = segs[i];
+    if (g.tag === 'PULS') {
+      const rs = runs(g), nx = segs[i + 1];
+      const d = nx && nx.tag === 'DATA' ? dataOf(nx) : null, rom = !!d && romLike(rs, d);
+      guard(total(rs) + (rom ? d.bits * Math.max(d.p0.length, d.p1.length, 1) + 1 : 0));
+      if (rom) {
+        const b = open();
+        lvl = 0;
+        emitRuns(rs);
+        emitData(d);
+        i++;                                                  // DATA вошёл в этот же блок
+        const wire = d.data, flag = wire[0], body = wire.subarray(1, wire.length - 1), crc = wire[wire.length - 1];
+        Object.assign(b, { type: flag === 0 && body.length === 17 ? 'header' : 'data', flag, name: '', typeCode: -1, start: 0, length: body.length, param1: 0, param2: 0,
+          crc, wire, parityOk: _parity(flag, body, crc), data: body, offset: g.s });
+        if (b.type === 'header') { Object.assign(b, _hdrInfo(body), { typeCode: body[0] }); lastHeader = b.index; }
+        else if (lastHeader >= 0) b.headerIndex = lastHeader;
+        close(b);
+        continue;
+      }
+      const b = open();
+      lvl = 0;
+      emitRuns(rs);
+      Object.assign(b, { type: 'pulses', count: total(rs) });
+      close(b);
+    } else if (g.tag === 'DATA') {
+      const d = dataOf(g);
+      guard(d.bits * Math.max(d.p0.length, d.p1.length, 1) + 1);
+      const b = open();
+      emitData(d);
+      Object.assign(b, { type: 'pure', length: d.data.length, bitsLast: d.bits & 7, data: d.data, flag: d.level ? 0xFF : 0 });
+      close(b);
+    } else if (g.tag === 'PAUS') {
+      need(g, 4);
+      const v = dw(g.s), level = v >>> 31, dur = v & 0x7FFFFFFF;
+      const b = open();
+      if (dur > 0) pulse(dur, level);
+      Object.assign(b, { type: 'pause', pauseMs: dur / T_MS });
+      close(b);
+    } else if (g.tag === 'BRWS' && g.len) {
+      const b = open();
+      Object.assign(b, { type: 'group', name: clean(str(u8, g.s, g.len)) });
+      close(b);
+    } else if (g.tag === 'PZXT') info = clean(str(u8, g.s + 2, Math.max(0, g.len - 2)));
+  }
+  return new Tape(Int32Array.from(durs), marks, out, { source: 'pzx', version: segs[0].len >= 2 ? `${u8[segs[0].s]}.${u8[segs[0].s + 1]}` : '', info }, Uint8Array.from(lvls));
+}
+
 export function describeTapeBlocks(tape) {
   return tape.blocks.map(b => `#${b.index} ${b.text || ''}`);
 }
@@ -641,11 +759,15 @@ export function detectFormat(name = '', u8 = null) {
     u8.length > 8 * 256 + 231 && u8[8 * 256 + 231] === 0x10;   // обрезанный образ (только занятая часть)
   const scl = u8 && u8.length >= 10 && str(u8, 0, 8) === 'SINCLAIR';
   const tzx = u8 && u8.length >= 10 && str(u8, 0, 7) === 'ZXTape!' && u8[7] === 0x1a;
+  const szx = u8 && u8.length >= 8 && str(u8, 0, 4) === 'ZXST';
+  const pzx = u8 && u8.length >= 8 && str(u8, 0, 4) === 'PZXT';
   switch (ext) {
     case 'tap': return 'tap';
     case 'tzx': return tzx || !u8 ? 'tzx' : 'unknown';
     case 'sna': return !u8 || snasize ? 'sna' : 'unknown';
     case 'z80': return z80ok || !u8 ? 'z80' : 'unknown';
+    case 'szx': return szx || !u8 ? 'szx' : 'unknown';
+    case 'pzx': return pzx || !u8 ? 'pzx' : 'unknown';
     case 'trd': return !u8 || trdShort ? 'trd' : 'unknown';
     case 'scl': return scl || !u8 ? 'scl' : 'unknown';
     case 'pok': return 'pok';
@@ -656,6 +778,8 @@ export function detectFormat(name = '', u8 = null) {
   }
   if (gz) return 'unknown';                       // gzip — не наш формат
   if (tzx) return 'tzx';
+  if (pzx) return 'pzx';
+  if (szx) return 'szx';
   if (scl) return 'scl';
   if (snasize) return 'sna';
   if (trdsize || trdShort) return 'trd';

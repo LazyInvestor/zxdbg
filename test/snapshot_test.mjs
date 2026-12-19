@@ -2,7 +2,9 @@
 // сохранение, круговой проход по всем профилям; тестовые файлы libspectrum — если указан каталог с ними.
 //   node test/snapshot_test.mjs [dir-with-libspectrum-tests]
 import fs from 'node:fs';
+import zlib from 'node:zlib';
 import { Spectrum } from '../js/machine.js';
+import { parseSZX } from '../js/szx.js';
 import { PROFILE_ORDER } from '../js/profiles.js';
 import { PAGE } from '../js/consts.js';
 import { ROM128, SNA, skip } from './lib/res.mjs';
@@ -103,5 +105,62 @@ for (const id of PROFILE_ORDER) {
   const msg = u8 => { try { return 'страниц: ' + Spectrum.loadZ80(u8).pages.length; } catch (e) { return e.message; } };
   ok(/оборван.*2 из 3/.test(msg(full.subarray(0, 55 + (3 + PAGE) * 2 + 5))) && /оборван/.test(msg(full.subarray(0, 55 + (3 + PAGE) * 2 + 9000))), `z80 v2 оборван: «${msg(full.subarray(0, 55 + (3 + PAGE) * 2 + 5))}»`);
   ok(msg(full) === 'страниц: 3' && msg(new Uint8Array([...full, 5, 0, 9, 1, 2])) === 'страниц: 3', `z80 v2 целый / с обрезанным довеском: ${msg(full)}, ${msg(new Uint8Array([...full, 5, 0, 9, 1, 2]))}`);
+}
+// SZX: снимок машины собирается в файл по формату (ZXST, CRTR, Z80R, SPCR, AY, RAMP — страницы вперемежку сжаты zlib)
+// и читается обратно; так проверяем смещения полей и сжатие. Ошибки — понятные, а не «снимок с нулями»
+{
+  const chunk = (id, data) => [...[...id].map(c => c.charCodeAt(0)), data.length & 255, data.length >> 8 & 255, data.length >> 16 & 255, data.length >>> 24 & 255, ...data];
+  const u16 = v => [v & 255, v >> 8 & 255], u32 = v => [v & 255, v >> 8 & 255, v >> 16 & 255, v >>> 24 & 255];
+  const page = p => Uint8Array.from({ length: PAGE }, (_, i) => (p * 37 + i * 11 + (i >> 8)) & 0xFF);     // различимые банки
+  const z80r = (c, o = {}) => [...(o.swap ? [c.f, c.a] : [c.a, c.f]), c.c, c.b, c.e, c.d, c.l, c.h, ...(o.swap ? [c.f2, c.a2] : [c.a2, c.f2]),
+    c.c2, c.b2, c.e2, c.d2, c.l2, c.h2, ...u16(c.ix), ...u16(c.iy), ...u16(c.sp), ...u16(c.pc), c.i, c.r, c.iff1 ? 1 : 0, c.iff2 ? 1 : 0, c.im,
+    ...u32(o.t ?? 12345), 0, (o.ei ? 1 : 0) | (o.halt ? 2 : 0), ...u16(o.wz ?? 0)];                         // 37 байт: до memptr включительно
+  const ramp = (p, data, compress) => [...u16(compress ? 1 : 0), p, ...(compress ? zlib.deflateSync(data) : data)];
+  const crtr = text => [0, 0, 0, 0, ...new Array(32).fill(0x20), ...[...text].map(c => c.charCodeAt(0)), 0];   // 36 байт заголовка + текст
+  const file = (machineId, chunks, ver = [1, 5]) => new Uint8Array([...[...'ZXST'].map(c => c.charCodeAt(0)), ...ver, machineId, 0, ...chunks.flat()]);
+  const c = { a: 0x12, f: 0x34, b: 0x56, c: 0x78, d: 0x9A, e: 0xBC, h: 0xDE, l: 0xF0, a2: 0x21, f2: 0x43, b2: 0x65, c2: 0x87, d2: 0xA9, e2: 0xCB, h2: 0xED, l2: 0x0F,
+    ix: 0x1234, iy: 0x5C3A, sp: 0x6000, pc: 0x8001, i: 0x3F, r: 0x7E, iff1: 1, iff2: 0, im: 2 };
+  const ay = Array.from({ length: 16 }, (_, i) => i * 3 + 1);
+  const spcr = (p7, p1 = 0x7B) => [5, p7, p1, 0, 0, 0, 0, 0];                                           // 8 байт: рамка, #7FFD, #1FFD, байт ULA, 4 резервных
+  const regs = { ...c, A: c.a, F: c.f, B: c.b, C: c.c, D: c.d, E: c.e, H: c.h, L: c.l, A2: c.a2, F2: c.f2, B2: c.b2, C2: c.c2, D2: c.d2, E2: c.e2, H2: c.h2, L2: c.l2,
+    IX: c.ix, IY: c.iy, SP: c.sp, PC: c.pc, I: c.i, R: c.r, IFF1: 1, IFF2: 0, IM: 2 };
+  const pages = Array.from({ length: 8 }, (_, p) => page(p));
+  const full = file(2, [chunk('CRTR', crtr('zxdbg test')), chunk('Z80R', z80r(c, { ei: true, halt: true, wz: 0x1234, t: 20000 })), chunk('SPCR', spcr(0x17)),
+    chunk('AY\0\0', [0, 7, ...ay]), chunk('KEYB', [0, 0, 0, 0, 7]), ...pages.map((d, p) => chunk('RAMP', ramp(p, d, p & 1)))]);   // нечётные страницы — zlib
+  const sz = parseSZX(full), m2 = new Spectrum('s128', rom), info = m2.applyZ80(sz);
+  let md = 0; for (let i = 0; i < 8 * PAGE; i++) if (m2.mem[i] !== pages[i >> 14][i & 0x3FFF]) md++;
+  ok(md === 0 && sz.machine === 's128' && sz.version === '1.5' && info.pc === 0x8001 && m2.cpu.a === c.a && m2.cpu.f === c.f && m2.cpu.b === c.b && m2.cpu.h === c.h &&
+    m2.cpu.a2 === c.a2 && m2.cpu.ix === c.ix && m2.cpu.iy === c.iy && m2.cpu.sp === c.sp && m2.cpu.i === c.i && m2.cpu.r === c.r && m2.cpu.iff1 === 1 && m2.cpu.iff2 === 0 && m2.cpu.im === 2,
+    `szx 128K: все 8 банков совпали (отличий ${md}), PC=$${m2.cpu.pc.toString(16)}, A=$${m2.cpu.a.toString(16)}, AF'=$${m2.cpu.a2.toString(16)}${m2.cpu.f2.toString(16)}, IX=$${m2.cpu.ix.toString(16)}`);
+  ok(m2.port7ffd === 0x17 && m2.port1ffd === 0 && m2.border === 5 && Array.from(m2.ay.regs).join() === ay.join() && m2.ay.sel === 7, `szx: #7FFD=$${m2.port7ffd.toString(16)}, #1FFD=${m2.port1ffd} (у 128K нет), рамка ${m2.border}, AY выбран регистр ${m2.ay.sel}`);
+  ok(m2.cpu.halted === true && m2.cpu.eiLock === 1 && m2.cpu.wz === 0x1234 && m2.cpu.t === 20000, `szx: HALT=${m2.cpu.halted}, после EI=${m2.cpu.eiLock}, memptr $${m2.cpu.wz.toString(16)}, T=${m2.cpu.t}`);
+  // 48K: страницы 5, 2, 0; +3: читается #1FFD; Pentagon: 512/1024 — по номерам страниц
+  const s48 = parseSZX(file(1, [chunk('Z80R', z80r(c)), chunk('SPCR', spcr(0)), chunk('RAMP', ramp(5, pages[5], false)), chunk('RAMP', ramp(2, pages[2], true)), chunk('RAMP', ramp(0, pages[0], false))]));
+  const m48 = new Spectrum('s48', rom); m48.applyZ80(s48);
+  ok(s48.machine === 's48' && m48.cpu.pc === 0x8001 && m48.mem[5 * PAGE] === pages[5][0] && m48.mem[2 * PAGE + 9] === pages[2][9] && m48.mem[PAGE - 1] === pages[0][PAGE - 1], `szx 48K: машина ${s48.machine}, PC=$${m48.cpu.pc.toString(16)}, банки 5/2/0 на месте`);
+  const p3 = parseSZX(file(5, [chunk('Z80R', z80r(c)), chunk('SPCR', spcr(0x20, 0x7B)), chunk('RAMP', ramp(0, pages[0], false))]));
+  ok(p3.machine === 'plus3' && p3.regs.p1ffd === 0x7B, `szx +3: машина ${p3.machine}, #1FFD=$${p3.regs.p1ffd.toString(16)}`);
+  const pent = n => parseSZX(file(7, [chunk('Z80R', z80r(c)), ...Array.from({ length: n }, (_, p) => chunk('RAMP', ramp(p, page(p), false)))]));
+  ok(pent(8).machine === 'pentagon' && pent(12).machine === 'pentagon512' && pent(40).machine === 'pentagon1024' && parseSZX(file(16, [chunk('Z80R', z80r(c)), chunk('RAMP', ramp(0, pages[0], false))])).machine === 's128',
+    `szx: Pentagon по страницам → ${pent(8).machine}, ${pent(12).machine}, ${pent(40).machine}; 128KE → s128`);
+  // старые libspectrum (до 0.5.0) писали AF как FA — распознаётся по тексту создателя
+  const sw = parseSZX(file(2, [chunk('CRTR', crtr('libspectrum: 0.4.3')), chunk('Z80R', z80r(c, { swap: true })), chunk('RAMP', ramp(0, pages[0], false))]));
+  const nw = parseSZX(file(2, [chunk('CRTR', crtr('libspectrum: 1.4.0')), chunk('Z80R', z80r(c, { swap: true })), chunk('RAMP', ramp(0, pages[0], false))]));
+  ok(sw.regs.A === c.a && sw.regs.F === c.f && sw.regs.A2 === c.a2 && nw.regs.A === c.f && nw.regs.F === c.a, `szx: создатель libspectrum 0.4.3 — AF переставлен (A=$${sw.regs.A.toString(16)}), 1.4.0 — как записано (A=$${nw.regs.A.toString(16)})`);
+  const msg = f => { try { parseSZX(f); return 'прочитался'; } catch (e) { return e.message; } };
+  ok(/неподдерживаемая версия 2\.0/.test(msg(file(2, [], [2, 0]))), `szx: версия 2.0 → «${msg(file(2, [], [2, 0]))}»`);
+  ok(/машина не поддерживается \(код 8\)/.test(msg(file(8, [chunk('RAMP', ramp(0, pages[0], false))]))), `szx: Timex TC2048 → «${msg(file(8, [chunk('RAMP', ramp(0, pages[0], false))]))}»`);
+  ok(/нет блока регистров/.test(msg(file(2, [chunk('SPCR', spcr(0)), chunk('RAMP', ramp(0, pages[0], false))]))) && /нет страниц памяти/.test(msg(file(2, [chunk('Z80R', z80r(c))]))),
+    `szx без Z80R → «${msg(file(2, [chunk('SPCR', spcr(0)), chunk('RAMP', ramp(0, pages[0], false))]))}», без RAMP → «${msg(file(2, [chunk('Z80R', z80r(c))]))}»`);
+  ok(/обрывается за концом файла/.test(msg(full.subarray(0, full.length - 100))) && /оборванный заголовок блока/.test(msg(new Uint8Array([...full, 1, 2, 3]))),
+    `szx оборванный → «${msg(full.subarray(0, full.length - 100))}»`);
+  ok(/длина блока регистров \(35\)/.test(msg(file(2, [chunk('Z80R', z80r(c).slice(0, 35))]))) && /страница памяти 3 короче/.test(msg(file(2, [chunk('Z80R', z80r(c)), chunk('RAMP', [0, 0, 3, 1, 2, 3])]))),
+    `szx: короткий Z80R → «${msg(file(2, [chunk('Z80R', z80r(c).slice(0, 35))]))}»`);
+  const short = file(2, [chunk('Z80R', z80r(c)), chunk('RAMP', [1, 0, 0, ...zlib.deflateSync(new Uint8Array(100))])]);   // сжатая страница разворачивается не в 16K
+  const broken = file(2, [chunk('Z80R', z80r(c)), chunk('RAMP', [1, 0, 0, 0x78, 0x9C, 1, 2, 3])]);                         // битый поток zlib
+  ok(/развернулась в 100 байт/.test(msg(short)) && msg(broken) !== 'прочитался', `szx: сжатая страница не 16K → «${msg(short)}», битый zlib → «${msg(broken)}»`);
+  // версия 1.0: в Z80R после тактов 4 резервных байта, memptr нет — регистры читаются
+  const v10 = parseSZX(file(2, [chunk('Z80R', [...z80r(c).slice(0, 33), 0, 0, 0, 0]), chunk('RAMP', ramp(0, pages[0], false))], [1, 0]));
+  ok(v10.version === '1.0' && v10.regs.A === c.a && v10.regs.wz === undefined && v10.regs.halted === undefined, `szx 1.0: A=$${v10.regs.A.toString(16)}, без memptr и флагов HALT/EI`);
 }
 process.exit(fails ? 1 : 0);

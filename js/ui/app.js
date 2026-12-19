@@ -22,7 +22,7 @@ const activeDisasm = () => {
   return all.find(v => v.visible) || all[0] || null;
 };
 const cursorPhys = () => { const d = activeDisasm(); return d && d.d && d.d.sel ? d.d.sel.phys : S.pcPhys; };
-const baseName = () => (S.snapName || 'snapshot').replace(/\.(sna|z80)$/i, '');
+const baseName = () => (S.snapName || 'snapshot').replace(/\.(sna|z80|szx)$/i, '');
 const pageFromPrefix = p => {
   if (/^r/i.test(p)) return S.romBase + (+p.replace(/\D/g, '') || 0);
   if (/^t/i.test(p)) return S.profile && S.profile.hasTrdos ? S.romBase + (S.profile.romCount || 2) : S.romBase;
@@ -555,7 +555,7 @@ function helpModal() {
       [T('зелёное ребро'), T('условие выполнено (по текущим флагам)')], [T('красное ребро'), T('условие не выполнено')], [T('синее ребро'), T('безусловный переход')], [T('бирка под блоком'), T('переход вне функции — двойной щелчок переходит к цели')],
       [T('Окна'), null], [T('перетаскивание вкладки'), T('между панелями; за пределы панелей — плавающее окно; к краю — половина экрана')],
       [T('заголовок плавающего окна'), T('перетаскивание; двойной щелчок — развернуть; кнопки в заголовке: прозрачность, поверх всех, развернуть, в док, закрыть')],
-      ['Ctrl+K', T('палитра команд (все действия с поиском)')], ['Ctrl+S / Ctrl+⇧S', T('снимок .sna / .z80')], ['Ctrl+O', T('открыть файлы (.sna .z80 .tap .tzx .trd .scl .sym .lst .rom .pok)')],
+      ['Ctrl+K', T('палитра команд (все действия с поиском)')], ['Ctrl+S / Ctrl+⇧S', T('снимок .sna / .z80')], ['Ctrl+O', T('открыть файлы (.sna .z80 .szx .tap .tzx .pzx .trd .scl .sym .lst .rom .pok)')],
       [T('Проект'), null], [T('метки, комментарии, имена функций'), T('сохраняются рядом со снапшотом: <имя>.zxdbg.json — автоматически')],
     ];
     const dl = h('dl.kv');
@@ -656,7 +656,7 @@ function wireEvents() {
   on('bin-file', ({ name, buf }) => loadBinToMem(name, new Uint8Array(buf)));
   on('file-menu', ({ path, name, x, y }) => showMenu([
     { label: T('Открыть'), on: () => { const v = WM.ofType('files')[0] || WM.open('files'); if (v) v.openPath(path, name, false); } },
-    { label: T('Загрузить как снимок (.sna/.z80)'), on: () => loadSnapshot({ name, path }).catch(er => toast(er.message, 'err')) },
+    { label: T('Загрузить как снимок (.sna/.z80/.szx)'), on: () => loadSnapshot({ name, path }).catch(er => toast(er.message, 'err')) },
     { label: T('Импортировать метки / аннотации'), on: () => fetch(fpath(path), { cache: 'no-store' }).then(r => r.text()).then(t => importAnnotations(t, name)).catch(er => toast(er.message, 'err')) },
     { sep: true },
     { label: T('Скопировать путь'), on: () => navigator.clipboard.writeText(path) },

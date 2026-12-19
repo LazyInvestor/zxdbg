@@ -14,11 +14,12 @@ import { exportHtml } from './htmlexport.js';
 import { listProgram, listVars, basicAreas, listBlock } from './basic.js';
 import { VERSION } from './version.js';
 import { PROFILES, PROFILE_ORDER, defaultProfileForSnapshot } from './profiles.js';
-import { tapeFromTAP, tapeFromTZX, parseTRD, parseSCL, detectFormat, describeTapeBlocks } from './formats.js';
+import { tapeFromTAP, tapeFromTZX, tapeFromPZX, parseTRD, parseSCL, detectFormat, describeTapeBlocks } from './formats.js';
+import { parseSZX } from './szx.js';
 
 const PM = PAGE - 1;
 const SENT = { __sent: true };
-const KIND_BY_EXT = { sna: 'sna', z80: 'z80', sym: 'sym', lst: 'lst', tap: 'tap', tzx: 'tzx', trd: 'trd', scl: 'scl', pok: 'pok', rom: 'rom', zxdbg: 'ann', skool: 'skool', ctl: 'ctl', ref: 'ref' };
+const KIND_BY_EXT = { sna: 'sna', z80: 'z80', szx: 'szx', sym: 'sym', lst: 'lst', tap: 'tap', tzx: 'tzx', pzx: 'pzx', trd: 'trd', scl: 'scl', pok: 'pok', rom: 'rom', zxdbg: 'ann', skool: 'skool', ctl: 'ctl', ref: 'ref' };
 const u8of = d => d instanceof Uint8Array ? d : new Uint8Array(d || 0);
 
 export class Session {
@@ -199,7 +200,7 @@ export class Session {
     // модель из снапшота (Z80): другая → переключаем до загрузки памяти
     // 48K-снимок на модели с ПЗУ 128K (Spectrum 128K/+2) с прерываниями IM 1 не работает: обработчик ПЗУ уходит в $5B00,
     // где в 48K-памяти снимка его нет. Как в Fuse/ZEsarUX, модель берётся из снимка, пока пользователь не выберет её сам
-    const snap = kind === 'z80' ? Spectrum.loadZ80(u8) : null;
+    const snap = kind === 'z80' ? Spectrum.loadZ80(u8) : kind === 'szx' ? parseSZX(u8) : null;
     const want = defaultProfileForSnapshot(snap ? { machine: snap.machine } : kind === 'sna' ? { is128: u8.length > 49179 } : null, m.prof.id);
     let switched = false;
     if (this.autoModel && want && want !== m.prof.id) { dbg.setMachine(want); switched = true; }
@@ -372,7 +373,7 @@ export class Session {
         if (msg.name.endsWith('.sym') || this.kindOf(msg.name, u8of(msg.data)) === 'sym') { const n = dbg.symbols.loadSym(msg.text || new TextDecoder().decode(u8of(msg.data))); this.invalidate(); return { n, __fx: 'light' }; }
         if (msg.name.endsWith('.lst') || this.kindOf(msg.name, u8of(msg.data)) === 'lst') { const n = dbg.symbols.loadLst(msg.text || new TextDecoder().decode(u8of(msg.data)), m.mem, m.ramPages); this.invalidate(); return { n, files: dbg.symbols.lstFiles, __fx: 'light' }; }
         const kind = this.kindOf(msg.name, u8of(msg.data));
-        if (kind === 'tap' || kind === 'tzx') { this.post({ type: 'id', rid: msg.rid, result: this.insertTape(msg.name, u8of(msg.data), kind) }); this.postState(false); return SENT; }
+        if (kind === 'tap' || kind === 'tzx' || kind === 'pzx') { this.post({ type: 'id', rid: msg.rid, result: this.insertTape(msg.name, u8of(msg.data), kind) }); this.postState(false); return SENT; }
         if (kind === 'trd' || kind === 'scl') { this.post({ type: 'id', rid: msg.rid, result: this.insertDisk(msg.name, u8of(msg.data), kind) }); this.postState(false); return SENT; }
         const r = this.loadSnapshot(msg.name, u8of(msg.data));
         this.afterSnapshot(msg);
@@ -570,7 +571,7 @@ export class Session {
 
   // ---------- лента ----------
   insertTape(name, u8, kind) {
-    const t = kind === 'tap' ? tapeFromTAP(u8) : tapeFromTZX(u8);
+    const t = kind === 'tap' ? tapeFromTAP(u8) : kind === 'pzx' ? tapeFromPZX(u8) : tapeFromTZX(u8);
     this.m.tape = t; this.mediaRev++;
     const texts = describeTapeBlocks(t);
     this.tapeInfo = { name, kind, blocks: t.blocks.map((b, i) => ({ index: b.index ?? i, type: b.type, typeCode: b.typeCode, name: b.name || '', flag: b.flag, length: b.length, param1: b.param1, param2: b.param2, start: b.start, parityOk: b.parityOk, ms: Math.round(b.ms), text: texts[i] || '' })) };

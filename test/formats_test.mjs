@@ -8,7 +8,7 @@ import { inflateRaw } from '../js/inflate.js';
 import { SNA, ROM128, fixture } from './lib/res.mjs';
 import {
   parseTAP, parseTZX, Tape, tapeFromTAP, tapeFromTZX, describeTapeBlocks,
-  parseTRD, parseSCL, parsePOK, detectFormat, makeZ80, zxChar,
+  parseTRD, parseSCL, parsePOK, detectFormat, makeZ80, zxChar, tapeFromPZX,
 } from '../js/formats.js';
 
 let pass = 0, fail = 0;
@@ -427,4 +427,57 @@ ok(tapeFromTZX(new Uint8Array([...zhdr, 0x12, 0xE8, 0x03, 1, 0, 0x23, 0x01, 0x00
   ok(dsk.files.length === 1 && dsk.files[0].offset === 0 && dsk.files[0].length === 256, `TRD: сектор 0 → смещение ${dsk.files[0] && dsk.files[0].offset}`); }
 
 console.log(`\nитог: ${pass} ок, ${fail} fail`);
+// ---------- (i) PZX: PZXT/PAUS/PULS/DATA/BRWS; блок ROM → заголовок/данные; импульсы как у TAP ----------
+console.log('(i) PZX');
+{
+  const pb = (tag, d) => [...ascii(tag), d.length & 255, d.length >> 8 & 255, d.length >> 16 & 255, d.length >>> 24 & 255, ...d];
+  const u16 = v => [v & 255, v >> 8 & 255], u32 = v => [v & 255, v >> 8 & 255, v >> 16 & 255, v >>> 24 & 255];
+  const puls = n => [...u16(0x8000 + n), ...u16(2168), ...u16(667), ...u16(735)];        // пилот из n импульсов + синхроимпульсы
+  const data = (bytes, level = 0, tail = 945) => [...u32(bytes.length * 8 | (level ? 0x80000000 : 0)), ...u16(tail), 2, 2, ...u16(855), ...u16(855), ...u16(1710), ...u16(1710), ...bytes];
+  const { tap: tapA, hdr, dat } = buildTAP();
+  const tT = tapeFromTAP(tapA);
+  const pilots = tT.blocks.map(b => { let n = 0; while (tT.pulses[b.startPulse + n] === 2168) n++; return n; });   // пилот заголовка и данных в TAP
+  const half = w => (w[w.length - 1] & 1) ? 855 : 427;                                     // терминатор TAP: полумпульс последнего бита
+  const rom = (wire, n, tail) => [...pb('PULS', puls(n)), ...pb('DATA', data(wire, (n + 2) & 1, tail))];
+  const pzxU8 = new Uint8Array([...pb('PZXT', [1, 0, ...ascii('Created by zxdbg test')]),
+    ...rom(hdr, pilots[0], half(hdr)), ...pb('PAUS', u32(3500000)), ...rom(dat, pilots[1], half(dat)), ...pb('PAUS', u32(3500000))]);   // hdr и dat — уже с флагом и КС
+  const pz = tapeFromPZX(pzxU8);
+  bytesEq(Array.from(pz.pulses), Array.from(tT.pulses), 'PZX → TAP: та же последовательность длительностей (пилот, синхро, биты, хвост, пауза 1 с)');
+  ok(pz.blocks.length === 4 && pz.blocks.map(b => b.type).join() === 'header,pause,data,pause', `PZX: блоки ${pz.blocks.map(b => b.type).join(', ')}`);
+  ok(pz.blocks[0].name === 'HELLO' && pz.blocks[0].typeCode === 3 && pz.blocks[0].start === 0x8000 && pz.blocks[0].parityOk && pz.blocks[2].headerIndex === 0 && pz.blocks[2].parityOk && pz.blocks[2].length === 4,
+    `PZX: блок ROM распознан — заголовок «${pz.blocks[0].name}» (${pz.blocks[0].length} байт, старт 0x${pz.blocks[0].start.toString(16)}), данные ${pz.blocks[2].length} байт, КС ок`);
+  ok(pz.blocks[0].text === tT.blocks[0].text && pz.blocks[2].text === tT.blocks[1].text, `PZX: подписи блоков как у TAP: «${pz.blocks[0].text}»`);
+  const dStart = pz.blocks[0].startPulse + pilots[0] + 2;
+  ok(pz._levels[pz.blocks[0].startPulse] === 0 && pz._levels[dStart] === ((pilots[0] + 2) & 1) && pz._levels[pz.blocks[1].startPulse] === 0 && Math.abs(pz.blocks[1].pauseMs - 1000) < 1,
+    `PZX: уровень PULS с 0, DATA — из бита 31 (${pz._levels[dStart]}), PAUS — 1000 мс на уровне 0`);
+  ok(pz.meta.source === 'pzx' && pz.meta.version === '1.0' && pz.meta.info === 'Created by zxdbg test', `PZX: версия ${pz.meta.version}, описание «${pz.meta.info}»`);
+  // хвост 945 (как пишет ZEsarUX) и пилот другого размера — блок всё равно ROM: байты те же
+  const pz2 = tapeFromPZX(new Uint8Array([...pb('PZXT', [1, 0]), ...rom(dat, 8064, 945)]));
+  ok(pz2.blocks.length === 1 && pz2.blocks[0].type === 'data' && Array.from(pz2.blocks[0].wire).join() === dat.join(), 'PZX: блок данных без заголовка перед ним — просто данные');
+  // нестандартные биты (turbo: 1 кодируется разными импульсами) — PULS и DATA отдельно, байты декодированы
+  const turbo = [...pb('PZXT', [1, 0]), ...pb('PULS', [0x8000 + 5 & 255, 0x80, 2168 & 255, 8, 667 & 255, 2, 735 & 255, 2]),
+    ...pb('DATA', [16, 0, 0, 0x80, 945 & 255, 3, 2, 2, ...u16(855), ...u16(855), ...u16(1710), ...u16(427), 0xDE, 0xAD]), ...pb('BRWS', ascii('Turbo loader'))];
+  const pt = tapeFromPZX(turbo);
+  ok(pt.blocks.length === 3 && pt.blocks.map(b => b.type).join() === 'pulses,pure,group' && pt.blocks[1].data.join() === '222,173' && pt._levels[pt.blocks[1].startPulse] === 1 && pt.blocks[2].name === 'Turbo loader',
+    `PZX: turbo — ${pt.blocks.map(b => b.type + (b.name ? ' «' + b.name + '»' : '')).join(', ')}, данные ${pt.blocks[1].data.length} байт, начальный уровень DATA из бита 31`);
+  // длинный импульс: ровно $8000 — не счётчик, а старшее слово длительности; счётчик 3 → три импульса
+  const pl = tapeFromPZX(new Uint8Array([...pb('PZXT', [1, 0]), ...pb('PULS', [0x00, 0x80, 0x88, 0x13, 0x03, 0x80, 0x05, 0x80, 0x07, 0x00, 0x00, 0x00]), ...pb('PAUS', [1, 0, 0, 0x80])]));
+  ok(Array.from(pl.pulses).join() === `5000,${Array(3).fill(327687).join(',')},0,1` && pl._levels[5] === 1 && pl.blocks[1].type === 'pause' && pl.blocks[1].pauseMs > 0 && pl.blocks[1].pauseMs < 0.001,
+    `PZX: импульсы ${Array.from(pl.pulses).join(',')} (5000, 3 × 327687, нулевой), PAUS бит 31 — уровень 1`);
+  ok(/нет блока PZXT/.test(thr(() => tapeFromPZX(new Uint8Array(8)), /нет блока PZXT/)), 'PZX без PZXT → ошибка');
+  const bad1 = [...pb('PZXT', [1, 0]), 80, 85, 76, 83, 8, 0, 0, 0, 1, 2];                       // PULS длиной 8, в файле 2 байта
+  ok(/обрывается за концом файла/.test(thr(() => tapeFromPZX(new Uint8Array(bad1)), /обрывается за концом файла/)), 'PZX: блок обрывается → ошибка');
+  ok(/оборванный блок PULS/.test(thr(() => tapeFromPZX(new Uint8Array([...pb('PZXT', [1, 0]), ...pb('PULS', [0x87, 0xFB, 0x78])])), /оборванный блок PULS/)), 'PZX: нечётный PULS → ошибка');
+  ok(/оборванный заголовок блока/.test(thr(() => tapeFromPZX(new Uint8Array([...pzxU8, 1, 2, 3])), /оборванный заголовок блока/)), 'PZX: хвост в 3 байта → ошибка');
+  ok(/короткий блок DATA/.test(thr(() => tapeFromPZX(new Uint8Array([...pb('PZXT', [1, 0]), ...pb('DATA', [8, 0, 0, 0, 0, 0])])), /короткий блок DATA/)), 'PZX: DATA без таблиц импульсов → ошибка');
+  eq(detectFormat('', pzxU8), 'pzx', 'PZX по содержимому');
+  eq(detectFormat('tape.pzx', pzxU8), 'pzx', 'PZX по расширению');
+  eq(detectFormat('tape.pzx', new Uint8Array(64).fill(7)), 'unknown', '.pzx с мусором → unknown');
+  const szxHdr = new Uint8Array([...ascii('ZXST'), 1, 5, 1, 0]);
+  eq(detectFormat('', szxHdr), 'szx', 'SZX по содержимому');
+  eq(detectFormat('snap.szx', szxHdr), 'szx', 'SZX по расширению');
+  eq(detectFormat('snap.szx', new Uint8Array(64).fill(7)), 'unknown', '.szx с мусором → unknown');
+  eq(detectFormat('x.tap', pzxU8), 'tap', 'имя .tap важнее содержимого');
+}
+
 process.exit(fail ? 1 : 0);

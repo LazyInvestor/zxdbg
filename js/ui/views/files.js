@@ -1,5 +1,5 @@
 import { T } from '../../i18n.js';
-// Файлы: обозреватель папки проекта, лента (TAP/TZX), диск (TRD/SCL), савстейты-слоты, POK-читы, ПЗУ.
+// Файлы: обозреватель папки проекта, лента (TAP/TZX/PZX), диск (TRD/SCL), савстейты-слоты, POK-читы, ПЗУ.
 import { S, P, settings, h, on, emit, send, hex, clamp, PAGE, toast, prompt2, loadSnapshot, siblingCandidates, download, saveSna, saveZ80, romIdFor, loadBinToMem, scheduleAnalysis , icon } from '../core.js';
 import { detectFormat, parsePOK } from '../../formats.js';
 import { View } from '../view.js';
@@ -7,8 +7,8 @@ import { WM } from '../wm.js';
 
 const furl = p => '/files/' + p.split('/').map(encodeURIComponent).join('/');
 const fsize = n => n >= 1048576 ? (n / 1048576).toFixed(1) + T(' МБ') : n >= 1024 ? (n / 1024).toFixed(1) + T(' КБ') : n + T(' Б');
-const ICON = { sna: 'camera', z80: 'camera', tap: 'cassette-tape', tzx: 'cassette-tape', trd: 'disc-3', scl: 'disc-3', sym: 'tag', lst: 'list', pok: 'star', rom: 'memory-stick', zxdbg: 'file-pen', skool: 'file-pen', sld: 'file-pen' };
-const KIND = { dir: 'папка', sna: 'снапшот', z80: 'снапшот', tap: 'лента', tzx: 'лента', trd: 'диск TR-DOS', scl: 'диск TR-DOS', sym: 'метки', lst: 'листинг', pok: 'читы', rom: 'ПЗУ', zxdbg: 'проект zxdbg' };
+const ICON = { sna: 'camera', z80: 'camera', szx: 'camera', tap: 'cassette-tape', tzx: 'cassette-tape', pzx: 'cassette-tape', trd: 'disc-3', scl: 'disc-3', sym: 'tag', lst: 'list', pok: 'star', rom: 'memory-stick', zxdbg: 'file-pen', skool: 'file-pen', sld: 'file-pen' };
+const KIND = { dir: 'папка', sna: 'снапшот', z80: 'снапшот', szx: 'снапшот', tap: 'лента', tzx: 'лента', pzx: 'лента', trd: 'диск TR-DOS', scl: 'диск TR-DOS', sym: 'метки', lst: 'листинг', pok: 'читы', rom: 'ПЗУ', zxdbg: 'проект zxdbg' };
 
 export class FilesView extends View {
   static TYPE = 'files'; static get TITLE() { return T('Файлы и носители'); } static ICON = 'folder'; static INK = 'var(--yellow)'; static SINGLE = true;
@@ -75,7 +75,7 @@ export class FilesView extends View {
   async openPath(path, name, shift) {
     const ext = (name.lastIndexOf('.') >= 0 ? name.slice(name.lastIndexOf('.') + 1) : '').toLowerCase();
     try {
-      if (ext === 'sna' || ext === 'z80') {
+      if (ext === 'sna' || ext === 'z80' || ext === 'szx') {
         const sib = siblingCandidates(path)[0];
         await loadSnapshot({ name, path, symPath: sib && sib.symPath, lstPath: sib && sib.lstPath });
         toast(T("загружен {0}{1}", (name), (sib ? T(' (с соседними .sym/.lst, если есть)') : '')));
@@ -92,7 +92,7 @@ export class FilesView extends View {
       }
       const buf = await (await fetch(furl(path), { cache: 'no-store' })).arrayBuffer();
       const u8 = new Uint8Array(buf), kind = detectFormat(name, u8);
-      if (kind === 'tap' || kind === 'tzx') { const r = await send('load', { name, data: buf }, true); this.params.tab = 'tape'; this.buildTabs(); this.render(); toast(T("лента: {0}, блоков {1}", (name), (r.tapeInfo.blocks.length))); }
+      if (kind === 'tap' || kind === 'tzx' || kind === 'pzx') { const r = await send('load', { name, data: buf }, true); this.params.tab = 'tape'; this.buildTabs(); this.render(); toast(T("лента: {0}, блоков {1}", (name), (r.tapeInfo.blocks.length))); }
       else if (kind === 'trd' || kind === 'scl') { const r = await send('load', { name, data: buf }, true); this.params.tab = 'disk'; this.buildTabs(); this.render(); toast(T("диск: {0}, файлов {1}", (name), (r.disk.files.length))); }
       else if (kind === 'rom') { const id = romIdFor(name, buf); await send('rom', { id, data: buf }); toast(T("ПЗУ: {0} → {1}", (name), (id))); }
       else if (kind === 'pok') this.loadPok(buf);
@@ -114,7 +114,7 @@ export class FilesView extends View {
     this.tstate = h('div.hint');
     R.append(this.tstate);
     const list = h('div.list');
-    if (!info) list.append(h('div.empty', { text: T('лента не вставлена — откройте .tap/.tzx') }));
+    if (!info) list.append(h('div.empty', { text: T('лента не вставлена — откройте .tap/.tzx/.pzx') }));
     else info.blocks.forEach((b, i) => {
       list.append(h('div.f' + (t && t.block === i ? ' sel' : ''), { style: { display: 'flex', gap: '8px', padding: '2px 8px', cursor: 'default', whiteSpace: 'nowrap' }, on: { click: () => send('tape', { op: 'block', i }) }, oncontextmenu: e => { e.preventDefault(); send('tape', { op: 'seek', i }); }, title: T('щелчок — играть с блока; правая кнопка — перемотать к блоку') },
         h('span.icon', { html: icon(b.type === 'header' ? 'flag' : 'list', 13) }), h('span', { text: `#${i}` }), h('span', { text: b.text || T("{0} {1} байт", (b.type), (b.length)) }),
