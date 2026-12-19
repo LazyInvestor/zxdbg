@@ -1,7 +1,7 @@
 # zxdbg — ZX Spectrum disassembler and debugger in the browser
 
 [![CI](https://github.com/LazyInvestor/zxdbg/actions/workflows/ci.yml/badge.svg)](https://github.com/LazyInvestor/zxdbg/actions/workflows/ci.yml)
-[![Version](https://img.shields.io/badge/version-1.0.2-blue)](CHANGELOG.md)
+[![Version](https://img.shields.io/badge/version-1.0.3-blue)](CHANGELOG.md)
 [![License: MIT](https://img.shields.io/badge/license-MIT-green)](LICENSE)
 
 **[Русская версия этого файла](README.ru.md)**
@@ -91,6 +91,13 @@ Images that are not found are replaced: 48K BASIC is the second half of `128.rom
 128K editor is used; the status bar reports it. Whole images are split into ROM pages the way the hardware
 sees them, so the +2A/+3 and Pentagon models run their own ROMs as soon as ZEsarUX is installed.
 
+ROM pages have built-in labels: for 48K BASIC the traditional names from *The Complete Spectrum ROM
+Disassembly* (SkoolKit spelling), for the 128K editor page the names from Matthew Wilson's *Spectrum 128 ROM 0
+Disassembly*, including the editor's workspace variables at `$5B00–$5BFF`. A label is shown only where the first
+bytes of the page are the same as in the reference ROM, so no foreign names appear on TR-DOS, +3DOS or a custom
+ROM. The NMI request pages in TR-DOS on the Pentagon (its `$0066` handler shows the TR-DOS menu) and the service
+ROM on the Scorpion, where the request waits for the first opcode fetch from RAM, as on the real machine.
+
 ## Interface language
 
 The interface is **Russian or English**. The `RU`/`EN` button at the right end of the toolbar (or
@@ -177,7 +184,7 @@ Functions, Pseudocode, Source, AI assistant.
 | comment / label / bytes / assemble | `;` / `:` / `Ctrl+E` / `A` |
 | go to / command palette / AI | `Ctrl+G` / `Ctrl+K` / `Ctrl+I` |
 | save SNA / Z80, open files | `Ctrl+S` / `Ctrl+Shift+S`, `Ctrl+O` |
-| reset the machine | `Ctrl+Shift+R` |
+| reset the machine / NMI (the MAGIC button) | `Ctrl+Shift+R` / `Ctrl+Shift+M` |
 
 The journal of executed instructions (the last 131072) and snapshots every 4096 instructions give reverse
 debugging: the slider and a click in the **Journal** rewind the machine into the past (the state, memory, screen
@@ -273,7 +280,7 @@ disk is not possible.
 ## Tests
 
 ```sh
-bash test/run.sh                 # everything: 17 Node test files (incl. fuzzing of the parsers), the server test, i18n check, syntax, version
+bash test/run.sh                 # everything: 18 Node test files (incl. fuzzing of the parsers), the server test, i18n check, syntax, version
 bash test/run.sh debug z80       # selected test files
 ```
 

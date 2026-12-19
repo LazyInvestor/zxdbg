@@ -190,7 +190,7 @@ function gotoPick(it) {
 const REASONS = { bp: ['bp', 'брейкпоинт'], wp: ['bp', 'вотчпоинт'], port: ['bp', 'порт'], runto: ['bp', 'запуск до адреса'], step: ['step', 'шаг'], frame: ['step', 'кадр'],
   until: ['bp', 'запуск до адреса'], int: ['step', 'INT'], raster: ['time', 'строка развёртки'], tbreak: ['time', 'такты'], time: ['time', 'время'], back: ['step', 'шаг назад'], backover: ['step', 'шаг назад через'],
   backrun: ['step', 'назад к остановке'], pause: ['paused', 'пауза'], user: ['paused', 'пауза'],
-  load: ['paused', 'останов'], reset: ['paused', 'сброс'], machine: ['paused', 'смена модели'], slot: ['paused', 'слот'], halt: ['step', 'HALT'] };
+  load: ['paused', 'останов'], reset: ['paused', 'сброс'], nmi: ['bp', 'NMI'], machine: ['paused', 'смена модели'], slot: ['paused', 'слот'], halt: ['step', 'HALT'] };
 function buildStatus() {
   const sb = $('#statusbar');
   sb.innerHTML = '';
@@ -264,6 +264,7 @@ function commands() {
     { label: T('Запуск до строки курсора'), key: '⇧F10', on: runToCursor },
     { label: T('Брейкпоинт на строке курсора'), key: 'F9', on: toggleBpCursor },
     { label: T('Сброс машины'), key: 'Ctrl+⇧R', on: resetMachine },
+    { label: T('NMI (кнопка MAGIC)'), key: 'Ctrl+⇧M', on: () => go('nmi') },
     { label: T('Открыть файлы…'), icon: 'folder-open', key: 'Ctrl+O', on: () => pickFiles() },
     { label: T('Сохранить снимок .sna'), key: 'Ctrl+S', on: () => saveSna().catch(e => toast(e.message, 'err')) },
     { label: T('Сохранить .z80 (все банки)'), key: 'Ctrl+⇧S', on: () => saveZ80(true).catch(e => toast(e.message, 'err')) },
@@ -491,7 +492,7 @@ function helpModal() {
   modal(T('Клавиши и помощь'), (box) => {
     const keys = [
       [T('Отладка'), null], ['F5', T('запуск / пауза')], [T('F11 или F7'), T('шаг внутрь')], [T('F10 или F8'), T('шаг через')], ['⇧F11 / ⇧F8', T('выход из подпрограммы')], ['Ctrl+F11', T('до конца кадра')], ['Ctrl+F10', T('до прерывания INT')],
-      ['Ctrl+B', T('шаг назад')], ['Ctrl+⇧B', T('шаг назад через')], ['Ctrl+R', T('назад к предыдущей остановке')], ['⇧F10', T('запуск до строки курсора')], ['F9', T('брейкпоинт на строке')],
+      ['Ctrl+B', T('шаг назад')], ['Ctrl+⇧B', T('шаг назад через')], ['Ctrl+R', T('назад к предыдущей остановке')], ['⇧F10', T('запуск до строки курсора')], ['F9', T('брейкпоинт на строке')], ['Ctrl+⇧R', T('Сброс машины')], ['Ctrl+⇧M', T('NMI (кнопка MAGIC)')],
       [T('Дизасемблер (курсор в окне)'), null], [T('G или Ctrl+G'), T('перейти к адресу / метке')], ['Enter', T('следовать за переходом')], ['Alt+← / Alt+→', T('история навигации')], [T('; (Ж)'), T('комментарий к строке')],
       [T(': (Ж)'), T('метка для строки')], ['Ctrl+E', T('правка байтов')], ['A', T('ассемблировать на месте')], ['C / D / U', T('считать кодом / данными / сбросить')], ['Ctrl+I', T('ИИ: что делает эта функция')],
       ['Ctrl+P', T('псевдокод функции')], ['Space', T('шаг внутрь')],
@@ -532,6 +533,7 @@ function wireHotkeys() {
     else if (code === 'F9') { e.preventDefault(); toggleBpCursor(); }
     else if (c && code === 'KeyB') { e.preventDefault(); go('step', { kind: e.shiftKey ? 'backover' : 'back' }); }
     else if (c && code === 'KeyR') { e.preventDefault(); if (e.shiftKey) resetMachine(); else go('step', { kind: 'backrun' }); }
+    else if (c && code === 'KeyM' && e.shiftKey) { e.preventDefault(); go('nmi'); }
     else if (c && code === 'KeyS') { e.preventDefault(); if (e.shiftKey) saveZ80(true).catch(er => toast(er.message, 'err')); else saveSna().catch(er => toast(er.message, 'err')); }
     else if (c && code === 'KeyO') { e.preventDefault(); pickFiles(); }
     else if (c && code === 'KeyG') { e.preventDefault(); focusGoto(); }

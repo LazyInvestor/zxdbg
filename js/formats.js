@@ -24,6 +24,23 @@ import { PAGE } from './consts.js';
 const le16 = (u8, o) => u8[o] | u8[o + 1] << 8;
 const str = (u8, o, n) => { let s = ''; for (let i = 0; i < n; i++) s += String.fromCharCode(u8[o + i]); return s; };
 const clean = s => s.replace(/[\x00\s]+$/, '').replace(/[\x00-\x1f]/g, '?');
+// имя файла в наборе символов ZX Spectrum: 32–126 — ASCII (кроме 94 «↑», 96 «£», 127 «©»), 128–143 — UDG A..U,
+// 144–159 — блоки 2×2, 160–164 — треугольники и круг. Остальные коды (165–255: на 48K это не глифы, на клонах —
+// национальные шрифты со своей раскладкой) показываются как {xx}
+// код 144 + n: биты n — 8 верхний левый, 4 верхний правый, 2 нижний левый, 1 нижний правый квадрант 2×2
+const ZX_QUAD = [' ', '▗', '▖', '▄', '▝', '▐', '▞', '▟', '▘', '▚', '▌', '▙', '▀', '▜', '▛', '█'];
+export function zxChar(b) {
+  if (b === 0x5E) return '↑';
+  if (b === 0x60) return '£';
+  if (b === 0x7F) return '©';
+  if (b >= 0x20 && b < 0x7F) return String.fromCharCode(b);
+  if (b >= 0x80 && b < 0x90) return '{' + String.fromCharCode(0x41 + b - 0x80) + '}';
+  if (b >= 0x90 && b < 0xA0) return ZX_QUAD[b - 0x90];
+  if (b >= 0xA0 && b < 0xA5) return '◢◣◤◥●'[b - 0xA0];
+  if (b < 0x20) return b ? '?' : '';
+  return '{' + b.toString(16).toUpperCase().padStart(2, '0') + '}';
+}
+const zstr = (u8, o, n) => { let s = ''; for (let i = 0; i < n; i++) s += zxChar(u8[o + i]); return s; };
 const hx = v => '0x' + v.toString(16).toUpperCase();
 
 // стандартные тактовые durations ROM-загрузчика (3.5 МГц)
@@ -37,7 +54,7 @@ const us2t = v => Math.round(v * 3.5);          // мкс → такты (TZX)
 // декод 17-байтного заголовка BASIC: тип, имя, длина, param1, param2
 function _hdrInfo(b) {
   const typeCode = b[0], param1 = le16(b, 13), param2 = le16(b, 15);
-  return { typeCode, name: clean(str(b, 1, 10)), length: le16(b, 11), param1, param2,
+  return { typeCode, name: clean(zstr(b, 1, 10)), length: le16(b, 11), param1, param2,
            start: typeCode === 3 ? param1 : 0 };
 }
 // итоговая проверка: XOR флага и данных должен дать 0
@@ -518,7 +535,7 @@ export function parseTRD(u8) {
       const pos = u8[o + 15] * 16 + (Math.max(1, Math.min(16, u8[o + 14])) - 1);   // логический номер первого сектора; сектор 0 в битом каталоге не даёт отрицательного смещения
       const off = pos * 256;
       files.push({
-        index: files.length, name: clean(str(u8, o, 8)), type: String.fromCharCode(u8[o + 8]),
+        index: files.length, name: clean(zstr(u8, o, 8)), type: String.fromCharCode(u8[o + 8]),
         param1: le16(u8, o + 9), param2: le16(u8, o + 11), start: le16(u8, o + 9),
         length: nSec * 256, sectors: nSec, track: u8[o + 15], sector: u8[o + 14],
         offset: off, deleted: false, truncated: off + nSec * 256 > u8.length,
@@ -534,7 +551,7 @@ export function parseTRD(u8) {
     files,
     bootLine: boot ? boot.param1 : null,
     info: {
-      label: clean(str(u8, info + 245, 8)),               // метка по fuse trdos.c (байты 245-252)
+      label: clean(zstr(u8, info + 245, 8)),               // метка по fuse trdos.c (байты 245-252)
       firstFreeSector: u8[info + 225], firstFreeTrack: u8[info + 226],
       diskType: u8[info + 227], fileCount: u8[info + 228],
       freeSectors: le16(u8, info + 229), id: u8[info + 231],
@@ -556,7 +573,7 @@ export function parseSCL(u8) {
     const o = 9 + i * 14, nSec = u8[o + 13];
     if (p + nSec * 256 > u8.length) throw new Error(T('SCL: данные файла за краем'));
     files.push({
-      index: i, name: clean(str(u8, o, 8)), type: String.fromCharCode(u8[o + 8]),
+      index: i, name: clean(zstr(u8, o, 8)), type: String.fromCharCode(u8[o + 8]),
       param1: le16(u8, o + 9), param2: le16(u8, o + 11), start: le16(u8, o + 9),
       sectors: nSec, length: nSec * 256, offset: p, data: u8.slice(p, p + nSec * 256),
     });

@@ -80,6 +80,11 @@ export class Session {
       st.romPages = rp.map(r => r.page); st.romData = rp.map(r => r.buf); for (const r of rp) tr.push(r.buf);
     }
     st.console = this.dbg.consoleOut.splice(0);
+    if (this.dbg.romRev !== this.dbg.romSent) {       // встроенные метки ПЗУ — только когда они изменились (модель, образы ПЗУ)
+      this.dbg.romSent = this.dbg.romRev;
+      const pages = {}; for (const [p, l] of this.dbg.symbols.rom) pages[p] = l;
+      st.romLabels = { pages, sysExtra: this.dbg.symbols.extra.map(s => [s.value, s.name]) };
+    }
     if (this.mediaRev !== this._mediaSent) {       // состав ленты/диска — только когда он изменился
       this._mediaSent = this.mediaRev;
       st.tapeInfo = this.tapeInfo; st.disk = this.disk ? this.diskState().disk : null;
@@ -323,18 +328,20 @@ export class Session {
         if (msg.lang) setLang(msg.lang);
         this.autoModel = msg.autoModel !== false;             // сохранённый выбор модели в настройках — считаем выбором пользователя
         if (msg.roms) for (const id in msg.roms) if (msg.roms[id] && msg.roms[id].byteLength) { this.romImgs.set(id, u8of(msg.roms[id])); m.setRomImage(id, this.romImgs.get(id)); }
+        dbg.syncRomLabels();                             // метки ПЗУ зависят от того, чем реально заполнены слоты
         if (msg.profile && msg.profile !== m.prof.id) dbg.setMachine(msg.profile);
         m.reset(true); dbg.afterLoad(); dbg.stop('reset');
         this.romDirty = true; this.invalidate(); this.lastAnalysis = null;
         return { hasRom: m.hasRom, profile: this.profileInfo() };
       }
-      case 'rom': { this.romImgs.set(msg.id, u8of(msg.data)); m.setRomImage(msg.id, this.romImgs.get(msg.id)); this.romDirty = true; this.invalidate(); this.lastAnalysis = null; return { profile: this.profileInfo() }; }
+      case 'rom': { this.romImgs.set(msg.id, u8of(msg.data)); m.setRomImage(msg.id, this.romImgs.get(msg.id)); dbg.syncRomLabels(); this.romDirty = true; this.invalidate(); this.lastAnalysis = null; return { profile: this.profileInfo() }; }
       case 'machine': {
         if (msg.model === 'list') return { models: PROFILE_ORDER.map(id => ({ id, ...PROFILES[id], needs: PROFILES[id].roms.map(r => r.id) })) };
         if (msg.model === m.prof.id) return { profile: this.profileInfo() };
         dbg.setMachine(msg.model);                         // неизвестная модель бросит исключение — авто-выбор остаётся
         this.autoModel = false;                            // выбрал пользователь — снимки модель больше не меняют
         for (const [id, d] of this.romImgs) m.setRomImage(id, d);
+        dbg.syncRomLabels();
         this.romDirty = true; this.invalidate(); this.lastAnalysis = null;
         return { profile: this.profileInfo(), __fx: 'stopped' };
       }
@@ -450,7 +457,9 @@ export class Session {
       }
       case 'setreg': { const out = dbg.command(`set ${msg.name} = ${msg.value}`); return { lines: out, __fx: 'light' }; }
       case 'keys': m.keys.set(msg.matrix); return { __fx: 'light' };
-      case 'save': { const sna = m.saveSNA(); this.post({ type: 'id', rid: msg.rid, result: { data: sna.buffer, name: this.loadedName } }, [sna.buffer]); return SENT; }
+      // .sna хранит 128K памяти: у Pentagon 512/1024 и Scorpion старшие банки в файл не попадают (интерфейс предупреждает заранее)
+      case 'save': { const sna = m.saveSNA(); const lost = m.ramPages - 8; this.post({ type: 'id', rid: msg.rid, result: { data: sna.buffer, name: this.loadedName, ...(lost > 0 ? { warning: T(".sna хранит только банки 0–7: у машины их {0}, банки 8–{1} в файл не попали", (m.ramPages), (m.ramPages - 1)) } : {}) } }, [sna.buffer]); return SENT; }
+      case 'nmi': { const r = m.nmi(); if (dbg.running) { this.postState(false); return { nmi: r }; } dbg.stop('nmi'); this.stoppedAll(msg, { nmi: r }); return SENT; }   // кнопка NMI / MAGIC
       case 'savez80': {
         const z = m.saveZ80({ full: !!msg.full });
         this.post({ type: 'id', rid: msg.rid, result: { data: z.buffer, name: this.loadedName } }, [z.buffer]); return SENT;

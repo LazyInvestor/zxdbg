@@ -7,6 +7,7 @@ import { analyze } from './analyze.js';
 import { Symbols } from './symbols.js';
 import { PAGE, PAGE_SHIFT } from './consts.js';
 import { profileOf, PROFILES, PROFILE_ORDER } from './profiles.js';
+import { romLabelPages, SYSVARS_128 } from './romlabels.js';
 
 const J_BITS = 17;                                    // журнал: 2^17 инструкций по 32 байта (4 МБ)
 const J_CAP = 1 << J_BITS, J_MASK = J_CAP - 1;
@@ -80,11 +81,13 @@ export class Debugger {
     machine.cpu.onYield = () => this.yieldCheck();
   }
 
-  // страницы ПЗУ с 48K BASIC (и TR-DOS) получают встроенные метки
+  // встроенные метки страниц ПЗУ — по фактическому содержимому слотов (48K BASIC, редактор 128K); рабочие переменные
+  // редактора 128K ($5B00-$5BFF) — если редактор есть в слотах. romRev растёт при каждом изменении: worker шлёт таблицу в interface
   syncRomLabels() {
-    const P = this.m.prof, out = [];
-    P.roms.forEach((s, i) => { if (s.id === '48' || (s.id === '128' && s.part === 0) || (s.alt && s.alt[0] === '128' && s.alt[1] === 0)) out.push(this.m.romBase + i); });
-    this.symbols.setRomPages(out);
+    const m = this.m;
+    this.symbols.setRomPages(romLabelPages(m.prof, m.mem, m.romBase, m.romSrc));
+    this.symbols.setExtraSysvars((m.romSrc || []).some(s => s && s.role === 'ed') ? SYSVARS_128 : []);
+    this.romRev = (this.romRev || 0) + 1;
   }
 
   // ---------- хук машины: вотчи, тепловая карта записей, журнал портов ----------
@@ -156,8 +159,8 @@ export class Debugger {
           case 'in': {                                  // чтение порта без побочных эффектов: без хуков, квирка «чтение #7FFD = запись» и дисковода
             const port = args[0] & 0xFFFF, mm = self.m;
             if (mm.isUla(port)) return mm.readUla(port);
-            if (mm.hasAy && (port & 0xC002) === 0xC000) return mm.ay.regs[mm.ay.sel];
-            if (mm.hasAy && (port & 0xC002) === 0x8000) return mm.prof.paging === 'plus3' ? mm.ay.regs[mm.ay.sel] : 0xFF;
+            if (mm.hasAy && (port & 0xC002) === 0xC000) return mm.ayRead();
+            if (mm.hasAy && (port & 0xC002) === 0x8000) return mm.prof.paging === 'plus3' ? mm.ayRead() : 0xFF;
             return 0xFF;
           }
           case 'ay': return self.m.ay.regs[args[0] & 15];
@@ -377,6 +380,7 @@ export class Debugger {
   // один шаг; возвращает причину остановки или null
   step1() {
     const c = this.cpu, m = this.m, md = this.stopMode;
+    if (m.nmiPending && (c.pc >= 0x4000 || m.map[0] < m.ramPages)) m.nmiFire();   // Scorpion: запрос NMI ждёт первой выборки команды из ОЗУ
     const pcPhys = (m.map[c.pc >> 14] << PAGE_SHIFT) | (c.pc & (PAGE - 1));
     if (this.bpMask[pcPhys]) { if (this.checkBp(pcPhys)) return 'bp'; }
     if (this.trace.on || this.traceN > 0) this.traceLine();
@@ -976,6 +980,7 @@ export class Debugger {
           say(T('  cdlog [on|off|clear] — журнал код/данные; trace on|off [страница] [от-до]; slot <0-9> save|load | slots'));
           say(T('  find <u8|u16|i8|i16|text|hex> <значение> [compare] | mark | diff | hot [n] | callargs <addr>'));
           break;
+        case 'nmi': { const r = this.m.nmi(); say(T("NMI: {0}", (r === 'deferred' ? T('запрос ждёт выборки команды из ОЗУ (Scorpion)') : 'ok'))); break; }   // кнопка NMI/MAGIC
         case 'run': case 'r': this.resume(); say('run'); break;
         case 'pause': case 'p': case 'stop': this.pause(); say('pause'); break;
         case 'step': case 's': { const n = parts[1] ? +parts[1] : 1; for (let i = 0; i < n; i++) this.stepInto(); say(this.stopLine()); break; }

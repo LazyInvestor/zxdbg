@@ -25,7 +25,13 @@ r = await call({ type: 'load', name: 'zxtest.sna', data: sna, sym: symText });
 const st = last('state').msg;
 ok(st && st.memPages && st.memPages.length === 8 && st.romPages && st.romPages.length === 2 && st.profile.id === 's128' && last('frame').msg.img.byteLength === 320 * 240 * 4,
   `load: состояние с ${st.memPages.length} страницами ОЗУ, ПЗУ ${st.romPages.join(',')}, кадр ${last('frame').msg.img.byteLength} байт, меток ${st.bps.length}`);
-ok(S.dbg.symbols.list.some(s => s.name === 'BEAT') && S.dbg.symbols.label(8, 0x0D6B) === 'CLS' && S.dbg.symbols.resolve('KSTATE')?.value === 0x5C00, `load: символы ${S.dbg.symbols.list.length}, метки ПЗУ (CLS) и системные переменные (KSTATE) на месте`);
+// ROM0 у 128K — редактор (там CLS на $21EF, а не на $0D6B), ROM1 — 48K BASIC; метки приходят в состоянии (st.romLabels)
+const romLabels = st.romLabels && st.romLabels.pages;
+ok(S.dbg.symbols.list.some(s => s.name === 'BEAT') && S.dbg.symbols.resolve('KSTATE')?.value === 0x5C00 &&
+  (HAS_REAL_ROM[128]
+    ? S.dbg.symbols.label(9, 0x0D6B) === 'CLS' && S.dbg.symbols.label(8, 0x21EF) === 'CLS' && S.dbg.symbols.label(8, 0x0D6B) === null && romLabels && Object.keys(romLabels[8]).length > 300 && Object.keys(romLabels[9]).length > 250
+    : S.dbg.symbols.label(8, 0x0D6B) === null),
+  `load: символы ${S.dbg.symbols.list.length}, метки ПЗУ ${romLabels ? [8, 9].map(p => p + ':' + Object.keys(romLabels[p] || {}).length).join(' ') : 'нет'}, системные переменные (KSTATE) на месте`);
 r = await call({ type: 'state', mem: true });
 ok(r && Array.isArray(r.memPages) && r.profile && r.profile.id === 's128' && r.regs && r.map, `state: ответ на запрос состояния — модель ${r && r.profile && r.profile.id}, изменённых страниц: ${r && r.memPages && r.memPages.length}, регистры ${!!(r && r.regs)}`);
 r = await call({ type: 'bp', op: 'add', page: 2, addr: A.BEAT & 0x3FFF });
@@ -73,9 +79,9 @@ const hex4 = a => a.toString(16).padStart(4, '0');
   r = await call({ type: 'funcs', op: 'graph', phys: start.entry, map, local: true });
   ok(r.local === true && r.entry === start.entry && r.blocks.length >= 2 && r.blocks[0].start === start.entry && r.blocks.every((b, i) => i === 0 || b.start >= r.blocks[i - 1].end) && r.blocks.some(b => b.term === 'halt'),
     `graph явным обходом потока: ${r.blocks.length} блоков от ${hex4(r.entry & (PAGE - 1))}, имя ${r.name}`);
-  if (HAS_REAL_ROM[128]) {                                                               // CLS в настоящем ПЗУ
-    r = await call({ type: 'funcs', op: 'graph', phys: (m.romBase << 14) | 0x0d6b, map });
-    ok(r.local === true && r.page === m.romBase && (r.entry & (PAGE - 1)) === 0x0d6b && r.name === 'CLS' && r.blocks.length >= 1 && r.blocks.some(b => b.start <= r.entry && r.entry < b.end),
+  if (HAS_REAL_ROM[128]) {                                                               // CLS в настоящем ПЗУ: 48K BASIC — ROM1
+    r = await call({ type: 'funcs', op: 'graph', phys: ((m.romBase + 1) << 14) | 0x0d6b, map });
+    ok(r.local === true && r.page === m.romBase + 1 && (r.entry & (PAGE - 1)) === 0x0d6b && r.name === 'CLS' && r.blocks.length >= 1 && r.blocks.some(b => b.start <= r.entry && r.entry < b.end),
       `graph ПЗУ ${r.name}: обход потока, ${r.blocks.length} блоков`);
   } else skip('graph ПЗУ (CLS): нужно настоящее ПЗУ 128K');
   r = await call({ type: 'funcs', op: 'graph', phys: (2 << 14) | ((A.BYTES_TAB + 5) & 0x3FFF), map });   // данные в проанализированном банке: не код и без метки
@@ -209,6 +215,20 @@ ok(Array.isArray(r.lines), `trace: ${r.lines.length} строк`);
   ok(r3.portBps.length === 1 && r3.portBps[0].mask === 0xFFFF, `portbp $fffd: маска ${r3.portBps[0] && r3.portBps[0].mask.toString(16)} (точное совпадение)`);
   r3 = await call3({ type: 'portbp', op: 'add', port: 0xFE, rw: 'r' });
   ok(r3.portBps[1].mask === 0xFF, `portbp $fe: маска ${r3.portBps[1].mask.toString(16)} (любой старший байт — как у ULA)`);
+}
+// v1.0.3: NMI из интерфейса и предупреждение о .sna на машине с большим ОЗУ
+{
+  dbg.pause(); m.cpu.pc = 0x8000;
+  const rn = await call({ type: 'nmi' });
+  const stn = last('state').msg;
+  ok(rn.nmi === 'taken' && m.cpu.pc === 0x66 && stn.reason === 'nmi' && stn.regs && stn.regs.pc === 0x66 && last('frame'), `nmi (128K без TR-DOS): ${rn.nmi}, pc=${hex(m.cpu.pc)}, причина ${stn.reason}`);
+  ok(/NMI: ok/.test(dbg.command('nmi').join(' ')) && m.cpu.pc === 0x66, `консоль: nmi → pc=${hex(m.cpu.pc)}`);
+  const rsv = await call({ type: 'save' });
+  ok(rsv.data && rsv.data.byteLength > 131000 && !rsv.warning, `save на 128K: ${rsv.data.byteLength} байт, без предупреждения`);
+  await call({ type: 'machine', model: 'pentagon512' });
+  const rsv2 = await call({ type: 'save' });
+  ok(rsv2.data && /банки 8–31/.test(rsv2.warning || ''), `save на Pentagon 512K: предупреждение «${rsv2.warning}»`);
+  await call({ type: 'machine', model: 's128' });
 }
 // неизвестное сообщение → ошибка
 let threw = false;

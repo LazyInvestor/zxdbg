@@ -8,7 +8,7 @@ import { inflateRaw } from '../js/inflate.js';
 import { SNA, ROM128, fixture } from './lib/res.mjs';
 import {
   parseTAP, parseTZX, Tape, tapeFromTAP, tapeFromTZX, describeTapeBlocks,
-  parseTRD, parseSCL, parsePOK, detectFormat, makeZ80,
+  parseTRD, parseSCL, parsePOK, detectFormat, makeZ80, zxChar,
 } from '../js/formats.js';
 
 let pass = 0, fail = 0;
@@ -206,6 +206,13 @@ wr(11 * 256, codeData);
 
 const disk = parseTRD(trd);
 eq(disk.files.length, 2, 'файлов в TRD');
+{ // v1.0.3: имена в наборе символов ZX Spectrum (было Latin-1)
+  const t2 = trd.slice(); t2.set([0x41, 0x52, 0x90, 0x9F, 0xA4, 0x81, 0x20, 0x20], 16); t2.set([0x5E, 0x60, 0x7F, 0x20, 0x20, 0x20, 0x20, 0x20], I + 245);
+  const dz = parseTRD(t2);
+  eq(dz.files[1].name, 'AR █●{B}', 'имя файла TRD в наборе символов ZX');
+  eq(dz.info.label, '↑£©', 'метка диска в наборе символов ZX');
+  eq([0x00, 0x1F, 0x7F, 0xC0, 0x94, 0x80, 0x90 + 5, 0x90 + 12].map(zxChar).join('|'), '|?|©|{C0}|▝|{A}|▐|▀', 'zxChar: NUL, управление, ©, неизвестный код, блоки 2×2 (▝ ▐ ▀), UDG');
+}
 const f0 = disk.files[0], f1 = disk.files[1];
 eq(f0.name, '0boot', 'имя 1');
 eq(f0.type, 'B', 'тип B');

@@ -118,7 +118,13 @@ function handleMsg(msg) {
 }
 // срез журнала из worker: буферы приходят как ArrayBuffer → типизированные представления
 const normJournal = j => j && j.buf && !(j.buf instanceof Uint32Array) ? { from: j.from, count: j.count, buf: new Uint32Array(j.buf), banks: new Uint8Array(j.banks || new ArrayBuffer(j.count || 0)) } : j;
+// встроенные метки ПЗУ и дополнительные системные переменные — worker присылает их при смене модели или образов ПЗУ
+function applyRomLabels(r) {
+  S.symbols.setRomPages(new Map(Object.entries(r.pages || {}).map(([p, l]) => [+p, l])));
+  S.symbols.setExtraSysvars(r.sysExtra || []);
+}
 function applyState(msg) {
+  if (msg.romLabels) applyRomLabels(msg.romLabels);
   if (msg.mem) {
     const u8 = new Uint8Array(msg.mem);
     msg.memPages.forEach((p, i) => S.pages.set(p, u8.slice(i * PAGE, (i + 1) * PAGE)));
@@ -130,7 +136,6 @@ function applyState(msg) {
     S.frameT = msg.profile.frameT; S.lines = msg.profile.lines; S.screenLine = msg.profile.screenLine;
     if (!old || old.id !== msg.profile.id) {
       for (const k of [...S.pages.keys()]) if (k >= S.ramPages && !(msg.romPages || []).includes(k)) S.pages.delete(k);
-      S.symbols.setRomPages([S.romBase]);                // ROM0 на всех моделях — 48K BASIC: встроенные метки
     }
   }
   Object.assign(S, { map: msg.map, port7ffd: msg.port7ffd, port1ffd: msg.port1ffd, border: msg.border, ulaLast: msg.ulaLast, trdosOn: msg.profile ? msg.profile.trdosOn : false,
@@ -537,7 +542,20 @@ export function download(name, data, type = 'application/octet-stream') {
   a.click();
   setTimeout(() => URL.revokeObjectURL(a.href), 8000);
 }
+// .sna хранит 128K памяти: у машин с большим ОЗУ (Pentagon 512/1024, Scorpion) старшие банки в файл не попадут — предлагаем .z80
 export async function saveSna() {
+  const pages = S.profile ? S.profile.ramPages : 8;
+  if (pages > 8) {
+    const what = await new Promise(res => modal(T('.sna хранит только 128K памяти'), (box, api) => {
+      box.append(h('p', { text: T('У машины {0} {1} ОЗУ ({2}K). В .sna попадут только банки 0–7, остальные будут потеряны.', (pages), (pages % 10 >= 2 && pages % 10 <= 4 && (pages % 100 < 12 || pages % 100 > 14) ? T('банка') : T('банков')), (S.profile.ramKb)) }));
+      box.append(h('div.btns', {},
+        h('button.pri', { text: T('Сохранить .z80 (все банки)'), on: { click: () => { api.close(); res('z80'); } } }),
+        h('button', { text: T('Всё равно .sna'), on: { click: () => { api.close(); res('sna'); } } }),
+        h('button', { text: T('Отмена'), on: { click: () => { api.close(); res(null); } } })));
+    }));
+    if (!what) return;
+    if (what === 'z80') return saveZ80(true);
+  }
   const r = await send('save', {}, true);
   download((S.snapName || 'snapshot').replace(/\.(sna|z80)$/i, '') + '.dbg.sna', r.data);
   toast(T('SNA сохранён'));
@@ -587,7 +605,7 @@ export async function boot() {
   const cfg = await loadConfig();
   const roms = await loadRomSet(cfg);
   const r = await send('init', { roms, profile: settings.profileId || 's128', autoModel: !settings.profileId, lang: getLang() });   // без сохранённой модели её выбирает снимок
-  if (r.profile) { S.profile = r.profile; S.romBase = r.profile.romBase; S.ramPages = r.profile.ramPages; S.frameT = r.profile.frameT; S.lines = r.profile.lines; S.screenLine = r.profile.screenLine; S.symbols.setRomPages([S.romBase]); }
+  if (r.profile) { S.profile = r.profile; S.romBase = r.profile.romBase; S.ramPages = r.profile.ramPages; S.frameT = r.profile.frameT; S.lines = r.profile.lines; S.screenLine = r.profile.screenLine; }
   S.models = (await send('machine', { model: 'list' }).catch(() => ({ models: [] }))).models;
   return { cfg, roms };
 }

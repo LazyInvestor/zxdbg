@@ -96,20 +96,31 @@ export class Spectrum {
     else this.romImg.delete(id);
     this.fillRoms();
   }
+  // чем реально заполнен каждый слот ПЗУ: null — ничего, иначе { id: образ, role: 'b48' 48K BASIC | 'ed' редактор 128K | 'b3' +3 BASIC | 'dos' +3DOS | 'svc' }
+  static romRole(id, part) {
+    if (id === '128') return part === 0 ? 'ed' : 'b48';
+    if (id === '48') return 'b48';
+    if (id === '3basic') return 'b3';
+    if (id === '3dos') return 'dos';
+    if (id === 'scorp-svc') return 'svc';
+    return null;
+  }
   fillRoms() {
     const P = this.prof, rb = this.romBase;
     this.missingRoms = [];
     this.standInRoms = [];
+    this.romSrc = [];
     const bank = (id, part) => { const img = this.romImg.get(id); return img && img.length >= (part + 1) * PAGE ? img.subarray(part * PAGE, (part + 1) * PAGE) : null; };
     P.roms.forEach((s, i) => {
-      let d = null, standIn = false;
+      let d = null, standIn = false, src = null;
       // целый образ машины, если загружен, точнее отдельных файлов: у +2A/+3 и Pentagon это их собственные версии ПЗУ
-      if (s.from) { const parts = Spectrum.wholeRomParts(s.from[0], this.romImg.get(s.from[0])); if (parts && parts[s.from[1]] !== undefined) d = bank(s.from[0], parts[s.from[1]]); }
-      if (!d && s.id) d = bank(s.id, s.part === undefined ? 0 : s.part);
-      if (!d && s.id === '48' && (d = bank('128', 1))) standIn = true;      // вместо 48.rom — вторая половина 128.rom (48K BASIC версии 128K; первая половина — редактор)
-      if (!d && s.alt && (d = bank(s.alt[0], s.alt[1]))) standIn = true;
+      if (s.from) { const parts = Spectrum.wholeRomParts(s.from[0], this.romImg.get(s.from[0])); if (parts && parts[s.from[1]] !== undefined) { d = bank(s.from[0], parts[s.from[1]]); if (d) src = { id: s.from[0], role: s.from[1] }; } }
+      if (!d && s.id) { const part = s.part === undefined ? 0 : s.part; d = bank(s.id, part); if (d) src = { id: s.id, role: Spectrum.romRole(s.id, part) }; }
+      if (!d && s.id === '48' && (d = bank('128', 1))) { standIn = true; src = { id: '128', role: 'b48' }; }   // вместо 48.rom — вторая половина 128.rom (48K BASIC версии 128K; первая половина — редактор)
+      if (!d && s.alt && (d = bank(s.alt[0], s.alt[1]))) { standIn = true; src = { id: s.alt[0], role: Spectrum.romRole(s.alt[0], s.alt[1]) }; }
       if (d) this.mem.set(d, (rb + i) * PAGE); else this.missingRoms.push(s.name);
       if (standIn) this.standInRoms.push(s.name);
+      this.romSrc[i] = src;
     });
     this.hasRom = !this.missingRoms.includes(P.roms[0].name);
     // ПЗУ TR-DOS — отдельная страница за слотами (включается окном $3D00)
@@ -190,8 +201,8 @@ export class Spectrum {
         if (self.isUla(p)) v = self.readUla(p);
         // чтение портов AY (fuse: ay_registerport_read): IN #FFFD — значение выбранного регистра; IN #BFFD на 128K/+2
         // не подключено (плавающая шина), у +2A/+3 порт данных тоже читается
-        else if (self.hasAy && (p & 0xC002) === 0xC000) v = self.ay.regs[self.ay.sel];
-        else if (self.hasAy && (p & 0xC002) === 0x8000) v = self.prof.paging === 'plus3' ? self.ay.regs[self.ay.sel] : (self.prof.noFloatingBus ? 0xFF : self.floating(p));
+        else if (self.hasAy && (p & 0xC002) === 0xC000) v = self.ayRead();
+        else if (self.hasAy && (p & 0xC002) === 0x8000) v = self.prof.paging === 'plus3' ? self.ayRead() : (self.prof.noFloatingBus ? 0xFF : self.floating(p));
         else if (self.fdc && self.fdc.handles(p)) v = self.fdc.read(p);
         else v = self.prof.noFloatingBus ? 0xFF : self.floating(p);
         const h = self.hook; if (h) h.port(p, v, true);
@@ -216,6 +227,7 @@ export class Spectrum {
   reset(hard = true) {
     this.cpu.reset(true);
     this.port7ffd = 0; this.port1ffd = 0;
+    this.nmiPending = false;
     this.applyMap();
     this.ulaLast = 0; this.border = 0;
     this.bipLevel = 0; this.bipChanges.length = 0;
@@ -267,8 +279,26 @@ export class Spectrum {
   pageOf(a) { return this.map[a >> PAGE_SHIFT]; }
   phys(a) { return (this.map[a >> PAGE_SHIFT] << PAGE_SHIFT) | (a & PM); }
   screenPage() { return (this.port7ffd & 8) ? 7 : 5; }          // бит 3 порта #7FFD выбирает экран 5/7
-  // NMI (кнопка NMI на клонах): вектор $0066
-  nmi() { this.cpu.nmi(); }
+  // NMI — кнопка NMI / MAGIC на клонах: вектор $0066. Возвращает 'taken' | 'deferred' (Scorpion: запрос ждёт первой
+  // выборки команды из ОЗУ — см. nmiFire) | 'none' (запрос проигнорирован)
+  nmi() {
+    if (this.prof.paging === 'scorpion') { this.nmiPending = true; return 'deferred'; }
+    this.nmiFire();
+    return 'taken';
+  }
+  // сам переход на $0066. С подключённым TR-DOS до выборки вектора включается ПЗУ TR-DOS — его обработчик $0066 выводит
+  // меню TR-DOS (pentagon); на Scorpion вместо этого подключается сервисное ПЗУ (монитор): в #1FFD ставится бит 1 (ПЗУ 2)
+  // и снимается бит 0 (ОЗУ в $0000), TR-DOS выключается. Без сервисного ПЗУ монитор вызывать некуда — тогда TR-DOS
+  // (zesarux: scorpion_nmi, nmi_handle_pending_prepost_fetch)
+  nmiFire() {
+    if (this.prof.paging === 'scorpion' && (this.romSrc || []).some(s => s && s.role === 'svc')) {
+      this.trdosOn = false;
+      this.port1ffd = (this.port1ffd & ~1) | 2;
+      this.applyMap();
+    } else if (this.trdosPage >= 0) this.trdosMap(true);
+    this.nmiPending = false;
+    this.cpu.nmi();
+  }
 
   readUla(p) {
     const tape = this.tape;
@@ -306,6 +336,15 @@ export class Spectrum {
     const ay = this.ay;
     ay.regs[ay.sel] = v;
     if (ay.sel === 13) ay.restart();
+  }
+  // чтение выбранного регистра AY (fuse ay_registerport_read). Порты ввода-вывода: порт A (R14) в режиме вывода читается
+  // как «значение & $BF» (бит 6 всегда 1 — выход последовательного порта), в режиме ввода — $BF; у 8912 порта B нет,
+  // поэтому R15 в режиме ввода читается как $FF
+  ayRead() {
+    const r = this.ay.regs, n = this.ay.sel & 15;
+    if (n === 14) return r[7] & 0x40 ? r[14] & 0xBF : 0xBF;
+    if (n === 15 && !(r[7] & 0x80)) return 0xFF;
+    return r[n];
   }
   // «плавающая шина»: байт, который ULA в этот момент читает из экранной памяти (иначе #FF).
   // Модель как в fuse/Ramsoft: окно выборки — 128 тактов отображаемой строки; в каждом 8-тактовом слоте

@@ -1,7 +1,7 @@
 // Символы sjasmplus: .sym (NAME: EQU 0xADDR), .lst (листинг: номер строки, адрес, байты, текст
 // исходника, маркеры файлов) и привязка строк листинга к банкам по совпадению байтов с памятью.
 import { PAGE, PAGE_SHIFT } from './consts.js';
-import { ROM48_LABELS, SYSVAR_LIST } from './romlabels.js';
+import { SYSVAR_LIST } from './romlabels.js';
 
 export function parseSym(text) {
   const out = [];
@@ -99,15 +99,24 @@ export class Symbols {
     this.srcAt = new Map();        // phys → строка листинга
     this.lstFiles = [];
     this.haveLst = false;
-    this.rom = new Map();                // страница ПЗУ (48K BASIC) → встроенные метки
+    this.rom = new Map();                // страница ПЗУ → {адрес: имя} — встроенные метки (romlabels.js: romLabelPages)
+    this.extra = [];                     // дополнительные системные переменные модели (рабочая область редактора 128K)
     for (const [a, n] of SYSVAR_LIST) this.list.push({ name: n, value: a, pages: [5], sys: true });   // системные переменные $5C00..
     this.reindex();
   }
-  // страницы ПЗУ, для которых действуют метки 48K BASIC (ROM0 на всех моделях)
-  setRomPages(pages) { this.rom.clear(); for (const p of pages) this.rom.set(p, ROM48_LABELS); }
+  // встроенные метки страниц ПЗУ: Map(страница → {адрес: имя}) из romLabelPages()
+  setRomPages(pages) { this.rom.clear(); if (pages) for (const [p, labels] of pages) this.rom.set(+p, labels); }
+  // дополнительные системные переменные модели: [[адрес, имя], …] в банке 5
+  setExtraSysvars(list) {
+    this.list = this.list.filter(s => !s.extra);
+    this.extra = (list || []).map(([a, n]) => ({ name: n, value: a, pages: [5], sys: true, extra: true }));
+    this.list.push(...this.extra);
+    this.reindex();
+  }
   loadSym(text) {
     this.list = parseSym(text).map(s => ({ ...s, pages: s.value >= 0x4000 ? null : [] }));
     for (const [a, n] of SYSVAR_LIST) this.list.push({ name: n, value: a, pages: [5], sys: true });   // константы (<$4000) метками не бывают
+    this.list.push(...this.extra);
     this.reindex();
     return this.list.length;
   }
@@ -207,7 +216,7 @@ export class Symbols {
   }
 }
 
-// типичные имена процедур ПЗУ 48K (ROM0 в 128K — это то же ПЗУ)
+// типичные имена процедур ПЗУ 48K BASIC (адреса 48K ROM; у 128K это ROM1, у Pentagon — ROM0)
 export const ROM_LABELS = {
   0x0000: 'START', 0x0008: 'ERROR-1', 0x0038: 'INTERRUPT', 0x0066: 'NMI', 0x02BF: 'KEYBOARD', 0x028E: 'KEY-SCAN',
   0x09F4: 'PRINT-OUT', 0x0D4D: 'TEMPS', 0x0D6B: 'CLS', 0x0D94: 'CLS-LOWER', 0x11B7: 'NEW', 0x12A2: 'MAIN-EXEC', 0x1601: 'CHAN-OPEN', 0x1F54: 'BREAK-KEY',

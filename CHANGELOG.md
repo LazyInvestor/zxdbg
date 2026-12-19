@@ -10,6 +10,40 @@ versions follow [Semantic Versioning](https://semver.org/). The Russian version 
 The version is stored in three places and checked by `bash test/run.sh`:
 the `VERSION` file, `js/version.js` (shown in the toolbar and the Help window) and the `## [X.Y.Z]` heading below.
 
+## [1.0.3] — 2026-12-20
+
+Everything that was left after the second review.
+
+### Added
+
+- **Labels of the 128K editor ROM.** ROM 0 of the 128K/+2 (ROM 1 on the Pentagon and Scorpion) is a different
+  program, not the 48K BASIC: it has its own table now — 371 names from Matthew Wilson's *Spectrum 128 ROM 0
+  Disassembly* (MAIN-EXEC, KEY-PRESS, the editor menus, PLAY, the RAM disk…) and the workspace variables of the
+  editor in bank 5 (`$5B00–$5BFF`: BANK_M, FLAGS3, TSTACK…). The names of the 48K BASIC are no longer shown at
+  foreign addresses on this page.
+- Built-in labels are verified against the ROM bytes: a label appears only if the first 4 bytes at its address are
+  the same as in a reference ROM (`48.rom`, `128.rom`, `pentagon.rom`, the 48K BASIC of the +2A/+3). TR-DOS,
+  +3DOS, the Scorpion service ROM and empty slots get no foreign names; on other ROM variants only the labels
+  whose code is really the same remain.
+- **The NMI button** (MAGIC on the clones): the menu item, `Ctrl+Shift+M` and the console command `nmi`. With
+  TR-DOS on the Pentagon the ROM is paged in before the vector is fetched (its `$0066` handler shows the TR-DOS
+  menu); on the Scorpion the service ROM (the monitor) is paged in, and the request waits for the first opcode
+  fetch from RAM, as on the real machine (the model of ZEsarUX). Before, the NMI could not be called from the
+  interface at all and never paged anything.
+- Saving `.sna` on the Pentagon 512/1024 and the Scorpion opens a dialog: only 128K fit into the file, the other
+  banks will be lost — with a choice to save `.z80` with all banks instead.
+
+### Fixed
+
+- Reading the AY registers 14/15 (the I/O ports) depends on the port direction as on the chip (the model of Fuse):
+  port A in output mode reads as value & $BF, in input mode as $BF; port B of the 8912 in input mode reads as $FF.
+- File names in TR-DOS, SCL and TAP are decoded in the ZX Spectrum character set (↑ £ ©, UDG, the 2×2 blocks)
+  instead of Latin-1.
+
+### Removed
+
+- `test/rainbow_tmp.mjs` — a temporary debugging script that got into the repository by accident.
+
 ## [1.0.2] — 2026-12-19
 
 Second full review of the code base — seven parallel passes (the Z80 core and machine models, the debugger engine
@@ -225,6 +259,7 @@ First public release. Before it the whole code base went through a review; the f
   `mksna.py` is fixed, the snapshot is rebuilt, and the tape test now checks that the example really runs
   both from the tape and from the snapshot.
 
+[1.0.3]: https://github.com/LazyInvestor/zxdbg/releases/tag/v1.0.3
 [1.0.2]: https://github.com/LazyInvestor/zxdbg/releases/tag/v1.0.2
 [1.0.1]: https://github.com/LazyInvestor/zxdbg/releases/tag/v1.0.1
 [1.0.0]: https://github.com/LazyInvestor/zxdbg/releases/tag/v1.0.0
