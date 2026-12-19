@@ -13,6 +13,7 @@ import { Program } from '../js/funcs.js';
 import { detectFormat, parsePOK } from '../js/formats.js';
 import { PAGE } from '../js/consts.js';
 import { parseSkool, parseCtl, skoolAnnotations, cleanComment, skoolLost, refToPok, skInt, buildBlocks, writeSkool, writeCtl, skoolInstr } from '../js/skool.js';
+import { exportHtml } from '../js/htmlexport.js';
 import { ROM128, SNA, sym, skip, fixture } from './lib/res.mjs';
 let fails = 0;
 const ok = (c, msg) => { console.log((c ? '  ok   ' : '  FAIL ') + msg); if (!c) fails++; };
@@ -163,6 +164,21 @@ const ctx = { name: 'zxtest.sna', mem: m.mem, romBase: 8, ramPages: 8, pageCode,
   fnEntriesIn: p => { const pg = prog.page(p); return pg.funcs.map(f => f.off); } };
 const blocks = buildBlocks(ctx, prog, {});
 const skool = writeSkool(blocks, {});
+// HTML-дизасемблирование того же списка записей: автономный файл, ссылки внутри файла ведут на существующие id, всё экранировано
+{
+  const xPh = 2 * PAGE + (A.MAIN & 0x3FFF);
+  ann.setComment(xPh, '<b>жирно</b> & "кавычки"');
+  const bl = buildBlocks(ctx, prog, {});
+  const r = exportHtml(bl, { name: 'zxtest', mem: m.mem, romPage: 8, date: new Date(2026, 11, 20), version: 'test' });
+  const h = r.html, ids = new Set([...h.matchAll(/ id="([^"]+)"/g)].map(x => x[1])), hrefs = [...h.matchAll(/href="#([^"]+)"/g)].map(x => x[1]);
+  ok(h.startsWith('<!doctype html>\n<html lang="ru">') && /<title>Дизасемблирование: zxtest<\/title>/.test(h) && h.includes('2026-12-20') && h.trimEnd().endsWith('</html>'), 'HTML: документ целиком, титул, дата');
+  ok(r.stats.pages === new Set(bl.map(b => b.page)).size && r.stats.blocks === bl.length && r.stats.lines === bl.reduce((n, b) => n + b.lines.length, 0) && h.includes('zxdbg test'), `HTML: статистика ${JSON.stringify(r.stats)}`);
+  ok(h.includes('frame tick') && h.includes('Считает кадры и рисует.') && h.includes('beat_routine') && /IN: /.test(h) && /OUT: /.test(h) && /Вызывает: <a href="#/.test(h) && /Вызывают: <a href="#/.test(h), 'HTML: титул, описание, регистры, «вызывает/вызывают» со ссылками');
+  ok(hrefs.length > 10 && hrefs.every(x => ids.has(x)) && /<span class="m">call<\/span> <a href="#l[0-9a-f]+">/.test(h) && /<td class="b">cd c3 80<\/td><td class="c"><span class="m">call<\/span> <a href="#l80c3">/.test(h), `HTML: ссылок ${hrefs.length}, все цели существуют; CALL — ссылкой`);
+  ok(h.includes('&lt;b&gt;жирно&lt;/b&gt; &amp; &quot;кавычки&quot;') && !h.includes('<b>жирно') && h.split('<script').length === 2 && h.split('</script>').length === 2, 'HTML: комментарии экранированы, один встроенный скрипт');
+  const dl = exportHtml(bl, { name: 'x"y', mem: m.mem, romPage: 8 });
+  ok(dl.html.includes('<title>Дизасемблирование: x&quot;y</title>'), 'HTML: имя файла экранировано');
+}
 {
   const pages = [...new Set(blocks.map(b => b.page))];
   ok(blocks.length > 10 && pages.join() === '5,2,0,1,3,4' && blocks.filter(b => b.type === 'c').length > 5 && blocks.every(b => b.lines.length), `записей ${blocks.length}, страницы ${pages.join()}, кода ${blocks.filter(b => b.type === 'c').length}`);

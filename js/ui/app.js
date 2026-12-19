@@ -287,6 +287,7 @@ function commands() {
     { label: T('Экспорт: ассемблер (.asm)'), on: () => exportAsm(null) },
     { label: T('Экспорт: skool (SkoolKit)'), on: () => exportSkool() },
     { label: T('Экспорт: ctl (SkoolKit, текущее окно 64K)'), on: () => exportCtl() },
+    { label: T('Экспорт: HTML (дизасемблирование)'), on: () => exportHtmlFile() },
     { label: T('Экспорт: метки (.sym)'), on: exportSymFile },
     { label: T('Экспорт: проект аннотаций (.zxdbg.json)'), on: exportProject },
     { label: T('Импорт: метки / аннотации…'), on: () => pickFiles('.sym,.lst,.sld,.skool,.ctl,.ref,.zxdbg.json,.json') },
@@ -341,6 +342,7 @@ function fileMenu() {
     { label: T('Экспорт ассемблера (.asm)…'), icon: 'file-code', on: () => exportAsm(null) },
     { label: T('Экспорт skool (SkoolKit)…'), icon: 'file-text', on: () => exportSkool() },
     { label: T('Экспорт ctl (SkoolKit)…'), icon: 'file-text', on: () => exportCtl() },
+    { label: T('Экспорт HTML (дизасемблирование)…'), icon: 'file-text', on: () => exportHtmlFile() },
     { label: T('Экспорт меток (.sym)'), icon: 'tag', on: exportSymFile },
     { label: T('Экспорт проекта аннотаций (.zxdbg.json)'), icon: 'file-pen', on: exportProject },
     { sep: true },
@@ -416,6 +418,14 @@ async function exportCtl() {
     const r = await send('export', { kind: 'ctl', name: baseName(), bank: S.map[3] });
     download(baseName() + '.ctl', r.text, 'text/plain');
     toast(T("экспортировано: {0}.ctl · блоков {1}", (baseName()), (r.stats.blocks)), 'ok');
+  } catch (e) { toast(T('экспорт: ') + e.message, 'err'); }
+}
+// один автономный HTML со всеми записями банков (оглавление, ссылки, фильтр) — аналог skool2html
+async function exportHtmlFile() {
+  try {
+    const r = await send('export', { kind: 'html', name: baseName() });
+    download(baseName() + '.html', r.text, 'text/html');
+    toast(T("экспортировано: {0}.html · страниц {1}, записей {2}, строк {3}", (baseName()), (r.stats.pages), (r.stats.blocks), (r.stats.lines)), 'ok');
   } catch (e) { toast(T('экспорт: ') + e.message, 'err'); }
 }
 // .skool / .ctl → аннотации: метки, комментарии, пометки код/данные, описания процедур (с регистрами)

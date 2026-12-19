@@ -10,6 +10,8 @@ import { Program, describeFeatures } from './funcs.js';
 import { lift, liftText } from './lift.js';
 import { exportAsm } from './export.js';
 import { buildBlocks, writeSkool, writeCtl } from './skool.js';
+import { exportHtml } from './htmlexport.js';
+import { VERSION } from './version.js';
 import { PROFILES, PROFILE_ORDER, defaultProfileForSnapshot } from './profiles.js';
 import { tapeFromTAP, tapeFromTZX, parseTRD, parseSCL, detectFormat, describeTapeBlocks } from './formats.js';
 
@@ -640,8 +642,13 @@ export class Session {
       label: (page, off) => this.labelAt((page << 14) | off), romLabel: addr => this.labelAt(((this.lastAnalysis ? this.lastAnalysis.map : m.map)[0] << 14) | addr), comment: phys => C.get(phys) || null, fnInfo: phys => F.get(phys) || null,
       vars: V, userData: this.ann.data, stats: msg.stats || null,
       userLabelsIn: p => [...L].filter(([ph]) => (ph >> 14) === p).map(([ph]) => ph & PM), fnEntriesIn: p => [...F.keys()].filter(ph => (ph >> 14) === p).map(ph => ph & PM) };
-    if (msg.kind === 'skool' || msg.kind === 'ctl') {
+    if (msg.kind === 'skool' || msg.kind === 'ctl' || msg.kind === 'html') {
       const blocks = buildBlocks(ctx, prog, { pages });
+      if (msg.kind === 'html') {                                     // один автономный HTML со всеми записями
+        const r = exportHtml(blocks, { name: msg.name || this.loadedName || 'snapshot', mem: m.mem, romPage: (this.lastAnalysis ? this.lastAnalysis.map : m.map)[0], version: VERSION });
+        this.post({ type: 'id', rid: msg.rid, result: { text: r.html, stats: r.stats } }, []);
+        return SENT;
+      }
       const text = msg.kind === 'skool' ? writeSkool(blocks, msg.opts || {}) : writeCtl(blocks, msg.opts || {});
       this.post({ type: 'id', rid: msg.rid, result: { text, stats: { blocks: blocks.length, code: blocks.filter(b => b.type === 'c').length, lines: blocks.reduce((n, b) => n + b.lines.length, 0) } } }, []);
       return SENT;

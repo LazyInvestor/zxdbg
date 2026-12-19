@@ -573,7 +573,7 @@ export function buildBlocks(ctx, prog, opts = {}) {
           if (extra > 0) { lines.push({ addr: org | off, len: extra, kind: 'data', text: 'DEFB ' + bytes(off, extra), comment: lab ? '' : cm, label: lab, entry: false }); off += extra; d = decode(org | off, rd); }
           if (off + d.len > PAGE) { lines.push({ addr: org | off, len: PAGE - off, kind: 'data', text: 'DEFB ' + bytes(off, PAGE - off), comment: cm, label: lab, entry: false }); off = PAGE; break; }
           const text = skoolInstr(d, opts);
-          lines.push({ addr: org | off, len: d.len, kind: text === null ? 'data' : 'code', text: text === null ? 'DEFB ' + bytes(off, d.len) : text, comment: extra > 0 ? '' : cm, label: extra > 0 ? labelAt(off) : lab, entry: isEntry(off) && text !== null, flow: d.flow, target: d.target });
+          lines.push({ addr: org | off, len: d.len, kind: text === null ? 'data' : 'code', text: text === null ? 'DEFB ' + bytes(off, d.len) : text, comment: extra > 0 ? '' : cm, label: extra > 0 ? labelAt(off) : lab, entry: isEntry(off) && text !== null, flow: d.flow, target: d.target, d: text === null ? null : d });
           off += d.len;
         }
         blocks.push({ page: p, bank: p === 5 || p === 2 ? null : p, type: 'c', addr: org | start, label: nameFor(start, true), ...blockHead(start), lines });

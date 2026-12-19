@@ -109,6 +109,13 @@ ok(typeof r.pseudo === 'string' && typeof r.asm === 'string' && Array.isArray(r.
 r = await call({ type: 'export', kind: 'asm', pages: [2], name: 'test' });
 const ex = r;
 ok(typeof ex.text === 'string' && ex.text.includes('device zxspectrum48') && ex.bins.length === 1 && ex.bins[0].page === 2, `export asm: ${ex.text.split('\n').length} строк, bins ${JSON.stringify(ex.bins)}`);
+{ // SkoolKit-форматы и HTML — через ту же команду экспорта
+  const h = await call({ type: 'export', kind: 'html', pages: [2], name: 'test' });
+  const sk = await call({ type: 'export', kind: 'skool', pages: [2], name: 'test' });
+  const ct = await call({ type: 'export', kind: 'ctl', pages: [2], name: 'test' });
+  ok(h.text.startsWith('<!doctype html>') && h.stats.pages === 1 && h.stats.lines > 0 && h.text.includes('export: ') === false, `export html: страниц ${h.stats.pages}, записей ${h.stats.blocks}, строк ${h.stats.lines}`);
+  ok(sk.text.startsWith('@start') && sk.stats.blocks > 0 && ct.text.split('\n').slice(0, 3).join(' | ').startsWith('@') && ct.stats.blocks > 0, `export skool/ctl: записей ${sk.stats.blocks} / ${ct.stats.blocks}`);
+}
 r = await call({ type: 'search', spec: { type: 'u8', value: 0xC3, pages: [2] } });
 ok(r.results.length > 0 && r.results.every(e => (e.phys >> 14) === 2), `search: ${r.total} совпадений`);
 r = await call({ type: 'mark' }); m.mem[dbg.physOf(0x9000)] ^= 0x55; r = await call({ type: 'diff' });
