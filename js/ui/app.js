@@ -10,6 +10,7 @@ import { AI, aiAnalyzeAll, aiAccept, aiAcceptAll, aiReject } from './ai.js';
 import { parseLabels } from '../export.js';
 import { detectFormat } from '../formats.js';
 import { parseSkool, parseCtl, skoolAnnotations, skoolLost, refToPok } from '../skool.js';
+import { parseCodeMap, codeMapPhys, CODE_MAP_DIALECTS } from '../codemap.js';
 import { Annotations } from '../annotations.js';
 import { VERSION } from '../version.js';
 
@@ -288,6 +289,7 @@ function commands() {
     { label: T('Экспорт: skool (SkoolKit)'), on: () => exportSkool() },
     { label: T('Экспорт: ctl (SkoolKit, текущее окно 64K)'), on: () => exportCtl() },
     { label: T('Экспорт: HTML (дизасемблирование)'), on: () => exportHtmlFile() },
+    { label: T('Экспорт: карта исполнения (.map)'), on: () => exportCodeMap() },
     { label: T('Экспорт: метки (.sym)'), on: exportSymFile },
     { label: T('Экспорт: проект аннотаций (.zxdbg.json)'), on: exportProject },
     { label: T('Импорт: метки / аннотации…'), on: () => pickFiles('.sym,.lst,.sld,.skool,.ctl,.ref,.zxdbg.json,.json') },
@@ -343,6 +345,7 @@ function fileMenu() {
     { label: T('Экспорт skool (SkoolKit)…'), icon: 'file-text', on: () => exportSkool() },
     { label: T('Экспорт ctl (SkoolKit)…'), icon: 'file-text', on: () => exportCtl() },
     { label: T('Экспорт HTML (дизасемблирование)…'), icon: 'file-text', on: () => exportHtmlFile() },
+    { label: T('Экспорт карты исполнения (.map)…'), icon: 'route', on: () => exportCodeMap() },
     { label: T('Экспорт меток (.sym)'), icon: 'tag', on: exportSymFile },
     { label: T('Экспорт проекта аннотаций (.zxdbg.json)'), icon: 'file-pen', on: exportProject },
     { sep: true },
@@ -450,6 +453,26 @@ function importSkool(doc, name) {
   const lost = skoolLost(doc);
   toast(T("{0}: записей {1} (код {2}, данные {3}), меток {4}, комментариев {5}, описаний процедур {6}{7}", (name), (A.stats.entries), (A.stats.code), (A.stats.data), (n), (nc), (nf),
     (lost ? T("; директив SkoolKit без соответствия: {0}", (lost)) : '')), 'ok');
+}
+// карта исполнения (.map): логические адреса → физические по текущей карте памяти → точки кода в аннотациях проекта
+function importCodeMap(buf, name = '') {
+  let r;
+  try { r = parseCodeMap(buf instanceof Uint8Array ? buf : new Uint8Array(buf || 0)); }
+  catch (e) { return toast(T('не удалось разобрать карту исполнения: ') + e.message, 'err'); }
+  const { phys, rom } = codeMapPhys(r.addrs, S.map, S.romBase);
+  let n = 0;
+  for (const p of phys) { P.ann.data.delete(p); if (!P.ann.code.has(p)) { P.ann.code.add(p); n++; } }
+  P.ann.touch(); annChanged();
+  toast(T("{0}: карта исполнения, {1} — адресов {2}, новых точек кода {3}{4}{5}", (name), ((CODE_MAP_DIALECTS[r.dialect] || (() => r.dialect))()), (r.addrs.length), (n),
+    (rom ? T(", в ПЗУ {0} (пропущены)", (rom)) : ''), (r.skipped ? T(", строк не разобрано {0}", (r.skipped)) : '')), 'ok');
+}
+async function exportCodeMap() {
+  try {
+    const r = await send('export', { kind: 'codemap' });
+    if (!r.count) return toast(T('профайлер пуст: запустите программу, затем экспортируйте карту исполнения'), 'warn');
+    download(baseName() + '.map', r.text, 'text/plain');
+    toast(T("экспортировано: {0}.map · адресов {1} (формат rzxplay.py, для sna2ctl.py --map)", (baseName()), (r.count)), 'ok');
+  } catch (e) { toast(T('экспорт: ') + e.message, 'err'); }
 }
 function exportSymFile() {
   const L = [];
@@ -643,9 +666,10 @@ function wireEvents() {
   on('ai-reject', phys => { aiReject(phys); toast(T('предложение ИИ отклонено')); });
   on('open-ai', () => WM.open('ai'));
   on('ann-import', ({ text, buf, kind, name }) => importAnnotations(text !== undefined ? text : new TextDecoder().decode(buf), name));
-  on('ann-file', ({ buf, text, name, kind }) => importAnnotations(text !== undefined ? text : new TextDecoder().decode(buf), name, kind));
+  on('ann-file', ({ buf, text, name, kind }) => { if (kind === 'map') return importCodeMap(buf, name); importAnnotations(text !== undefined ? text : new TextDecoder().decode(buf), name, kind); });
   on('export-asm', ({ pages }) => exportAsm(pages));
   on('export-sym', exportSymFile);
+  on('export-codemap', exportCodeMap);
   on('export-project', exportProject);
   on('bp-edit', editBp);
   on('raster-bp', () => prompt2(T('Остановиться на строке развертки (0…') + (S.lines - 1) + ')', String(Math.round(S.beamRow || 0)), v => { const n = parseInt(v, 10); if (n >= 0 && n < S.lines) go('raster', { line: n, off: 0 }); else toast(T('строка от 0 до ') + (S.lines - 1), 'err'); }, T('номер строки')));

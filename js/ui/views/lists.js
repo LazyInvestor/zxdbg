@@ -186,6 +186,7 @@ export class HotView extends View {
     const sel = h('select', { onchange: e => { this.params.scope = e.target.value; this.load(); } }, h('option', { value: 'all', text: T('все банки') }), ...[...Array(S.ramPages).keys()].map(p => h('option', { value: p, text: pageName(p) })));
     sel.value = this.params.scope;
     this.bar.append(sel, h('button', { type: 'button', text: T('Обновить'), on: { click: () => this.load() } }), h('button', { type: 'button', text: T('Сбросить счётчики'), on: { click: () => send('cmd', { text: 'profile reset' }).then(() => this.load()) } }),
+      h('button', { type: 'button', text: T('Экспорт .map'), title: T('карта исполнения: адреса, где побывал PC (формат rzxplay.py, для sna2ctl.py --map)'), on: { click: () => emit('export-codemap') } }),
       h('span.hint', { text: T('инструкции, съевшие больше всего тактов (профайлер)') }));
   }
   async load() {

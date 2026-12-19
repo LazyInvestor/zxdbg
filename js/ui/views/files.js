@@ -7,8 +7,8 @@ import { WM } from '../wm.js';
 
 const furl = p => '/files/' + p.split('/').map(encodeURIComponent).join('/');
 const fsize = n => n >= 1048576 ? (n / 1048576).toFixed(1) + T(' МБ') : n >= 1024 ? (n / 1024).toFixed(1) + T(' КБ') : n + T(' Б');
-const ICON = { sna: 'camera', z80: 'camera', szx: 'camera', tap: 'cassette-tape', tzx: 'cassette-tape', pzx: 'cassette-tape', trd: 'disc-3', scl: 'disc-3', sym: 'tag', lst: 'list', pok: 'star', rom: 'memory-stick', zxdbg: 'file-pen', skool: 'file-pen', sld: 'file-pen' };
-const KIND = { dir: 'папка', sna: 'снапшот', z80: 'снапшот', szx: 'снапшот', tap: 'лента', tzx: 'лента', pzx: 'лента', trd: 'диск TR-DOS', scl: 'диск TR-DOS', sym: 'метки', lst: 'листинг', pok: 'читы', rom: 'ПЗУ', zxdbg: 'проект zxdbg' };
+const ICON = { sna: 'camera', z80: 'camera', szx: 'camera', map: 'route', tap: 'cassette-tape', tzx: 'cassette-tape', pzx: 'cassette-tape', trd: 'disc-3', scl: 'disc-3', sym: 'tag', lst: 'list', pok: 'star', rom: 'memory-stick', zxdbg: 'file-pen', skool: 'file-pen', sld: 'file-pen' };
+const KIND = { dir: 'папка', sna: 'снапшот', z80: 'снапшот', szx: 'снапшот', map: 'карта исполнения', tap: 'лента', tzx: 'лента', pzx: 'лента', trd: 'диск TR-DOS', scl: 'диск TR-DOS', sym: 'метки', lst: 'листинг', pok: 'читы', rom: 'ПЗУ', zxdbg: 'проект zxdbg' };
 
 export class FilesView extends View {
   static TYPE = 'files'; static get TITLE() { return T('Файлы и носители'); } static ICON = 'folder'; static INK = 'var(--yellow)'; static SINGLE = true;
@@ -95,6 +95,7 @@ export class FilesView extends View {
       if (kind === 'tap' || kind === 'tzx' || kind === 'pzx') { const r = await send('load', { name, data: buf }, true); this.params.tab = 'tape'; this.buildTabs(); this.render(); toast(T("лента: {0}, блоков {1}", (name), (r.tapeInfo.blocks.length))); }
       else if (kind === 'trd' || kind === 'scl') { const r = await send('load', { name, data: buf }, true); this.params.tab = 'disk'; this.buildTabs(); this.render(); toast(T("диск: {0}, файлов {1}", (name), (r.disk.files.length))); }
       else if (kind === 'rom') { const id = romIdFor(name, buf); await send('rom', { id, data: buf }); toast(T("ПЗУ: {0} → {1}", (name), (id))); }
+      else if (kind === 'map') emit('ann-file', { name, kind: 'map', buf });
       else if (kind === 'pok') this.loadPok(buf);
       else if (kind === 'bin' || kind === 'unknown') loadBinToMem(name, u8);
       else toast(T('не знаю, что делать с ') + name, 'err');

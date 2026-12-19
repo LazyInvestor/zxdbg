@@ -42,6 +42,7 @@ export function zxChar(b) {
 }
 const zstr = (u8, o, n) => { let s = ''; for (let i = 0; i < n; i++) s += zxChar(u8[o + i]); return s; };
 const hx = v => '0x' + v.toString(16).toUpperCase();
+import { looksLikeCodeMap } from './codemap.js';
 
 // стандартные тактовые durations ROM-загрузчика (3.5 МГц)
 const PILOT_T = 2168, SYNC1_T = 667, SYNC2_T = 735, BIT0_T = 855, BIT1_T = 1710;
@@ -772,6 +773,7 @@ export function detectFormat(name = '', u8 = null) {
     case 'scl': return scl || !u8 ? 'scl' : 'unknown';
     case 'pok': return 'pok';
     case 'rom': return 'rom';
+    case 'map': return !u8 ? 'map' : (looksLikeCodeMap(u8) ? 'map' : 'unknown');   // карта исполнения; прочие .map (source map, карта символов) — не наши
     case 'bin': case 'zx': return 'bin';
     case 'sym': case 'lst': case 'skool': case 'ctl': case 'ref': case 'sld': case 'zxdbg':
       return !u8 ? ext : (_sniffText(u8) || ext);

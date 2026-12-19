@@ -16,6 +16,7 @@ import { VERSION } from './version.js';
 import { PROFILES, PROFILE_ORDER, defaultProfileForSnapshot } from './profiles.js';
 import { tapeFromTAP, tapeFromTZX, tapeFromPZX, parseTRD, parseSCL, detectFormat, describeTapeBlocks } from './formats.js';
 import { parseSZX } from './szx.js';
+import { writeCodeMap } from './codemap.js';
 
 const PM = PAGE - 1;
 const SENT = { __sent: true };
@@ -657,6 +658,12 @@ export class Session {
   // экспорт: собираемый исходник / .skool и .ctl (SkoolKit); аннотации приходят из UI
   doExport(msg) {
     const m = this.m, prog = this.program();
+    if (msg.kind === 'codemap') {                                     // карта исполнения в формате rzxplay.py («$XXXX» на строке) — для sna2ctl.py --map
+      const map = m.map, addrs = [];
+      for (let w = 0; w < 4; w++) { if (map[w] >= m.romBase) continue; for (let off = 0; off < PAGE; off++) if (this.dbg.hits[map[w] * PAGE + off]) addrs.push((w << PAGE_SHIFT) | off); }   // окно с ПЗУ пропускаем
+      this.post({ type: 'id', rid: msg.rid, result: { text: writeCodeMap(addrs), count: addrs.length } }, []);
+      return SENT;
+    }
     const L = this.ann.labels, C = this.ann.comments, F = this.ann.functions, V = this.ann.vars;
     const pageCode = new Map(), pageData = new Map();
     const pages = msg.pages || [...Array(m.ramPages).keys()];
