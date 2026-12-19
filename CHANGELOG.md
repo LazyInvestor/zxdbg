@@ -10,6 +10,124 @@ versions follow [Semantic Versioning](https://semver.org/). The Russian version 
 The version is stored in three places and checked by `bash test/run.sh`:
 the `VERSION` file, `js/version.js` (shown in the toolbar and the Help window) and the `## [X.Y.Z]` heading below.
 
+## [1.0.2] — 2026-12-19
+
+Second full review of the code base — seven parallel passes (the Z80 core and machine models, the debugger engine
+and the worker, the disassembler and analysis, the file formats, the UI core, the windows, the server and the tests)
+plus a walk-through of every window, menu and console command. A regression test was added for every fix.
+
+### Fixed
+
+**Critical**
+
+- **The expression parser could hang the worker forever.** Any `?` in an expression and an identifier starting with
+  `$` followed by a letter (`bp $start`, `watch $pc`) made the lexer emit an empty token that never advanced — it
+  ate all memory, and the debugger stopped answering every command until the page was reloaded. The same text in the
+  «go to» field froze the page.
+
+**Z80 core and machine models**
+
+- The displacement fetch of `JR cc` / `DJNZ` without a jump and the repeated HALT cycle ignored memory contention and
+  ran up to 3 T-states per instruction faster than a real Z80; timing-sensitive code (ULA synchronisation, interrupt
+  timing) drifted in contended memory.
+- NMI did not increment R and did not reset the internal Q flags (as Fuse does), so `LD A,R` after an NMI returned a
+  wrong value.
+- Reading the AY ports was inverted: `IN #FFFD` returned the register *number* instead of its value — AY detectors
+  and code that reads registers back broke; `IN #BFFD` returned a value on the 128K/+2, where this port is not
+  connected (floating bus). As in Fuse now: the register port `#FFFD` returns the value, the data port `#BFFD`
+  returns it only on the +2A/+3.
+- ROM pages are now filled the way the hardware sees them: in `128.rom` page 0 is the 128K editor and page 1 is 48K
+  BASIC (the names were swapped); ROM 1 of Pentagon and Scorpion is the 128K editor, not 48K BASIC; the stand-in for a
+  missing `48.rom` comes from the *second* half of `128.rom` (the first half is the editor).
+- **The +2A/+3 and Pentagon models run on their own ROMs** as soon as ZEsarUX is installed: the server finds the whole
+  images (`p2a40.rom`, `p2a41.rom`, `p2f.rom`, `p2s.rom`, `plus3.rom`, `pentagon.rom`) and the application splits them
+  into pages. The Linux ZEsarUX folders are searched for every image now, not only for `128.rom`.
+
+**Debugger engine**
+
+- A dropped «step over» kept its temporary breakpoint and intercepted the following runs: the machine stopped with
+  «step» instead of the requested raster line or frame. Pause and every step mode remove it now.
+- Switching the machine model mapped breakpoints of RAM banks that the new model lacks into foreign pages (they fired
+  on unrelated code) and kept the stale address in the breakpoint object; watchpoints lost their «disabled» state and
+  their ids, so the Breakpoints window could no longer toggle or delete them.
+- `portbp` on a 16-bit port (`portbp $fffd w` — the documented example) never fired: the mask cut the port to a byte.
+  8-bit ports still match by the low byte (ULA `#FE` with any high byte); the console prints the port in full.
+- An error in the condition of a port breakpoint was lost — the stop looked like an ordinary port hit.
+- `in(port)` in expressions always threw a TypeError; it now reads the port without side effects (ULA, AY; other
+  ports read as $FF) — no hooks, no «reading #7FFD writes the value» quirk, no disk controller.
+- `<(expression)` / `>(expression)` returned the whole value instead of the low / high byte.
+- The breakpoint mode «every N-th hit» with N = 0 never fired.
+- `machine list` and a typo in `machine <id>` switched off the automatic model choice by snapshot.
+- `resume()` left the text of the previous stop in the status.
+
+**Console**
+
+- Conditions of `bp`, `wp`, `portbp` and `watch` expressions are checked when they are created: a clear error at once
+  instead of «error in condition» on the first hit or an eternal «error» in the watch list (the windows check too).
+- `find` without a value and `sym` without matches say so; `fill` with a negative length and `peek`/`dump` with a
+  non-numeric count give a message instead of a V8 error.
+
+**Disassembler and assembler**
+
+- The built-in assembler silently produced another instruction for `add hl,ix` / `add ix,hl`, for
+  `set 0,(ix+5),b` (the register was lost), for `rlc b,(ix+5)` (`(ix+5)` was lost) and for `ld (hl),(hl)` (it became
+  `halt`); they are rejected or assembled correctly.
+- `rrd` / `rld` were printed as `rrd (hl)` — sjasmplus does not assemble that, so an exported `.asm` with them did
+  not build.
+- Register effects: `add hl,rp` writes F; `cpi`/`cpd` change HL; `push hl; pop de; ret` is named `move_hl_de`
+  (was `move_l_de`); pair constants in the call notes of the pseudo-code are no longer cut to a byte.
+- Import of labels from an sjasmplus `.sld` (format v1) yielded nothing: the lines start with the file name and the
+  value is decimal.
+- `call` / `jp` into ROM were exported as `db` bytes; they are exported as instructions (`call $003d ; CHARSET`).
+- Listings of sjasmplus 1.24: macro and DUP expansions are marked with `>` in the text column — the marker is
+  recognised and no longer leaks into the line text.
+
+**Files and formats**
+
+- A truncated `.z80` v2/v3 (cut in the middle of the page list) loaded «successfully» with zeroed banks; it is an
+  error now, as it always was for v1.
+- A TZX block `0x23` with a jump outside the file crashed with a TypeError.
+- A tiny TZX/TAP with huge pulse counters (a few kilobytes of headers that describe hundreds of millions of pulses)
+  allocated gigabytes and killed the worker; the tape length is estimated before the tape is built (limit 48 million
+  pulses).
+- TZX `0x18` (CSW): zero sampling rate is an error, escaped lengths ≥ 2³¹ are unsigned.
+- A TR-DOS catalog entry with sector 0 no longer gives a negative offset.
+
+**Interface**
+
+- The command palette could not be closed with Esc; Esc also did not close modal windows and menus while a text
+  field or a select had the focus (Settings).
+- A corrupted layout in `localStorage` (for example `children` as a string) crashed `WM.load()` before pruning:
+  the application started with an empty dock and never loaded the snapshot.
+- After switching the language the machine selector was empty and the opacity slider showed 100 %; the AY register
+  names kept the old language; file types in the tooltips of the Files window were not translated.
+- The character card of the Registers window read CHARS from `$5C06` (KSTATE) instead of `$5C36`: UDG and the
+  program's own font were never shown.
+- Two unescaped insertions into HTML: a label from a `.sym` file in the footer of the Graph window and a folder
+  path in the footer of the Files window.
+- A newly opened disassembler window started at the top of the ROM instead of the PC.
+- The tooltip of the model selector kept «No ROM» after the ROMs had loaded.
+- The batch AI analysis decided to stop by matching Russian error texts; it stops by an error flag now.
+
+**Server and launch script**
+
+- `./run.sh` without arguments crashed on the stock bash 3.2 of macOS («unbound variable»); a repeated `--rom`
+  silently replaced the previous one; «already running» was reported for any foreign HTTP server on the port;
+  success was reported even when the server died at once (bad port, busy port); `stop` could kill an unrelated
+  process through a stale pid file.
+- The server dropped the connection without a response on `%00` in a path and on a folder without read permission;
+  a negative `Content-Length` read the socket until the client closed it; two simultaneous writes to one file
+  shared a temporary name.
+- `--rom C:\roms\48.rom` on Windows was parsed as the id `C`. `npm test` and `node tools/i18n.mjs` built wrong
+  paths on Windows.
+
+### Added
+
+- `test/fuzz_test.mjs`: about 118 thousand random and malformed inputs per run for 20 entry points (expressions,
+  assembler, symbols, listings, labels, annotations, console, tape/disk/snapshot formats, inflate) under a time
+  limit and a heap limit — a hang or runaway memory fails the test.
+- Whole ROM images of the +2A/+3 and Pentagon are found automatically (see above).
+
 ## [1.0.1] — 2026-12-19
 
 ### Fixed
@@ -36,7 +154,7 @@ First public release. Before it the whole code base went through a review; the f
   `node tools/i18n.mjs scan | wrap | gen | merge | check` maintains it (`check` is part of the tests and CI).
 - **Versions.** `VERSION`, `js/version.js`, the version label next to the logo and in the Help window, this changelog
   and `CHANGELOG.ru.md`. The test runner fails if the three sources disagree.
-- **Test suite without external dependencies.** `bash test/run.sh` runs 15 Node test files, the server test
+- **Test suite without external dependencies.** `bash test/run.sh` runs 16 Node test files, the server test
   (`test/server_test.py`), the i18n check, `node --check` of every module and the version check. Everything is
   based on the repository's own fixture `test/fixtures/zxtest.asm` (128K program with IM 2, bank switching,
   AY music and data tables; assembled binaries are committed). ROM images are not needed: tests that want a real
@@ -107,5 +225,6 @@ First public release. Before it the whole code base went through a review; the f
   `mksna.py` is fixed, the snapshot is rebuilt, and the tape test now checks that the example really runs
   both from the tape and from the snapshot.
 
+[1.0.2]: https://github.com/LazyInvestor/zxdbg/releases/tag/v1.0.2
 [1.0.1]: https://github.com/LazyInvestor/zxdbg/releases/tag/v1.0.1
 [1.0.0]: https://github.com/LazyInvestor/zxdbg/releases/tag/v1.0.0

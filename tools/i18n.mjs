@@ -10,8 +10,9 @@
 // нужно в месте использования: T(ТАБЛИЦА[ключ]). Такие строки scan перечисляет отдельно.
 import fs from 'node:fs';
 import path from 'node:path';
+import { fileURLToPath } from 'node:url';
 
-const ROOT = path.resolve(path.dirname(new URL(import.meta.url).pathname), '..');
+const ROOT = path.resolve(path.dirname(fileURLToPath(import.meta.url)), '..');      // fileURLToPath: URL.pathname даёт «/C:/…» на Windows
 const DICT = 'js/lang/en.js';
 const CYR = /[\u0400-\u04FF]/;
 const NO_WRAP = new Set(['js/i18n.js']);                                  // + всё в js/lang/

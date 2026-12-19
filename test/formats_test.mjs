@@ -399,5 +399,25 @@ ok(/ОШИБКА КС/.test(desc[0]) && /КС ок/.test(desc[4]) && /блок T
   ok(/обрыв потока/.test(cut || ''), `обрыв потока: «${cut}»`);
 }
 
+// v1.0.2: регрессы ревью — кривые TZX/TAP и CSW
+const zhdr = [0x5A, 0x58, 0x54, 0x61, 0x70, 0x65, 0x21, 0x1A, 1, 0x14];
+const thr = (f, re) => { try { f(); return ''; } catch (e) { return re.test(e.message) ? e.message : 'не то: ' + e.message; } };
+ok(/за пределы файла/.test(thr(() => tapeFromTZX(new Uint8Array([...zhdr, 0x12, 0xE8, 0x03, 1, 0, 0x23, 0x61, 0x8C])), /за пределы файла/)), 'TZX 0x23: переход за пределы файла — понятная ошибка, а не TypeError');
+ok(/за пределы файла/.test(thr(() => tapeFromTZX(new Uint8Array([...zhdr, 0x12, 0xE8, 0x03, 1, 0, 0x23, 0x02, 0x80])), /за пределы файла/)), 'TZX 0x23: переход назад за начало файла');
+ok(tapeFromTZX(new Uint8Array([...zhdr, 0x12, 0xE8, 0x03, 1, 0, 0x23, 0x01, 0x00])).pulses.length === 1, 'TZX 0x23: переход в конец файла');
+{ const p = [...zhdr]; for (let i = 0; i < 2000; i++) p.push(0x12, 0xE8, 0x03, 0xFF, 0xFF); const t0 = Date.now();
+  ok(/слишком длинная/.test(thr(() => tapeFromTZX(new Uint8Array(p)), /слишком длинная/)) && Date.now() - t0 < 2000, `TZX: 2000 тонов × 65535 импульсов (10 КБ) — «лента слишком длинная» за ${Date.now() - t0} мс`); }
+{ const p = []; for (let i = 0; i < 100000; i++) p.push(2, 0, 0, 0); const t0 = Date.now();      // 400 КБ, ~84 млн импульсов
+  ok(/слишком длинная/.test(thr(() => tapeFromTAP(new Uint8Array(p)), /слишком длинная/)) && Date.now() - t0 < 3000, `TAP: 100000 пустых блоков (400 КБ) — «лента слишком длинная» за ${Date.now() - t0} мс`); }
+{ const csw = (rate, rle) => new Uint8Array([...zhdr, 0x18, 10 + rle.length, 0, 0, 0, 0, 0, ...rate, 1, rle.length, 0, 0, 0, ...rle]);
+  ok(/частота/.test(thr(() => tapeFromTZX(csw([0, 0, 0], [5, 5])), /частота/)), 'TZX 0x18: нулевая частота CSW — ошибка');
+  const t = tapeFromTZX(csw([0xFF, 0xFF, 0xFF], [0, 0x00, 0x00, 0x00, 0x80, 5]));      // rate $FFFFFF (scale ≈ 0.209), экранированная длина $80000000
+  const exp = Math.round(0x80000000 * 3500000 / 16777215);
+  ok(t.pulses.length === 2 && t.pulses[0] === exp, `TZX 0x18: экранированная длина ≥ 2^31 читается как беззнаковая (${t.pulses[0]}, ожидалось ${exp})`); }
+// TR-DOS: файл с сектором 0 в каталоге не даёт отрицательного смещения
+{ const trd = new Uint8Array(655360); trd.set([...Buffer.from('TEST    ')], 0); trd[8] = 0x43; trd[13] = 1; trd[14] = 0; trd[15] = 0; trd[0x8e7] = 0x10;
+  const dsk = parseTRD(trd);
+  ok(dsk.files.length === 1 && dsk.files[0].offset === 0 && dsk.files[0].length === 256, `TRD: сектор 0 → смещение ${dsk.files[0] && dsk.files[0].offset}`); }
+
 console.log(`\nитог: ${pass} ок, ${fail} fail`);
 process.exit(fail ? 1 : 0);

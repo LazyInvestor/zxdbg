@@ -2,6 +2,7 @@ import { T } from '../../i18n.js';
 // Списки: журнал инструкций, watches, брейкпоинты/вотчи/порты, горячие точки, трасса, поиск/дифф памяти.
 import { S, settings, h, on, emit, send, label, labelPhys, pageName, pageShort, physName, hex, clamp, PAGE, PAGE_SHIFT, showMenu, toast, prompt2, resolveAddr, download , icon } from '../core.js';
 import { decode, format } from '../../disasm.js';
+import { checkSyntax } from '../../expr.js';
 import { View } from '../view.js';
 
 const laOf = phys => { const pg = phys >> PAGE_SHIFT, off = phys & (PAGE - 1); return pg === 5 ? 0x4000 | off : pg === 2 ? 0x8000 | off : pg >= S.romBase ? off : 0xC000 | off; };
@@ -64,7 +65,14 @@ export class WatchesView extends View {
   init() {
     this.tbl = h('table.list');
     this.inp = h('input', { type: 'text', placeholder: T('выражение: hl, (bc), $5c78, frame, a == 3'), style: { flex: '1' } });
-    this.inp.addEventListener('keydown', e => { if (e.key === 'Enter' && this.inp.value.trim()) { const list = S.watches.map(w => w.expr); if (!list.includes(this.inp.value.trim())) list.push(this.inp.value.trim()); send('watch', { list }); this.inp.value = ''; } e.stopPropagation(); });
+    this.inp.addEventListener('keydown', e => {
+      if (e.key === 'Enter' && this.inp.value.trim()) {
+        const expr = this.inp.value.trim();
+        try { checkSyntax(expr); } catch (err) { toast(T("ошибка в выражении «{0}»: {1}", (expr), (err.message)), 'err'); e.stopPropagation(); return; }
+        const list = S.watches.map(w => w.expr); if (!list.includes(expr)) list.push(expr); send('watch', { list }); this.inp.value = '';
+      }
+      e.stopPropagation();
+    });
     this.body.append(this.tbl, h('div.console-in', {}, h('span', { text: '+' }), this.inp));
     this.tbl.addEventListener('click', e => {
       const b = e.target.closest('button[data-i]');
@@ -120,7 +128,8 @@ export class BpsView extends View {
       const inp = e.target.closest('[data-patch]'); if (!inp) return;
       const [kind, id, field] = inp.dataset.patch.split(':');
       const patch = {}; patch[field] = field === 'ignore' ? +inp.value || 0 : field === 'enabled' ? inp.checked : inp.value.trim() || null;
-      send(kind === 'port' ? 'portbp' : kind === 'wp' ? 'wp' : 'bp', { op: 'update', id: +id, patch });
+      if (field === 'cond' && patch.cond) { try { checkSyntax(patch.cond); } catch (err) { toast(T("ошибка в условии «{0}»: {1}", (patch.cond), (err.message)), 'err'); inp.value = ''; return; } }
+      send(kind === 'port' ? 'portbp' : kind === 'wp' ? 'wp' : 'bp', { op: 'update', id: +id, patch }).catch(e => toast(e.message, 'err'));
     });
     this._offs = [on('state', () => this.update())];
     this.update();
@@ -149,7 +158,7 @@ export class BpsView extends View {
     const physOf = (page, addr) => (page << PAGE_SHIFT) | (addr & (PAGE - 1));    // addr — логический адрес: в банк берём только смещение
     for (const b of real) { const ph = physOf(b.page, b.addr); row('bp', b.enabled !== false, physName(ph), b.cond, b.hits, b.ignore, b.id, ph, b.log ? 'log: ' + b.log : ''); }
     for (const w of S.wps) { const ph = physOf(w.page, w.addr); row('wp', w.enabled !== false, `${physName(ph)} len ${w.len} ${w.rw}`, w.cond, null, null, w.id, ph); }
-    for (const p of S.portBps) row('port', p.enabled !== false, T("порт {0}{1} {2}", (hex(p.port, 2)), (p.mask !== 255 ? T(' маска ') + hex(p.mask, 2) : ''), (p.rw)), p.cond, p.hits, p.ignore, p.id, null, p.log ? 'log: ' + p.log : '');
+    for (const p of S.portBps) { const wide = p.port > 255, dm = wide ? 0xFFFF : 0xFF; row('port', p.enabled !== false, T("порт {0}{1} {2}", (hex(p.port, wide ? 4 : 2)), (p.mask !== dm ? T(' маска ') + hex(p.mask, p.mask > 255 ? 4 : 2) : ''), (p.rw)), p.cond, p.hits, p.ignore, p.id, null, p.log ? 'log: ' + p.log : ''); }
     if (!tb.rows.length) tb.append(h('tr', {}, h('td.dim', { colspan: '7', text: T('ничего не установлено — F9 в дизасемблере или кнопки выше') })));
     this.setFoot(T("<span>bp <b>{0}</b> · вотчи <b>{1}</b> · порты <b>{2}</b></span><span>последняя остановка: <b>{3}</b></span>", (real.length), (S.wps.length), (S.portBps.length), (escH(S.detail || S.reason))));
   }
@@ -312,7 +321,8 @@ export class SearchView extends View {
     } catch (e) { toast(e.message, 'err'); }
   }
   async diff() {
-    const r = await send('diff');
+    let r;
+    try { r = await send('diff'); } catch (e) { return toast(e.message, 'err'); }
     if (r.missing) return toast(T('сначала сделайте снимок памяти'), 'err');
     let html = T('<thead><tr><th>банк</th><th>диапазон</th><th>байт</th></tr></thead>');
     for (const g of r.ranges.slice(0, 500)) html += `<tr data-phys="${(g.page << PAGE_SHIFT) | g.from}"><td>${pageName(g.page)}</td><td>$${g.from.toString(16).padStart(4, '0')}–$${(g.to - 1).toString(16).padStart(4, '0')}</td><td>${g.to - g.from}</td></tr>`;

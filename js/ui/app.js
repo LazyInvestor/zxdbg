@@ -236,7 +236,8 @@ function updateToolbar() {
   ui.speedVal.textContent = S.speed ? S.speed + '%' : 'MAX';
   if (S.profile && ui.machine.value !== S.profile.id && [...ui.machine.options].some(o => o.value === S.profile.id)) ui.machine.value = S.profile.id;
   for (const b of [ui.bBack, ui.bBOver, ui.bBRun]) b.disabled = !S.canBack;
-  if (S.profile && S.profile.missingRoms && S.profile.missingRoms.length) ui.machine.title = T('Модель машины. Нет ПЗУ: ') + S.profile.missingRoms.join(', ');
+  // подсказка пересваивается всегда: «Нет ПЗУ» с раннего состояния (до загрузки образов) оставалась навсегда
+  if (S.profile) ui.machine.title = S.profile.missingRoms && S.profile.missingRoms.length ? T('Модель машины. Нет ПЗУ: ') + S.profile.missingRoms.join(', ') : T('Модель машины (48K / 128K / +2 / +3 / Pentagon / Scorpion)');
   if (ui.fitRun !== S.running) { ui.fitRun = S.running; fitToolbar(); }      // «Запуск» ↔ «Пауза»: ширина кнопки меняется
 }
 function fillMachines() {
@@ -313,6 +314,7 @@ function palette() {
       if (e.key === 'ArrowDown') { e.preventDefault(); sel = Math.min(items.length - 1, sel + 1); render(); }
       else if (e.key === 'ArrowUp') { e.preventDefault(); sel = Math.max(0, sel - 1); render(); }
       else if (e.key === 'Enter') { e.preventDefault(); const c = items[sel]; if (c) { api.close(); c.on(); } }
+      else if (e.key === 'Escape') { e.preventDefault(); api.close(); }      // поле палитры останавливает всплытие: без этого Esc её не закрывал
     });
     box.append(inp, list);
     render();
@@ -520,8 +522,9 @@ function isTyping(e) {
 }
 function wireHotkeys() {
   document.addEventListener('keydown', e => {
-    if (isTyping(e)) return;
     const c = e.ctrlKey || e.metaKey, code = e.code;
+    if (code === 'Escape') { closeModal(); hideMenu(); return; }     // до проверки «идёт ввод»: Esc закрывает окно и из поля настроек/перехода
+    if (isTyping(e)) return;
     if (code === 'F5') { e.preventDefault(); toggleRun(); }
     else if (code === 'F11' || code === 'F7') { e.preventDefault(); if (e.shiftKey) go('step', { kind: 'out' }); else if (c) go('step', { kind: 'frame' }); else go('step', { kind: 'into' }); }
     else if (code === 'F10' || code === 'F8') { e.preventDefault(); if (e.shiftKey) runToCursor(); else if (c) go('step', { kind: 'int' }); else go('step', { kind: 'over' }); }
@@ -534,7 +537,6 @@ function wireHotkeys() {
     else if (c && code === 'KeyG') { e.preventDefault(); focusGoto(); }
     else if (c && code === 'KeyK' || c && code === 'KeyP' && e.shiftKey) { e.preventDefault(); palette(); }
     else if (c && code === 'KeyI') { e.preventDefault(); emit('ai-analyze', cursorPhys()); }
-    else if (code === 'Escape') { closeModal(); hideMenu(); }
     else return;
   });
 }
@@ -667,7 +669,9 @@ function setUiLang(lang) {
   hideMenu(); hideTip(); closeModal();
   document.title = T('zxdbg — дизасемблер и отладчик ZX Spectrum в браузере');
   translateDom(document.body);
-  buildToolbar(); updateToolbar(); updateStatus(true);
+  buildToolbar(); fillMachines();                     // панель пересоздана: список моделей и слайдер прозрачности — заново
+  ui.op.value = String(Math.round(settings.opacity * 100));
+  updateToolbar(); updateStatus(true);
   WM.restore(WM.spec());
 }
 async function main() {

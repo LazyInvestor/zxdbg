@@ -317,7 +317,7 @@ export const P = {
       if (!r.ok || !j.ok) throw new Error(j.error || ('HTTP ' + r.status));
       this.state = 'saved'; this.exists = true; emit('ann-state'); return true;
     } catch (e) {
-      this.state = 'error'; emit('ann-state'); toast(T('проект не сохранён: ') + e.message + T(' (храню локально)'), true);
+      this.state = 'error'; emit('ann-state'); toast(T('проект не сохранён: ') + e.message + T(' (храню локально)'), 'err');
       try { localStorage.setItem('zxdbg.project.' + (this.path || S.snapName), text); } catch { /* квота */ }
       return false;
     }
@@ -491,7 +491,7 @@ export async function loadFiles(files, opts = {}) {
       if (x === snap || x === symF || x === lstF) continue;
       if (x.kind === 'tap' || x.kind === 'tzx') { const r = await send('load', { name: f.name, data: x.buf }, true); toast(T("лента: {0}, блоков {1}", (f.name), (r.tapeInfo.blocks.length))); }
       else if (x.kind === 'trd' || x.kind === 'scl') { const r = await send('load', { name: f.name, data: x.buf }, true); toast(T("диск: {0}, файлов {1}", (f.name), (r.disk.files.length))); }
-      else if (x.kind === 'rom') { const id = romIdFor(f.name); await send('rom', { id, data: x.buf }); toast(T("ПЗУ: {0} → {1}", (f.name), (id))); }
+      else if (x.kind === 'rom') { const id = romIdFor(f.name, x.buf); await send('rom', { id, data: x.buf }); toast(T("ПЗУ: {0} → {1}", (f.name), (id))); }
       else if (x.kind === 'pok') emit('pok-file', { name: f.name, buf: x.buf });
       else if (x.kind === 'zxdbg' || x.kind === 'skool' || x.kind === 'sld') emit('ann-file', { name: f.name, kind: x.kind, buf: x.buf });
       else if (x.kind === 'bin' && opts.loadBin) emit('bin-file', { name: f.name, buf: x.buf });
@@ -499,9 +499,11 @@ export async function loadFiles(files, opts = {}) {
     S.version++; scheduleAnalysis();
   } catch (e) { toast(T('ошибка загрузки: ') + e.message, 'err'); console.error(e); }
 }
-export function romIdFor(name) {
+export function romIdFor(name, buf) {
   const n = name.toLowerCase();
   if (/trdos|tr-dos|beta/.test(n)) return 'trdos';
+  if (/pentagon|pent(128|agon)?\.rom/.test(n)) return 'pentagon';                       // целый образ Pentagon: редактор 128 + 48K BASIC
+  if (/^(plus3|p2a4\d|p2[fs])\.rom$/.test(n) && buf && buf.length > 2 * PAGE) return 'plus3';   // целый образ +2A/+3 (ZEsarUX p2a40.rom, Fuse plus3.rom)
   if (/128s|plus2|128\.rom$/.test(n)) return '128s';
   if (/48/.test(n)) return '48';
   if (/3dos|plus3dos/.test(n)) return '3dos';

@@ -4,6 +4,7 @@ import { T } from '../../i18n.js';
 // сверху вниз (вход наверху), рёбра циклов возвращаются назад по левому полю. Блоки даёт worker (funcs.js), инструкции
 // оформляются теми же подсветками, что и листинг; PC, брейкпоинты, выбор строки, меню и правки — общие с листингом.
 import { S, P, h, send, labelPhys, physName, clamp, PAGE, PAGE_SHIFT, logicalAddr, decodeAt, hideTip, icon } from '../core.js';
+const escH = s => String(s).replace(/[&<>"]/g, c => ({ '&': '&amp;', '<': '&lt;', '>': '&gt;', '"': '&quot;' }[c]));
 
 const PM = PAGE - 1, SVGNS = 'http://www.w3.org/2000/svg';
 const GX = 46, GY = 38, MARGIN = 28;                     // промежутки между блоками и отступы поля
@@ -453,7 +454,7 @@ export class BlocksGraph {
       }
     }
     for (const g of this.svg.children) if (g.classList.contains('ge')) g.classList.toggle('live', live.has(g.dataset.e));
-    V.setFoot(T("<span class=\"dim\">{0}</span><span>{1}</span><span class=\"dim\">·</span><span>{2} блоков · {3} инструкций</span><span class=\"dim\">зелёный — условие выполнено, красный — нет, синий — безусловный переход · перетаскивание фона — прокрутка, Ctrl+колесо — масштаб</span>", (st.data.fragment ? T('фрагмент') : st.data.local ? T('локальный граф') : T('граф')), (st.data.name || physName(st.data.entry)), (st.nodes.length), (st.lines.length)));
+    V.setFoot(T("<span class=\"dim\">{0}</span><span>{1}</span><span class=\"dim\">·</span><span>{2} блоков · {3} инструкций</span><span class=\"dim\">зелёный — условие выполнено, красный — нет, синий — безусловный переход · перетаскивание фона — прокрутка, Ctrl+колесо — масштаб</span>", (st.data.fragment ? T('фрагмент') : st.data.local ? T('локальный граф') : T('граф')), (escH(st.data.name || physName(st.data.entry))), (st.nodes.length), (st.lines.length)));
     this.drawOver();
   }
   move(dd) {

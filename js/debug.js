@@ -2,7 +2,7 @@ import { T } from './i18n.js';
 // Движок отладчика (работает в worker'е): брейкпоинты/вотчи, шаги (into/over/out/back), журнал
 // инструкций и снапшоты для обратной отладки, профайлер, watches, консоль, выражения.
 import { decode, isCall, assemble, text as fmtText, MNEMONICS } from './disasm.js';
-import { evaluate } from './expr.js';
+import { evaluate, checkSyntax } from './expr.js';
 import { analyze } from './analyze.js';
 import { Symbols } from './symbols.js';
 import { PAGE, PAGE_SHIFT } from './consts.js';
@@ -153,9 +153,14 @@ export class Debugger {
           case 'peek': return self.rd(args[0] & 0xFFFF);
           case 'peekb': return self.m.mem[(args[0] << PAGE_SHIFT) | (args[1] & (PAGE - 1))];
           case 'deek': return self.rd(args[0]) | self.rd((args[0] + 1) & 0xFFFF) << 8;
-          case 'in': return name === 'in' ? self.m.bus.in ? 0 : 0 : 0;
+          case 'in': {                                  // чтение порта без побочных эффектов: без хуков, квирка «чтение #7FFD = запись» и дисковода
+            const port = args[0] & 0xFFFF, mm = self.m;
+            if (mm.isUla(port)) return mm.readUla(port);
+            if (mm.hasAy && (port & 0xC002) === 0xC000) return mm.ay.regs[mm.ay.sel];
+            if (mm.hasAy && (port & 0xC002) === 0x8000) return mm.prof.paging === 'plus3' ? mm.ay.regs[mm.ay.sel] : 0xFF;
+            return 0xFF;
+          }
           case 'ay': return self.m.ay.regs[args[0] & 15];
-          case 'label': { const s = self.symbols.list.find(s => s.name.toLowerCase() === String(args[0]).toLowerCase()); return s ? s.value : -1; }
           case 'abs': return Math.abs(args[0]);
           case 'min': return Math.min(...args);
           case 'max': return Math.max(...args);
@@ -166,6 +171,9 @@ export class Debugger {
     };
   }
   eval(src) { return evaluate(src, this.exprCtx()); }
+  // условие брейкпоинта/вотчпоинта или выражение watch должно хотя бы разбираться — иначе об ошибке
+  // пользователь узнает только при срабатывании (или увидит вечное «ошибка» в списке watches)
+  checkCond(cond) { if (cond) checkSyntax(cond); }
 
   // ---------- брейкпоинты ----------
   setBp(bp) {
@@ -215,7 +223,9 @@ export class Debugger {
 
   // ---------- портовые брейкпоинты (обращение к порту: чтение/запись, условие, лог) ----------
   addPortBp(p) {
-    const b = { id: this.bpNextId++, port: p.port & 0xFFFF, mask: p.mask === undefined ? 0xFF : p.mask & 0xFFFF, rw: p.rw || 'rw', cond: p.cond || null, log: p.log || null, logOnly: !!p.logOnly, hits: 0, enabled: p.enabled !== false };
+    // маска по умолчанию: 8-битный порт — по младшему байту (ULA #FE с любым старшим), 16-битный — точное совпадение
+    const port = p.port & 0xFFFF;
+    const b = { id: this.bpNextId++, port, mask: p.mask !== undefined ? p.mask & 0xFFFF : port & 0xFF00 ? 0xFFFF : 0xFF, rw: p.rw || 'rw', cond: p.cond || null, log: p.log || null, logOnly: !!p.logOnly, hits: 0, enabled: p.enabled !== false };
     this.portBps.push(b);
     return b;
   }
@@ -228,7 +238,7 @@ export class Debugger {
       if (b.enabled === false || (port & b.mask) !== b.port || (b.rw !== 'rw' && (b.rw === 'r') !== isRead)) continue;
       b.hits++;
       if (b.ignore > 0) { b.ignore--; continue; }
-      if (b.cond) { try { if (!this.eval(b.cond)) continue; } catch (e) { this.stopDetail = { port, val, isRead, error: e.message }; this.pendingStop = { reason: 'port', port, val, isRead }; return; } }
+      if (b.cond) { try { if (!this.eval(b.cond)) continue; } catch (e) { this.pendingStop = { reason: 'port', port, val, isRead, error: e.message }; return; } }   // ошибка условия — как у вотчей: в остановке
       if (b.log) {
         const line = b.log.replace(/\{([^}]+)\}/g, (m, e) => { try { const v = this.eval(e); return typeof v === 'number' ? '0x' + (v >>> 0).toString(16) : '?'; } catch { return '?'; } });
         this.log(`[port ${b.port.toString(16)}${isRead ? ' in' : ' out'}] ${line}`, 'log');
@@ -248,7 +258,7 @@ export class Debugger {
     b.hits = (b.hits || 0) + 1;
     if (b.ignore > 0) { b.ignore--; return false; }
     if (b.countMode && b.countMode !== 'always') {
-      const n = b.countN || 0;
+      const n = b.countN > 0 ? b.countN : 1;             // «каждый N-й» с N = 0 — как каждый hit (иначе hits % 0 = NaN и bp не сработает никогда)
       if (b.countMode === 'eq' && b.hits !== n) return false;
       if (b.countMode === 'ge' && b.hits < n) return false;
       if (b.countMode === 'mod' && b.hits % n !== 0) return false;
@@ -398,20 +408,22 @@ export class Debugger {
         // временный брейкпоинт — это не «брейкпоинт», а шаг через / запуск до
         const kind = this.stopDetail.kind;
         this.clearTempBp();
+        this.stopMode = null;                          // чужой режим остановки (строка растра, кадр…) не должен затирать «step over»
         if (kind === 'over') { reason = 'step'; detail = 'step over'; }
         else if (kind === 'until') { reason = 'until'; detail = 'run to'; }
       }
     }
     if (reason === 'wp' && this.stopDetail) detail = `${this.stopDetail.isWrite ? T('запись') : T('чтение')} ${this.fmtPhys(this.stopDetail.phys)} = ${this.stopDetail.val.toString(16)}${this.stopDetail.error ? ' (' + T("ошибка условия: {0}", (this.stopDetail.error)) + ')' : ''}`;
-    if (reason === 'port' && this.stopDetail) detail = T("порт #{0} {1} = {2}{3}", (this.stopDetail.port.toString(16)), (this.stopDetail.isRead ? T('чтение') : T('запись')), (this.stopDetail.val.toString(16)), (this.stopDetail.error ? ' (' + this.stopDetail.error + ')' : ''));
+    if (reason === 'port' && this.stopDetail) detail = T("порт #{0} {1} = {2}{3}", (this.stopDetail.port.toString(16)), (this.stopDetail.isRead ? T('чтение') : T('запись')), (this.stopDetail.val.toString(16)), (this.stopDetail.error ? ' (' + T("ошибка условия: {0}", (this.stopDetail.error)) + ')' : ''));
     if (md) detail = md.kind === 'over' ? 'step over' : md.kind === 'until' ? 'run to' : md.kind === 'frame' ? T('конец кадра') : md.kind === 'int' ? T('прерывание') : md.kind === 'out' ? T('выход из подпрограммы')
       : md.kind === 'time' ? T("такт {0} в кадре {1}", (this.cpu.t), (this.cpu.frame)) : md.kind === 'line' ? T("строка {0}, такт {1}", (Math.floor(this.cpu.t / 224)), (this.cpu.t)) : '';
     this.reason = reason || 'paused';
     this.detail = detail;
     if (this.watches.length && !this.silent) this.updateWatches();
   }
-  pause() { if (this.running) { this.running = false; this.reason = 'user'; this.detail = ''; } this.stopMode = null; }
-  resume(keepMode = false) { this.stopDetail = null; this.pendingStop = null; if (!keepMode) this.stopMode = null; this.running = true; this.reason = 'run'; }
+  // пауза снимает и временный bp шага через: брошенный «шаг через» иначе перехватывал бы следующие запуски
+  pause() { if (this.running) { this.running = false; this.reason = 'user'; this.detail = ''; } this.stopMode = null; if (this.tempBp) this.clearTempBp(); }
+  resume(keepMode = false) { this.stopDetail = null; this.pendingStop = null; if (!keepMode) this.stopMode = null; this.running = true; this.reason = 'run'; this.detail = ''; }
   stepInto() {
     if (this.tempBp) this.clearTempBp();                 // не оставляем временный bp от предыдущего шага через
     this.stopDetail = null; this.stopMode = null;
@@ -442,8 +454,10 @@ export class Debugger {
     this.setTempBp(this.pageOf(c.pc), after, `sp >= ${c.sp}`, 'over');   // вернулись в тот же кадр стека
     this.resume();
   }
+  // шаги с режимом остановки (кадр, строка, такт, выход, прерывание): временный bp брошенного «шага через» не нужен
   stepOut() {
     const c = this.cpu;
+    if (this.tempBp) this.clearTempBp();
     this.stopDetail = null;
     this.stopMode = { kind: 'out', sp: (c.sp + 2) & 0xFFFF };
     this.resume(true);
@@ -457,9 +471,10 @@ export class Debugger {
     this.setTempBp(page, addr, null);
     this.resume();
   }
-  stepFrame() { this.stopDetail = null; this.stopMode = { kind: 'frame', frame: this.cpu.frame + 1 }; this.resume(true); }
+  stepFrame() { if (this.tempBp) this.clearTempBp(); this.stopDetail = null; this.stopMode = { kind: 'frame', frame: this.cpu.frame + 1 }; this.resume(true); }
   // до строки развёртки в следующем кадре (line — от начала кадра; off — такт внутри строки)
   stepRaster(line, off = 0) {
+    if (this.tempBp) this.clearTempBp();
     this.stopDetail = null;
     const c = this.cpu;
     this.stopMode = { kind: 'line', frame: c.frame + 1, t: Math.max(0, Math.min(this.m.lines * 224 - 1, line * 224 + off)) };
@@ -467,12 +482,13 @@ export class Debugger {
   }
   // до такта t внутри кадра (если t уже прошёл — в следующем кадре)
   stepToT(t) {
+    if (this.tempBp) this.clearTempBp();
     this.stopDetail = null;
     const c = this.cpu;
     this.stopMode = { kind: 'time', frame: c.t < t ? c.frame : c.frame + 1, t };
     this.resume(true);
   }
-  stepInt() { this.stopDetail = null; this.stopMode = { kind: 'int' }; this.resume(true); }
+  stepInt() { if (this.tempBp) this.clearTempBp(); this.stopDetail = null; this.stopMode = { kind: 'int' }; this.resume(true); }
 
   // ---------- обратная отладка ----------
   canGoBack() { return this.snaps.length > 0 && this.seq > this.snaps[0].seq; }
@@ -618,7 +634,6 @@ export class Debugger {
     if (id === m.prof.id) { this.log(T("уже {0}", (m.prof.name))); return false; }
     const oldBase = m.romBase, oldRam = m.ramPages, oldTrdos = m.trdosPage;
     const oldBps = [...this.bps.values()], oldWps = [...this.wps.values()];
-    const one = w => { const out = { ...w }; delete out.phys; return out; };
     const uniqWps = []; const seenW = new Set();
     for (const w of oldWps) { if (!seenW.has(w.id)) { seenW.add(w.id); uniqWps.push(w); } }
     this.pause();
@@ -626,18 +641,25 @@ export class Debugger {
     const from = m.prof.name;
     m.setProfile(id);
     for (let i = 0; i < this.slots.length; i++) if (this.slots[i] && this.slots[i].ram.length > m.ramPages * PAGE) { this.slots[i] = null; if (this.slotBps) this.slotBps[i] = null; }
-    const np = pg => pg < Math.min(oldRam, m.ramPages) ? pg : pg === oldTrdos ? m.trdosPage : (m.romBase + (pg - oldBase) < m.romBase + m.romCount ? m.romBase + (pg - oldBase) : -1);
+    // страница старой модели → новой: общее ОЗУ — та же; TR-DOS — в TR-DOS; слот ПЗУ — по номеру слота; банк ОЗУ, которого нет, — -1
+    const np = pg => pg < Math.min(oldRam, m.ramPages) ? pg : oldTrdos >= 0 && pg === oldTrdos ? (m.trdosPage >= 0 ? m.trdosPage : -1)
+      : pg >= oldBase && m.romBase + (pg - oldBase) < m.romBase + m.romCount ? m.romBase + (pg - oldBase) : -1;
     let dropped = 0;
     for (const b of oldBps) {
       if (b.temp) continue;
       const pg = np(b.page);
       if (pg < 0) { dropped++; continue; }
-      this.bps.set(this.phys(pg, b.addr), { ...b, page: pg });
+      const phys = this.phys(pg, b.addr);
+      this.bps.set(phys, { ...b, page: pg, phys });            // phys — тоже новый: иначе консоль и ответы «bp add» показывают старый
     }
     for (const w of uniqWps) {
       const pg = np(w.page);
       if (pg < 0) { dropped++; continue; }
-      this.addWp(pg, w.addr, w.len, w.rw, w.cond);
+      // тот же объект во всех адресах диапазона; id и enabled — прежние (UI включает/выключает и удаляет вотчпоинт по id)
+      const nw = { ...w, page: pg };
+      this.wps.set(this.phys(pg, nw.addr), nw);
+      for (let i = 1; i < Math.max(1, nw.len); i++) this.wps.set(this.phys(pg, nw.addr + i), nw);
+      if (nw.id >= this.bpNextId) this.bpNextId = nw.id + 1;
     }
     // номера id не должны пойти заново
     this.relayout();
@@ -926,6 +948,7 @@ export class Debugger {
     const cmd = parts[0].toLowerCase();
     const arg = i => parts[i];
     const expr = i => { if (parts[i] === undefined) throw new Error(T('нужен аргумент')); return this.eval(parts.slice(i).join(' ')); };
+    const count = (i, dflt) => { const n = parts[i] === undefined ? dflt : +this.eval(parts[i]); if (!(n >= 0)) throw new Error(T('нужно неотрицательное число')); return Math.min(n, 0x10000); };   // число байт/строк
     const addrOf = i => {                                  // адрес из аргумента: выражение/метка + необязательная страница "bankN:"/"romN:"
       const a = parts[i];
       if (a === undefined) throw new Error(T('нужен адрес'));
@@ -975,6 +998,7 @@ export class Debugger {
           const li = rest.findIndex(p => p === 'log');
           if (li >= 0) { log = rest.slice(li + 1).join(' '); rest.length = li; }
           if (rest.length) cond = rest.join(' ');
+          this.checkCond(cond);
           const bp = this.setBp({ page: a.page, addr: a.addr, cond, log, hits: 0, enabled: true });
           say(`bp #${bp.id} @ ${this.fmtPhys(bp.phys)}${cond ? T(' если ') + cond : ''}${log ? ' log: ' + log : ''}`);
           break;
@@ -995,6 +1019,7 @@ export class Debugger {
           const len = parts[2] && /^\d+$/.test(parts[2]) ? +parts[2] : 1;
           const rw = /^(r|w|rw)$/i.test(parts[3] || '') ? parts[3].toLowerCase() : 'rw';
           const cond = parts.slice(rw === (parts[3] || '').toLowerCase() ? 4 : 3).join(' ') || null;
+          this.checkCond(cond);
           this.addWp(a.page, a.addr, len, rw, cond);
           say(`wp ${this.fmtPhys(this.phys(a.page, a.addr))} len=${len} ${rw}${cond ? T(' если ') + cond : ''}`);
           break;
@@ -1004,7 +1029,7 @@ export class Debugger {
           const c = this.cpu;
           say(`AF=${hex(c.a << 8 | c.f)} BC=${hex(c.b << 8 | c.c)} DE=${hex(c.d << 8 | c.e)} HL=${hex(c.h << 8 | c.l)}  AF'=${hex(c.a2 << 8 | c.f2)} BC'=${hex(c.b2 << 8 | c.c2)} DE'=${hex(c.d2 << 8 | c.e2)} HL'=${hex(c.h2 << 8 | c.l2)}`);
           say(`IX=${hex(c.ix)} IY=${hex(c.iy)} SP=${hex(c.sp)} PC=${hex(c.pc)} (${this.fmtPhys(this.physOf(c.pc))})  I=${hex(c.i, 2)} R=${hex(c.r, 2)} IM=${c.im} IFF=${c.iff1}${c.iff2} ${flags(c.f)}${c.halted ? ' HALT' : ''}`);
-          say(this.m.has7ffd ? T("T={0} кадр={1} 7FFD={2} банк=${3} экран={4}{5}", (c.t), (c.frame), (hex(this.m.port7ffd, 2)), (this.m.port7ffd & 7), ((this.m.port7ffd >> 3) & 1 ? 7 : 5), (this.m.has1ffd ? ' 1FFD=' + hex(this.m.port1ffd, 2) : '')) : T("T={0} кадр={1} карта: {2}", (c.t), (c.frame), (this.m.map.join(','))));
+          say(this.m.has7ffd ? T("T={0} кадр={1} 7FFD={2} банк={3} экран={4}{5}", (c.t), (c.frame), (hex(this.m.port7ffd, 2)), (this.m.port7ffd & 7), ((this.m.port7ffd >> 3) & 1 ? 7 : 5), (this.m.has1ffd ? ' 1FFD=' + hex(this.m.port1ffd, 2) : '')) : T("T={0} кадр={1} карта: {2}", (c.t), (c.frame), (this.m.map.join(','))));
           break;
         }
         case 'set': {
@@ -1032,15 +1057,15 @@ export class Debugger {
           break;
         }
         case 'fill': {
-          const a = addrOf(1), len = +this.eval(parts[2]), v = this.eval(parts[3]) & 255;
+          const a = addrOf(1), len = count(2, 0), v = this.eval(parts[3]) & 255;
           this.pokeBytes(a.page, a.addr, new Uint8Array(len).fill(v));
           say(T("fill {0} байт {1}", (len), (hex(v, 2))));
           break;
         }
-        case 'peek': { const a = addrOf(1); const n = parts[2] ? +this.eval(parts[2]) : 1; for (let i = 0; i < n; i += 8) { let l = `${this.fmtPhys(this.phys(a.page, a.addr + i))}: `; for (let k = 0; k < 8 && i + k < n; k++) l += hex(this.m.mem[this.phys(a.page, a.addr + i + k)], 2) + ' '; say(l); } break; }
-        case 'dump': case 'd': { const a = addrOf(1); const n = parts[2] ? +this.eval(parts[2]) : 64; this.dumpTo(a.page, a.addr & ~15, n, say); break; }
+        case 'peek': { const a = addrOf(1); const n = count(2, 1); for (let i = 0; i < n; i += 8) { let l = `${this.fmtPhys(this.phys(a.page, a.addr + i))}: `; for (let k = 0; k < 8 && i + k < n; k++) l += hex(this.m.mem[this.phys(a.page, a.addr + i + k)], 2) + ' '; say(l); } break; }
+        case 'dump': case 'd': { const a = addrOf(1); const n = count(2, 64); this.dumpTo(a.page, a.addr & ~15, n, say); break; }
         case 'disasm': case 'u': {
-          const a = addrOf(1), n = parts[2] ? +this.eval(parts[2]) : 16;
+          const a = addrOf(1), n = count(2, 16);
           const page = a.page, base = (a.addr & 0xC000) || (page === 5 ? 0x4000 : 0xC000);
           const rd = x => this.m.mem[(page << PAGE_SHIFT) | (x & (PAGE - 1))];
           let x = a.addr;
@@ -1058,9 +1083,10 @@ export class Debugger {
           const q = (parts[1] || '').toLowerCase();
           let n = 0;
           for (const s of this.symbols.list) { if (q && !s.name.toLowerCase().includes(q) && s.value.toString(16) !== q.replace(/^\$/, '')) continue; say(`${s.name.padEnd(24)} ${hex(s.value)}${s.pages ? T('  банк ') + s.pages.join(',') : ''}`); if (++n > 200) { say('…'); break; } }
+          if (!n) say(q ? T('не найдено: ') + q : T('символов нет'));
           break;
         }
-        case 'watch': { const e = parts.slice(1).join(' '); if (e) { this.watches.push({ expr: e, values: [] }); this.updateWatches(); say('watch ' + e); } else for (const w of this.watchValues) say(`${w.expr} = ${w.value === null ? T('ошибка') : hex(w.value)}`); break; }
+        case 'watch': { const e = parts.slice(1).join(' '); if (e) { this.checkCond(e); this.watches.push({ expr: e, values: [] }); this.updateWatches(); say('watch ' + e); } else for (const w of this.watchValues) say(`${w.expr} = ${w.value === null ? T('ошибка') : hex(w.value)}`); break; }
         case 'unwatch': this.watches = []; this.updateWatches(); break;
         case 'profile': {
           if (parts[1] === 'reset') { this.hits.fill(0); this.ts.fill(0); this.totalTs = 0; say(T('профайлер сброшен')); break; }
@@ -1085,13 +1111,14 @@ export class Debugger {
           const port = this.eval(parts[1]) & 0xFFFF;
           const rw = /^(r|w|rw)$/i.test(parts[2] || '') ? parts[2].toLowerCase() : 'rw';
           const cond = parts.slice(rw === (parts[2] || '').toLowerCase() ? 3 : 2).join(' ') || null;
+          this.checkCond(cond);
           const b = this.addPortBp({ port, rw, cond });
-          say(T("portbp #{0} порт #{1} {2}{3}", (b.id), (hex(port, 2)), (rw), (cond ? T(' если ') + cond : '')));
+          say(T("portbp #{0} порт #{1} {2}{3}", (b.id), (hex(port, b.mask === 0xFFFF ? 4 : 2)), (rw), (cond ? T(' если ') + cond : '')));
           break;
         }
         case 'pbl': {
           if (!this.portBps.length) say(T('портовых брейкпоинтов нет'));
-          for (const b of this.portBps) say(T("#{0} порт #{1} маска {2} {3} hits={4}{5}{6}", (b.id), (hex(b.port, 2)), (hex(b.mask, 2)), (b.rw), (b.hits || 0), (b.cond ? T(' если ') + b.cond : ''), (b.enabled === false ? ' off' : '')));
+          for (const b of this.portBps) say(T("#{0} порт #{1} маска {2} {3} hits={4}{5}{6}", (b.id), (hex(b.port, b.mask === 0xFFFF ? 4 : 2)), (hex(b.mask, b.mask === 0xFFFF ? 4 : 2)), (b.rw), (b.hits || 0), (b.cond ? T(' если ') + b.cond : ''), (b.enabled === false ? ' off' : '')));
           break;
         }
         case 'pbdc': case 'pbpc': { const n = this.portBps.length; this.clearPortBps(); say(T("удалено {0}", (n))); break; }
@@ -1118,6 +1145,7 @@ export class Debugger {
           break;
         }
         case 'find': case 'search': {
+          if (parts[2] === undefined) throw new Error(T("формат: find <u8|u16|i8|i16|text|hex> <значение> [eq|ne|lt|gt|le|ge]"));
           const type = (parts[1] || 'u8').toLowerCase();
           const v = parts[2] === undefined ? undefined : type === 'text' ? parts.slice(2).join(' ') : type === 'hex' ? (parts[2].replace(/[\s,]/g, '').match(/../g) || []).map(x => parseInt(x, 16)) : +this.eval(parts[2]);
           const cmp = (parts[3] || '').toLowerCase();

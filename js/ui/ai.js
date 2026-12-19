@@ -19,12 +19,14 @@ export async function aiModels() {
 }
 async function chat(system, prompt) {
   const a = settings.ai;
-  if (!a.model) throw new Error(T('не выбрана модель ИИ'));
+  // fatal — ошибка, после которой нет смысла разбирать остальные функции (нет модели, сервера, провайдера)
+  const fatal = e => { e.fatal = true; return e; };
+  if (!a.model) throw fatal(new Error(T('не выбрана модель ИИ')));
   const r = await fetch('/api/ai', { method: 'POST', headers: { 'Content-Type': 'application/json' },
     body: JSON.stringify({ provider: a.provider, model: a.model, base_url: a.baseUrl || undefined, api_key: a.key || undefined, system, prompt, json: true, temperature: 0.2 }) });
   let j;
-  try { j = await r.json(); } catch { throw new Error(T('сервер недоступен (') + r.status + ')'); }
-  if (!j.ok) throw new Error(j.error || T('ошибка ИИ'));
+  try { j = await r.json(); } catch { throw fatal(new Error(T('сервер недоступен (') + r.status + ')')); }
+  if (!j.ok) throw fatal(new Error(j.error || T('ошибка ИИ')));
   return j;
 }
 function parseJson(text) {
@@ -160,7 +162,7 @@ export async function aiAnalyzeAll({ pages = null, minInsns = 4, force = false, 
       AI.current = f; AI.done++;
       emit('ai-progress', AI);
       try { await aiAnalyze(f.entry); }
-      catch (e) { log(`✗ ${f.name || 'sub_' + f.off.toString(16)}: ${e.message}`, 'err'); if (/недоступен|HTTP 404|не выбрана/.test(e.message)) { AI.stop = true; break; } }
+      catch (e) { log(`✗ ${f.name || 'sub_' + f.off.toString(16)}: ${e.message}`, 'err'); if (e.fatal) { AI.stop = true; break; } }            // по флагу, а не по русскому тексту сообщения
       emit('ai-progress', AI);
     }
   } finally {

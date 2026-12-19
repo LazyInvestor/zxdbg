@@ -27,7 +27,7 @@ ok(st && st.memPages && st.memPages.length === 8 && st.romPages && st.romPages.l
   `load: состояние с ${st.memPages.length} страницами ОЗУ, ПЗУ ${st.romPages.join(',')}, кадр ${last('frame').msg.img.byteLength} байт, меток ${st.bps.length}`);
 ok(S.dbg.symbols.list.some(s => s.name === 'BEAT') && S.dbg.symbols.label(8, 0x0D6B) === 'CLS' && S.dbg.symbols.resolve('KSTATE')?.value === 0x5C00, `load: символы ${S.dbg.symbols.list.length}, метки ПЗУ (CLS) и системные переменные (KSTATE) на месте`);
 r = await call({ type: 'state', mem: true });
-ok(r === undefined || true, 'state: ответ отправлен (type state)');
+ok(r && Array.isArray(r.memPages) && r.profile && r.profile.id === 's128' && r.regs && r.map, `state: ответ на запрос состояния — модель ${r && r.profile && r.profile.id}, изменённых страниц: ${r && r.memPages && r.memPages.length}, регистры ${!!(r && r.regs)}`);
 r = await call({ type: 'bp', op: 'add', page: 2, addr: A.BEAT & 0x3FFF });
 ok(r.bp && r.bp.id >= 1 && r.bps.length === 1, `bp: #${r.bp.id}, всего ${r.bps.length}`);
 r = await call({ type: 'run' });
@@ -110,7 +110,7 @@ ok(r.total === 1, `mark/diff: ${r.total} байт`);
 r = await call({ type: 'slots', op: 'save', i: 3 });
 dbg.resume(); dbg.run(5, 5000); dbg.pause();
 r = await call({ type: 'slots', op: 'load', i: 3 });
-ok(SENT === SENT && dbg.reason === 'slot', `slots: save/load → ${dbg.reason}`);
+ok(dbg.reason === 'slot', `slots: save/load → ${dbg.reason}`);
 r = await call({ type: 'machine', model: 'list' });
 ok(r.models.length === 8, `machine list: ${r.models.map(x => x.id).join(',')}`);
 r = await call({ type: 'machine', model: 'pentagon' });
@@ -175,6 +175,40 @@ ok(Array.isArray(r.lines), `trace: ${r.lines.length} строк`);
   await call2({ type: 'init', roms: { 128: rom.buffer }, profile: 's128', autoModel: false });            // сохранённый в настройках выбор
   r2 = await call2({ type: 'load', name: 'rainbow.sna', data: SNA48().buffer });
   ok(r2.switched === false && r2.profile.id === 's128', `сохранённая модель из настроек: 48K .sna не переключает (${r2.profile.id})`);
+}
+// v1.0.2: «machine list» и опечатка в имени модели — не выбор пользователя: модель по-прежнему выбирается по снимку;
+// условия брейкпоинтов проверяются при создании; portbp 16-битного порта — точное совпадение
+{
+  const out = [];
+  const T3 = new Session(msg => out.push(msg));
+  let rid = 7000;
+  const call3 = async (m) => { out.length = 0; await T3.dispatch({ rid: ++rid, ...m }); const x = [...out].reverse().find(y => y.type === 'id'); return 'result' in x ? x.result : x; };
+  await call3({ type: 'init', roms: { 128: rom.buffer }, profile: 's128', autoModel: true });
+  let r3 = await call3({ type: 'cmd', text: 'machine list' });
+  ok(r3.lines.length >= 8, `machine list: ${r3.lines.length} строк`);
+  r3 = await call3({ type: 'load', name: 'rainbow.sna', data: SNA48().buffer });
+  ok(r3.switched === true && r3.profile.id === 's48', `после «machine list» снимок всё ещё выбирает модель: ${r3.profile.id}`);
+  r3 = await call3({ type: 'load', name: 'zxtest.sna', data: SNA().buffer });
+  ok(r3.profile.id === 's128', `128K .sna → ${r3.profile.id}`);
+  r3 = await call3({ type: 'cmd', text: 'machine nosuchmodel' });
+  ok(/неизвестная модель/.test(r3.lines.join(' ')), `machine с опечаткой: ${r3.lines.join(' ')}`);
+  r3 = await call3({ type: 'load', name: 'rainbow.sna', data: SNA48().buffer });
+  ok(r3.switched === true && r3.profile.id === 's48', `после опечатки в machine снимок всё ещё выбирает модель: ${r3.profile.id}`);
+  const errOf = async (m) => { const r = await call3(m); return r && r.error ? String(r.error) : ''; };      // ошибка приходит ответом с тем же rid
+  const e1 = await errOf({ type: 'bp', op: 'add', page: 2, addr: 0x8000, cond: 'a ==' });
+  ok(/неожиданный конец/.test(e1) && (await call3({ type: 'bp', op: 'list' })).bps.length === 0, `bp с неверным условием отклонён: «${e1}»`);
+  r3 = await call3({ type: 'bp', op: 'add', page: 2, addr: 0x8000, cond: 'a == 3' });
+  ok(r3.bps.length === 1 && r3.bps[0].cond === 'a == 3', `bp с условием добавлен: ${JSON.stringify(r3.bps[0] && r3.bps[0].cond)}`);
+  const e2 = await errOf({ type: 'bp', op: 'update', id: r3.bps[0].id, patch: { cond: 'hl ==' } });
+  ok(/неожиданный/.test(e2), `bp update с неверным условием отклонён: «${e2}»`);
+  const e3 = await errOf({ type: 'wp', op: 'add', page: 2, addr: 0x8000, len: 1, rw: 'w', cond: 'hl ==' });
+  ok(/неожиданный конец/.test(e3), `wp с неверным условием отклонён: «${e3}»`);
+  const e4 = await errOf({ type: 'portbp', op: 'add', port: 0xFFFD, rw: 'w', cond: '(' });
+  ok(/неожиданный/.test(e4), `portbp с неверным условием отклонён: «${e4}»`);
+  r3 = await call3({ type: 'portbp', op: 'add', port: 0xFFFD, rw: 'w' });
+  ok(r3.portBps.length === 1 && r3.portBps[0].mask === 0xFFFF, `portbp $fffd: маска ${r3.portBps[0] && r3.portBps[0].mask.toString(16)} (точное совпадение)`);
+  r3 = await call3({ type: 'portbp', op: 'add', port: 0xFE, rw: 'r' });
+  ok(r3.portBps[1].mask === 0xFF, `portbp $fe: маска ${r3.portBps[1].mask.toString(16)} (любой старший байт — как у ULA)`);
 }
 // неизвестное сообщение → ошибка
 let threw = false;

@@ -81,6 +81,15 @@ export class Spectrum {
     this.updateCont();
   }
 
+  // целый образ машины из ZEsarUX/Fuse → { роль: номер банка 16K }: страницы ПЗУ в файле лежат не по порядку
+  //   plus3:   p2a40.rom / p2a41.rom (64K) — +3 BASIC, (не используется), +3DOS, 48K BASIC; p2f.rom / p2s.rom (32K) — +3 BASIC, 48K BASIC
+  //   pentagon: pentagon.rom (32K) — редактор 128 (страница 1), 48K BASIC (страница 0, с него начинается сброс)
+  static wholeRomParts(id, img) {
+    if (!img || img.length < 2 * PAGE) return null;
+    if (id === 'plus3') return img.length >= 4 * PAGE ? { b3: 0, dos: 2, b48: 3 } : { b3: 0, b48: 1 };
+    if (id === 'pentagon') return { ed: 0, b48: 1 };
+    return null;
+  }
   // ---------- профиль ----------
   setRomImage(id, data) {
     if (data && data.length) this.romImg.set(id, data instanceof Uint8Array ? data : new Uint8Array(data));
@@ -91,13 +100,15 @@ export class Spectrum {
     const P = this.prof, rb = this.romBase;
     this.missingRoms = [];
     this.standInRoms = [];
+    const bank = (id, part) => { const img = this.romImg.get(id); return img && img.length >= (part + 1) * PAGE ? img.subarray(part * PAGE, (part + 1) * PAGE) : null; };
     P.roms.forEach((s, i) => {
       let d = null, standIn = false;
-      if (s.part !== undefined) { const img = this.romImg.get(s.id); if (img && img.length >= (s.part + 1) * PAGE) d = img.subarray(s.part * PAGE, (s.part + 1) * PAGE); }
-      else { const img = this.romImg.get(s.id); if (img && img.length >= PAGE) d = img.subarray(0, PAGE); }
-      if (!d && s.id === '48') { const img = this.romImg.get('128'); if (img && img.length >= PAGE) d = img.subarray(0, PAGE); }   // 48K BASIC = первая половина 128.rom
-      if (!d && s.alt) { const img = this.romImg.get(s.alt[0]); if (img && img.length >= (s.alt[1] + 1) * PAGE) { d = img.subarray(s.alt[1] * PAGE, (s.alt[1] + 1) * PAGE); standIn = true; } }
-      if (d) this.mem.set(d.subarray(0, PAGE), (rb + i) * PAGE); else this.missingRoms.push(s.name);
+      // целый образ машины, если загружен, точнее отдельных файлов: у +2A/+3 и Pentagon это их собственные версии ПЗУ
+      if (s.from) { const parts = Spectrum.wholeRomParts(s.from[0], this.romImg.get(s.from[0])); if (parts && parts[s.from[1]] !== undefined) d = bank(s.from[0], parts[s.from[1]]); }
+      if (!d && s.id) d = bank(s.id, s.part === undefined ? 0 : s.part);
+      if (!d && s.id === '48' && (d = bank('128', 1))) standIn = true;      // вместо 48.rom — вторая половина 128.rom (48K BASIC версии 128K; первая половина — редактор)
+      if (!d && s.alt && (d = bank(s.alt[0], s.alt[1]))) standIn = true;
+      if (d) this.mem.set(d, (rb + i) * PAGE); else this.missingRoms.push(s.name);
       if (standIn) this.standInRoms.push(s.name);
     });
     this.hasRom = !this.missingRoms.includes(P.roms[0].name);
@@ -177,8 +188,10 @@ export class Spectrum {
       in(p) {
         let v;
         if (self.isUla(p)) v = self.readUla(p);
-        else if (self.hasAy && (p & 0xC002) === 0xC000) v = self.ay.sel;
-        else if (self.hasAy && (p & 0xC002) === 0x8000) v = self.prof.paging === 'plus3' ? self.ay.sel : self.ay.regs[self.ay.sel];
+        // чтение портов AY (fuse: ay_registerport_read): IN #FFFD — значение выбранного регистра; IN #BFFD на 128K/+2
+        // не подключено (плавающая шина), у +2A/+3 порт данных тоже читается
+        else if (self.hasAy && (p & 0xC002) === 0xC000) v = self.ay.regs[self.ay.sel];
+        else if (self.hasAy && (p & 0xC002) === 0x8000) v = self.prof.paging === 'plus3' ? self.ay.regs[self.ay.sel] : (self.prof.noFloatingBus ? 0xFF : self.floating(p));
         else if (self.fdc && self.fdc.handles(p)) v = self.fdc.read(p);
         else v = self.prof.noFloatingBus ? 0xFF : self.floating(p);
         const h = self.hook; if (h) h.port(p, v, true);
@@ -557,11 +570,12 @@ export class Spectrum {
       return { regs, pages, machine, version };
     }
     const blocks = new Map();                          // страница файла → данные
+    let cut = false;                                   // блок, не поместившийся в файл (обрыв)
     while (pos + 3 <= u8.length) {
       if (u8[pos] === 0 && u8[pos + 1] === 0 && u8[pos + 2] === 0 && u8[pos + 3] === 0x53 && u8[pos + 4] === 0x4C && u8[pos + 5] === 0x54) break;   // .slt-хвост
       const d = r16(pos), pg = u8[pos + 2];
-      if (d === 0xFFFF) { if (pos + 3 + PAGE > u8.length) break; blocks.set(pg, u8.slice(pos + 3, pos + 3 + PAGE)); pos += 3 + PAGE; }
-      else { if (pos + 3 + d > u8.length) break; blocks.set(pg, Spectrum.z80Unpack(u8.subarray(pos + 3, pos + 3 + d))); pos += 3 + d; }
+      if (d === 0xFFFF) { if (pos + 3 + PAGE > u8.length) { cut = true; break; } blocks.set(pg, u8.slice(pos + 3, pos + 3 + PAGE)); pos += 3 + PAGE; }
+      else { if (pos + 3 + d > u8.length) { cut = true; break; } blocks.set(pg, Spectrum.z80Unpack(u8.subarray(pos + 3, pos + 3 + d))); pos += 3 + d; }
     }
     if (!blocks.size) throw new Error(T('не Z80: нет блоков памяти'));
     if (machine === 's48') {
@@ -571,6 +585,9 @@ export class Spectrum {
     } else {
       for (const [fp, d] of blocks) if (fp >= 3 && fp !== 11) pages.push([fp - 3, d]);    // 3..10 = ОЗУ 0..7; 11 — ПЗУ Multiface
     }
+    // обрыв в середине хвоста страниц — не валидный снимок с обнулёнными банками (как у v1: «мало данных»);
+    // если все страницы на месте, а за ними обрезан чужой довесок — не мешает
+    if (cut && pages.length < (machine === 's48' ? 3 : 8)) throw new Error(T('не Z80: файл оборван — страниц памяти {0} из {1}', (pages.length), (machine === 's48' ? 3 : 8)));
     // Pentagon 512/1024 не имеют своего кода: узнаём по числу страниц
     if (machine === 'pentagon') { const mx = Math.max(...pages.map(p => p[0])); if (mx >= 32) machine = 'pentagon1024'; else if (mx >= 8) machine = 'pentagon512'; }
     return { regs, pages, machine, version };

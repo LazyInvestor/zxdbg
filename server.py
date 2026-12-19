@@ -13,15 +13,17 @@
           POST /api/ai          — {provider, model, prompt, system, json, base_url?, api_key?} → {text, model}
           POST /api/ai/models   — список моделей провайдера (параметры в теле JSON; ключ — из тела или окружения)
 Сервер слушает только 127.0.0.1. Ключи ИИ в файлы не пишутся: берутся из запроса или из переменных окружения
-(OPENAI_API_KEY, ANTHROPIC_API_KEY, ZAI_API_KEY).
+(OPENAI_API_KEY, ANTHROPIC_API_KEY, OPENROUTER_API_KEY, ZAI_API_KEY).
 """
 import argparse
 import json
 import mimetypes
+import ntpath
 import os
 import posixpath
 import re
 import sys
+import threading
 import time
 import urllib.error
 import urllib.parse
@@ -38,19 +40,30 @@ mimetypes.add_type('font/woff2', '.woff2')
 mimetypes.add_type('text/plain', '.sym')
 mimetypes.add_type('text/plain', '.lst')
 
-# ПЗУ: id образа → кандидаты (относительно root или абсолютные)
+def _rom_cands(*names):
+    """Кандидаты образа: в root, рядом и в стандартных папках ZEsarUX (macOS, Linux, ~/.zesarux) — одинаково для всех образов."""
+    out = []
+    for n in names:
+        out += ['rom/' + n, n, '../' + n,
+                '/Applications/zesarux.app/Contents/Resources/' + n, '/Applications/ZEsarUX.app/Contents/Resources/' + n,
+                os.path.expanduser('~/.zesarux/roms/' + n),
+                '/usr/local/share/zesarux/roms/' + n, '/usr/share/zesarux/roms/' + n]
+    return out
+
+
+# ПЗУ: id образа → кандидаты (относительно root или абсолютные).
+# plus3 — целый 64K-образ +2A/+3 (ZEsarUX p2a40.rom / p2a41.rom, Fuse plus3.rom; p2f/p2s — 32K), banks раскладывает приложение;
+# 3dos / 3basic — отдельные 16K-файлы; pentagon — целый 32K-образ Pentagon (редактор 128 + 48K BASIC)
 ROM_SETS = {
-    '128': ['rom/128.rom', '128.rom', '../128.rom', '/Applications/zesarux.app/Contents/Resources/128.rom',
-            '/Applications/ZEsarUX.app/Contents/Resources/128.rom', os.path.expanduser('~/.zesarux/roms/128.rom'),
-            '/usr/local/share/zesarux/roms/128.rom', '/usr/share/zesarux/roms/128.rom'],
-    '48': ['rom/48.rom', '48.rom', '../48.rom', '/Applications/zesarux.app/Contents/Resources/48.rom',
-           '/Applications/ZEsarUX.app/Contents/Resources/48.rom', os.path.expanduser('~/.zesarux/roms/48.rom')],
-    'trdos': ['rom/trdos.rom', 'trdos.rom', '../trdos.rom', '/Applications/zesarux.app/Contents/Resources/trdos.rom',
-              '/Applications/ZEsarUX.app/Contents/Resources/trdos.rom', os.path.expanduser('~/.zesarux/roms/trdos.rom')],
-    '128s': ['rom/128s.rom', '128s.rom', '/Applications/zesarux.app/Contents/Resources/128s.rom', '/Applications/ZEsarUX.app/Contents/Resources/128s.rom'],
-    '3dos': ['rom/3dos.rom', '3dos.rom', '/Applications/zesarux.app/Contents/Resources/plus3.rom', os.path.expanduser('~/.zesarux/roms/plus3.rom')],
-    '3basic': ['rom/3basic.rom', '3basic.rom', '/Applications/zesarux.app/Contents/Resources/plus3.rom', os.path.expanduser('~/.zesarux/roms/plus3.rom')],
-    'scorp-svc': ['rom/scorp-svc.rom', 'scorp-svc.rom', '/Applications/zesarux.app/Contents/Resources/scorpion.rom', os.path.expanduser('~/.zesarux/roms/scorpion.rom')],
+    '128': _rom_cands('128.rom'),
+    '48': _rom_cands('48.rom'),
+    'trdos': _rom_cands('trdos.rom'),
+    '128s': _rom_cands('128s.rom'),
+    'plus3': _rom_cands('plus3.rom', 'p2a40.rom', 'p2a41.rom', 'p2f.rom', 'p2s.rom'),
+    'pentagon': _rom_cands('pentagon.rom'),
+    '3dos': _rom_cands('3dos.rom', 'plus3dos.rom'),
+    '3basic': _rom_cands('3basic.rom', 'plus3basic.rom'),
+    'scorp-svc': _rom_cands('scorp-svc.rom', 'scorpion.rom'),
 }
 AI_DEFAULTS = {
     'ollama': {'base': 'http://127.0.0.1:11434', 'env': None, 'models': '/api/tags'},
@@ -68,6 +81,16 @@ ROM_CANDIDATES = [
     os.path.expanduser('~/.zesarux/roms/128.rom'),
     '/usr/local/share/zesarux/roms/128.rom', '/usr/share/zesarux/roms/128.rom',
 ]
+
+
+def parse_rom_spec(spec):
+    """«[ID:]файл.rom» → (id, путь). Без ID — «128» для 128*.rom, иначе имя файла.
+    «C:\\roms\\48.rom» (диск Windows) — путь целиком, а не id «C»."""
+    m = None if re.match(r'^[A-Za-z]:[\\/]', spec) else re.match(r'^([A-Za-z0-9_]+):(.+)$', spec)
+    rid, path = (m.group(1), m.group(2)) if m else ('', spec)
+    pmod = ntpath if os.name != 'nt' and re.match(r'^[A-Za-z]:[\\/]', path) else os.path    # путь в стиле Windows — и на POSIX разбираем как Windows
+    rid = rid or ('128' if pmod.basename(path).lower().startswith('128') else pmod.splitext(pmod.basename(path))[0])
+    return rid, path
 
 
 def rel_under(path, root):
@@ -110,10 +133,7 @@ def main():
     roms = {}
     extra = a.rom or []
     for spec in extra:
-        # [ID:]файл.rom — идентификатор перед двоеточием; без него — «128» для 128*.rom, иначе имя файла
-        m = re.match(r'^([A-Za-z0-9_]+):(.+)$', spec)
-        rid, path = (m.group(1), m.group(2)) if m else ('', spec)
-        rid = rid or ('128' if os.path.basename(path).lower().startswith('128') else os.path.splitext(os.path.basename(path))[0])
+        rid, path = parse_rom_spec(spec)           # [ID:]файл.rom
         roms[rid] = path if os.path.isabs(path) else os.path.join(root, path)
     for rid, cands in ROM_SETS.items():
         if rid in roms:
@@ -165,10 +185,12 @@ def main():
                 self.wfile.write(data)
 
         def send_file(self, path, head=False):
+            if '\x00' in path:                         # %00 в URL: open() бросает ValueError — соединение обрывалось без ответа
+                return self.send_error(400, 'bad path')
             try:
                 with open(path, 'rb') as f:
                     data = f.read()
-            except OSError:
+            except (OSError, ValueError):
                 self.send_error(404, 'not found')
                 return
             ctype = mimetypes.guess_type(path)[0] or 'application/octet-stream'
@@ -188,8 +210,8 @@ def main():
             p = urllib.parse.unquote(url.path)
             try:
                 n = int(self.headers.get('Content-Length') or 0)
-                if n > 64 << 20:
-                    return self.send_error(413)
+                if n < 0 or n > 64 << 20:                 # отрицательная длина читала бы поток до закрытия соединения
+                    return self.send_error(413 if n > 0 else 400)
                 raw = self.rfile.read(n) if n else b''
                 if p == '/api/annotations':
                     return self.api_annotations(raw, head=False)
@@ -236,7 +258,11 @@ def main():
             if full is None or not os.path.isdir(full):
                 return self.fail(404, 'нет папки')
             out = []
-            with os.scandir(full) as it:
+            try:
+                it = os.scandir(full)
+            except OSError as e:                       # нет прав на чтение каталога — JSON-ошибка, а не оборванное соединение
+                return self.fail(403, f'нет доступа: {e.strerror or e}')
+            with it:
                 for e in it:
                     if e.name.startswith('.'):
                         continue
@@ -258,7 +284,7 @@ def main():
             if full is None:
                 return self.fail(403, 'файл вне папки проекта')
             os.makedirs(os.path.dirname(full), exist_ok=True)
-            tmp = full + '.tmp-%d' % os.getpid()
+            tmp = full + '.tmp-%d-%d' % (os.getpid(), threading.get_ident())   # у каждого потока свой: одновременные записи не смешиваются
             with open(tmp, 'w', encoding='utf-8') as f:
                 f.write(text)
             os.replace(tmp, full)                        # атомарная замена
@@ -276,7 +302,7 @@ def main():
             if os.path.exists(full) and not req.get('overwrite'):
                 return self.fail(409, 'файл существует (нужен overwrite)')
             os.makedirs(os.path.dirname(full) or '.', exist_ok=True)
-            tmp = full + '.tmp-%d' % os.getpid()
+            tmp = full + '.tmp-%d-%d' % (os.getpid(), threading.get_ident())
             with open(tmp, 'wb') as f:
                 f.write(data)
             os.replace(tmp, full)
@@ -314,15 +340,18 @@ def main():
             return self.send_json({'models': models, 'base': base})
 
         def api_ai(self, raw):
+            # ответ об ошибке может не успеть к уже закрытому браузером соединению — это не трейсбек в журнал
             try:
                 return self._api_ai(raw)
             except urllib.error.HTTPError as e:
                 detail = e.read().decode('utf-8', 'replace')[:600]
-                return self.send_json({'ok': False, 'error': f'HTTP {e.code} от провайдера: {detail}'}, 502)
+                return self.fail(502, f'HTTP {e.code} от провайдера: {detail}')
             except urllib.error.URLError as e:
-                return self.send_json({'ok': False, 'error': f'провайдер недоступен: {e.reason}'}, 502)
+                return self.fail(502, f'провайдер недоступен: {e.reason}')
+            except (BrokenPipeError, ConnectionResetError):
+                return None
             except (KeyError, ValueError, TimeoutError, OSError) as e:
-                return self.send_json({'ok': False, 'error': str(e)}, 502)
+                return self.fail(502, str(e))
 
         def _api_ai(self, raw):
             t0 = time.time()
@@ -402,6 +431,8 @@ def main():
             host = (self.headers.get('Host') or '').rsplit(':', 1)[0].strip('[]').lower()
             if self.headers.get('Host') and host not in ('127.0.0.1', 'localhost', '::1'):
                 return self.send_error(403, 'local only')
+            if '\x00' in p:                                   # нулевой байт в пути: открытие такого файла бросает ValueError
+                return self.send_error(400, 'bad path')
             if p == '/api/config':
                 body = json.dumps(cfg).encode()
                 return self.send_bytes(body, 'application/json', head)

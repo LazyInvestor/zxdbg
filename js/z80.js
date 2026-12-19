@@ -52,8 +52,11 @@ export class Z80 {
     } else this.tick(n);
   }
   fetch() { const a = this.pc; this.pc = (a + 1) & 0xFFFF; return this.rd(a); }
-  fetchQuiet() {                       // чтение без события шины (смещение JR cc/DJNZ без перехода)
-    const a = this.pc; this.pc = (a + 1) & 0xFFFF; this.tick(3); return this.bus.peek ? this.bus.peek(a) : this.bus.rd(a);
+  fetchQuiet() {                       // чтение без события шины (смещение JR cc/DJNZ без перехода) — обычные 3 такта с contention
+    const a = this.pc; this.pc = (a + 1) & 0xFFFF;
+    let d = 0; if (this.bus.contend) d = this.bus.contend(a, 0);
+    this.tick(3 + d);
+    return this.bus.peek ? this.bus.peek(a) : this.bus.rd(a);
   }
   fetchM1(first) {                       // цикл M1: 4 такта (contention по адресу), R+1; первый M1 — на чётном такте
     const a = this.pc;
@@ -268,8 +271,9 @@ export class Z80 {
     if (iff && this.eiLock === 0 && this.intActive()) { this.pendingInt = false; this.acceptInt(); return; }
     this.pendingInt = false;
     this.evt = 0;
-    if (this.halted) {
-      this.tick(4); this.rInc();
+    if (this.halted) {                  // HALT исполняется повторно: тот же M1-цикл по PC — с contention, как выборка опкода
+      let hd = 0; if (this.bus.contend) hd = this.bus.contend(this.pc, 0);
+      this.tick(4 + hd); this.rInc();
       if (!iff) this.hang = true;
       this.endStep();
       return;
@@ -324,7 +328,8 @@ export class Z80 {
     this.endStep();
   }
 
-  nmi() {                                // 11 тактов
+  nmi() {                                // 11 тактов; счётчик регенерации идёт, Q сбрасывается (fuse z80_nmi: R++, Q = 0)
+    this.rInc(); this.q = 0;
     const pc = (this.halted ? this.pc + 1 : this.pc) & 0xFFFF;
     this.halted = false; this.iff1 = 0;
     this.tick(5);

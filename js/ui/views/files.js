@@ -66,10 +66,10 @@ export class FilesView extends View {
     for (const e of this.tree) {
       const kind = e.dir ? 'dir' : detectName(e.name);
       if (e.dir) L.append(h('div.d', { on: { click: () => this.browse((this.params.path ? this.params.path + '/' : '') + e.name) } }, h('span.icon', { html: icon('chevron-right', 13) }), h('span', { text: e.name })));
-      else L.append(h('div.f', { 'data-kind': kind, title: `${KIND[kind] || T('файл')} · ${fsize(e.size)}`, on: { click: ev => this.openPath((this.params.path ? this.params.path + '/' : '') + e.name, e.name, ev.shiftKey) }, oncontextmenu: ev => { ev.preventDefault(); emit('file-menu', { path: (this.params.path ? this.params.path + '/' : '') + e.name, name: e.name, x: ev.clientX, y: ev.clientY }); } },
+      else L.append(h('div.f', { 'data-kind': kind, title: `${KIND[kind] ? T(KIND[kind]) : T('файл')} · ${fsize(e.size)}`, on: { click: ev => this.openPath((this.params.path ? this.params.path + '/' : '') + e.name, e.name, ev.shiftKey) }, oncontextmenu: ev => { ev.preventDefault(); emit('file-menu', { path: (this.params.path ? this.params.path + '/' : '') + e.name, name: e.name, x: ev.clientX, y: ev.clientY }); } },
         h('span.icon', { html: icon(ICON[kind] || 'file', 13) }), h('span', { text: e.name }), h('span.sz', { text: fsize(e.size) })));
     }
-    this.setFoot(T("<span>папка: <b>/{0}</b></span><span>{1} записей</span>", (this.params.path || ''), (this.tree.length)));
+    this.setFoot(T("<span>папка: <b>/{0}</b></span><span>{1} записей</span>", (escH(this.params.path || '')), (this.tree.length)));
   }
   async openPath(path, name, shift) {
     const ext = (name.lastIndexOf('.') >= 0 ? name.slice(name.lastIndexOf('.') + 1) : '').toLowerCase();
@@ -93,7 +93,7 @@ export class FilesView extends View {
       const u8 = new Uint8Array(buf), kind = detectFormat(name, u8);
       if (kind === 'tap' || kind === 'tzx') { const r = await send('load', { name, data: buf }, true); this.params.tab = 'tape'; this.buildTabs(); this.render(); toast(T("лента: {0}, блоков {1}", (name), (r.tapeInfo.blocks.length))); }
       else if (kind === 'trd' || kind === 'scl') { const r = await send('load', { name, data: buf }, true); this.params.tab = 'disk'; this.buildTabs(); this.render(); toast(T("диск: {0}, файлов {1}", (name), (r.disk.files.length))); }
-      else if (kind === 'rom') { const id = romIdFor(name); await send('rom', { id, data: buf }); toast(T("ПЗУ: {0} → {1}", (name), (id))); }
+      else if (kind === 'rom') { const id = romIdFor(name, buf); await send('rom', { id, data: buf }); toast(T("ПЗУ: {0} → {1}", (name), (id))); }
       else if (kind === 'pok') this.loadPok(buf);
       else if (kind === 'bin' || kind === 'unknown') loadBinToMem(name, u8);
       else toast(T('не знаю, что делать с ') + name, 'err');
@@ -177,7 +177,7 @@ export class FilesView extends View {
       tb.append(h('tr', {}, h('td', { text: 'ROM' + i }), h('td', { text: T(r.name) }), h('td', { text: r.id + (r.part !== undefined ? '[' + r.part + ']' : '') }), h('td', { html: miss && !stand ? T('<span class="badge err">нет</span>') : stand ? T('<span class="badge">заменён</span>') : T('<span class="badge ok">ок</span>') })));
     });
     if (P_.hasTrdos) tb.append(h('tr', {}, h('td', { text: 'TR-DOS' }), h('td', { text: 'TR-DOS 5.03 (Beta128)' }), h('td', { text: 'trdos' }), h('td', { html: S.hasPage(S.romBase + (P_.romCount || 2)) ? T('<span class="badge ok">ок</span>') : T('<span class="badge err">нет</span>') })));
-    R.append(tbl, h('div.hint', { text: T('отсутствующее ПЗУ заменяется: ROM1 → от 128.rom, +3 DOS/BASIC → 128K editor; без нужного ПЗУ машина может не заработать') }));
+    R.append(tbl, h('div.hint', { text: T('целые образы +2A/+3 (p2a40.rom, plus3.rom) и Pentagon (pentagon.rom) сервер берёт из ZEsarUX сам; отдельные файлы — кнопкой выше; без нужного ПЗУ слот заполняется 48K BASIC из 128.rom') }));
   }
 }
 function detectName(name) { const ext = (name.lastIndexOf('.') >= 0 ? name.slice(name.lastIndexOf('.') + 1) : '').toLowerCase(); return ICON[ext] ? ext : (ext === 'bin' ? 'bin' : 'file'); }

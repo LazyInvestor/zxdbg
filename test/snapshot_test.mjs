@@ -96,4 +96,12 @@ for (const id of PROFILE_ORDER) {
     ok(s.version === 1 && s.machine === 's48' && s.regs.PC === 0x8000 && m2.cpu.a === c.a && m2.cpu.ix === c.ix && md === 0, `z80 v1 ${comp ? 'RLE' : 'несжатый'}: pc=${s.regs.PC.toString(16)} память отличий ${md}`);
   }
 }
+// v1.0.2: оборванный .z80 v2/v3 — ошибка, а не снимок с обнулёнными банками; целый файл и файл с обрезанным довеском — читаются
+{
+  const blk = pg => [0xFF, 0xFF, pg, ...new Array(PAGE).fill(pg)];
+  const full = new Uint8Array([...new Array(55).fill(0), ...blk(4), ...blk(5), ...blk(8)]); full[30] = 23;
+  const msg = u8 => { try { return 'страниц: ' + Spectrum.loadZ80(u8).pages.length; } catch (e) { return e.message; } };
+  ok(/оборван.*2 из 3/.test(msg(full.subarray(0, 55 + (3 + PAGE) * 2 + 5))) && /оборван/.test(msg(full.subarray(0, 55 + (3 + PAGE) * 2 + 9000))), `z80 v2 оборван: «${msg(full.subarray(0, 55 + (3 + PAGE) * 2 + 5))}»`);
+  ok(msg(full) === 'страниц: 3' && msg(new Uint8Array([...full, 5, 0, 9, 1, 2])) === 'страниц: 3', `z80 v2 целый / с обрезанным довеском: ${msg(full)}, ${msg(new Uint8Array([...full, 5, 0, 9, 1, 2]))}`);
+}
 process.exit(fails ? 1 : 0);

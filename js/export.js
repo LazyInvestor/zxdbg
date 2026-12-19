@@ -3,11 +3,13 @@ import { T } from './i18n.js';
 // skool-файл (SkoolKit) и импорт меток/комментариев (EQU-файлы, sjasmplus SLD, DeZog .list, skool).
 import { decode, format, assemble } from './disasm.js';
 import { PAGE, PAGE_SHIFT } from './consts.js';
+import { ROM48_LABELS } from './romlabels.js';
 
 const PM = PAGE - 1;
 const h4 = v => '$' + (v & 0xFFFF).toString(16).padStart(4, '0');
 const h2 = v => '$' + (v & 0xFF).toString(16).padStart(2, '0');
 const isPrint = v => v >= 32 && v <= 126;
+const ROM_ADDR = new Map(Object.entries(ROM48_LABELS).map(([a, n]) => [n, +a]));     // имя рутины ПЗУ → адрес (для проверочной сборки)
 // уникальное имя метки
 function uniqName(base, used) {
   let n = (base || 'lbl').replace(/[^\w.@?$]/g, '_');
@@ -115,9 +117,11 @@ export function exportAsm(ctx, opts = {}) {
         const f = format(d, { label: a => (a >= org && a < org + PAGE ? names.get(a & PM) : null) || (a < 0x4000 && ctx.label(ctx.romBase, a)) || null, hexStyle: '$' });
         // (nn) вне страницы → $xxxx; внутри — имя
         const ops = f.ops.map(t => t.s).join(', ');
+        // вызов/переход в ПЗУ: в экспорте имя рутин не определено — пишем адресом, имя — в комментарий
+        const romName = d.target != null && d.target < 0x4000 && !(d.target >= org && d.target < org + PAGE) ? ctx.label(ctx.romBase, d.target) : null;
         // текст может собраться иначе, чем в памяти (ED 63 «ld (nn),hl» даёт короткую форму 22, ED 6B — 2A): такие — байтами
         let same = false;
-        try { const ab = assemble(`${f.mnem.s} ${ops}`, org | off, name => nameOff.get(name) === undefined ? undefined : org | nameOff.get(name)); same = ab.length === d.len && ab.every((v, i) => v === mem[base + off + i]); } catch { same = false; }
+        try { const ab = assemble(`${f.mnem.s} ${romName ? ops.replace(romName, h4(d.target)) : ops}`, org | off, name => nameOff.get(name) === undefined ? ROM_ADDR.get(name) : org | nameOff.get(name)); same = ab.length === d.len && ab.every((v, i) => v === mem[base + off + i]); } catch { same = false; }
         if (!same) {
           const bs = []; for (let i = 0; i < d.len; i++) bs.push(h2(mem[base + off + i]));
           out.push(`    db ${bs.join(',')}`.padEnd(44) + T("; {0} {1} (другая кодировка)", (f.mnem.s), (ops)));
@@ -126,7 +130,7 @@ export function exportAsm(ctx, opts = {}) {
           if (opts.asserts && org + off < 0x10000) out.push(`    assert $ == ${h4(org + off)}`);
           continue;
         }
-        let line = `    ${f.mnem.s.padEnd(7)}${ops}${opts.addrComments ? '   ; @' + h4(org + off) : ''}`;
+        let line = `    ${f.mnem.s.padEnd(7)}${romName ? ops.replace(romName, h4(d.target)) : ops}${opts.addrComments ? '   ; @' + h4(org + off) : ''}`;
         const cmt = ctx.comment ? ctx.comment(base + off) : null;
         if (cmt) { line = line.padEnd(44) + '; ' + cmt; cmtTotal++; }
         out.push(line);
@@ -247,11 +251,17 @@ export function parseLabels(text) {
   for (const raw of text.split('\n')) {
     const line = raw.trim();
     if (!line) continue;
-    // sjasmplus SLD: source|line|def file|def line|page|value|type|data
-    if (line.startsWith('|') && line.includes('|L|')) {
-      const c = line.split('|');                              // c[0] — пусто перед первой «|»: источник, строка, файл и строка определения, страница, значение, тип, данные
-      const type = c[7];
-      if (type === 'L' && c[2]) { const page = +c[5], value = parseInt(c[6], 16); const names = (c[8] || '').split(','); const nm = (names[names.length - 1] || '').replace(/^\+/, ''); const local = names[2]; const name = local || nm; if (name && Number.isFinite(value)) add(name, value, page >= 0 ? [page] : null); }
+    // sjasmplus SLD v1: источник|строка|файл определения|строка определения|страница|значение|тип|данные
+    // (sjasmplus ≥ 1.15 пишет строку с имени файла; старые версии и некоторые инструменты — с ведущей «|»).
+    // Значение — десятичное (как пишет sjasmplus); допускается и шестнадцатеричное с буквами.
+    if (line.includes('|L|') || line.includes('|K|')) {
+      const c = line.split('|');
+      const i0 = c[0] === '' ? 1 : 0;                         // индекс поля «источник»
+      const type = c[i0 + 6], data = c[i0 + 7] || '';
+      const val = c[i0 + 5] || '', value = /^\d+$/.test(val) ? +val : /^[0-9a-fA-F]+$/.test(val) ? parseInt(val, 16) : NaN;
+      const nm = data.split(',').map(s => s.trim()).filter(Boolean).pop() || '';
+      const name = nm.replace(/^[.+@]+/, '');
+      if ((type === 'L' || type === 'K') && c[i0] && name && value >= 0 && value <= 0xFFFF) { const page = +(c[i0 + 4]); add(name, value, type === 'L' && page >= 0 ? [page] : null); }
       continue;
     }
     // skool: c24576 LABEL: LD A,1 ; comment

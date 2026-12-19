@@ -1,7 +1,7 @@
 # zxdbg — ZX Spectrum disassembler and debugger in the browser
 
 [![CI](https://github.com/LazyInvestor/zxdbg/actions/workflows/ci.yml/badge.svg)](https://github.com/LazyInvestor/zxdbg/actions/workflows/ci.yml)
-[![Version](https://img.shields.io/badge/version-1.0.1-blue)](CHANGELOG.md)
+[![Version](https://img.shields.io/badge/version-1.0.2-blue)](CHANGELOG.md)
 [![License: MIT](https://img.shields.io/badge/license-MIT-green)](LICENSE)
 
 **[Русская версия этого файла](README.ru.md)**
@@ -79,14 +79,17 @@ ROM images are not part of the repository. zxdbg looks for them in the `rom/` fo
 
 | file            | size | used by                              |
 |-----------------|------|--------------------------------------|
-| `rom/48.rom`    | 16K  | Spectrum 48K, ROM 0 of Pentagon, Scorpion, +2A/+3 |
-| `rom/128.rom`   | 32K  | Spectrum 128K and +2 (two 16K halves: 48K BASIC and the 128K editor) |
+| `rom/48.rom`    | 16K  | Spectrum 48K; ROM 0 of Pentagon and Scorpion; ROM 0 and 2 of +2A/+3 |
+| `rom/128.rom`   | 32K  | Spectrum 128K and +2: two 16K halves — page 0 is the 128K editor, page 1 is 48K BASIC; ROM 1 of Pentagon and Scorpion |
 | `rom/trdos.rom` | 16K  | TR-DOS in the `$3D00` window          |
-| `rom/3dos.rom`, `rom/3basic.rom` | 16K each | Spectrum +2A/+3 (the two halves of `plus3.rom`) |
+| `rom/pentagon.rom` | 32K | Pentagon: its own 128K editor and 48K BASIC (the ZEsarUX file name) |
+| `rom/p2a40.rom` (also `plus3.rom`, `p2a41.rom`, `p2f.rom`, `p2s.rom`) | 64K or 32K | Spectrum +2A/+3: +3 BASIC, +3DOS and its own 48K BASIC |
+| `rom/3dos.rom`, `rom/3basic.rom` | 16K each | Spectrum +2A/+3: separate files instead of the whole image |
 | `rom/scorp-svc.rom` | 16K | Scorpion ZS-256 service ROM       |
 
-Images that are not found are replaced: the 48K ROM is the first half of `128.rom`, for +3 and Scorpion the
-128K ROM is used; the status bar reports it.
+Images that are not found are replaced: 48K BASIC is the second half of `128.rom`, for +3 and Scorpion the
+128K editor is used; the status bar reports it. Whole images are split into ROM pages the way the hardware
+sees them, so the +2A/+3 and Pentagon models run their own ROMs as soon as ZEsarUX is installed.
 
 ## Interface language
 
@@ -270,7 +273,7 @@ disk is not possible.
 ## Tests
 
 ```sh
-bash test/run.sh                 # everything: 15 Node test files, the server test, i18n check, syntax, version
+bash test/run.sh                 # everything: 17 Node test files (incl. fuzzing of the parsers), the server test, i18n check, syntax, version
 bash test/run.sh debug z80       # selected test files
 ```
 

@@ -5,9 +5,10 @@
 // пропускаются с пометкой «skip».
 import fs from 'node:fs';
 import path from 'node:path';
+import { fileURLToPath } from 'node:url';
 
-export const ROOT = new URL('../../', import.meta.url).pathname;               // корень репозитория
-export const fixture = name => new URL('../fixtures/' + name, import.meta.url).pathname;
+export const ROOT = fileURLToPath(new URL('../../', import.meta.url));              // корень репозитория (URL.pathname даёт «/C:/…» на Windows)
+export const fixture = name => fileURLToPath(new URL('../fixtures/' + name, import.meta.url));
 export const skip = why => console.log('  skip  ' + why);
 
 const romPath = (env, file, zesarux) => {

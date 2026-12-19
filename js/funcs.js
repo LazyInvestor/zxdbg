@@ -14,8 +14,8 @@ const MEMREG = { '(hl)': ['h', 'l'], '(bc)': ['b', 'c'], '(de)': ['d', 'e'], '(c
 const BLOCK = {
   ldi: [['b', 'c', 'd', 'e', 'h', 'l'], ['b', 'c', 'd', 'e', 'h', 'l', 'f']], ldir: [['b', 'c', 'd', 'e', 'h', 'l'], ['b', 'c', 'd', 'e', 'h', 'l', 'f']],
   ldd: [['b', 'c', 'd', 'e', 'h', 'l'], ['b', 'c', 'd', 'e', 'h', 'l', 'f']], lddr: [['b', 'c', 'd', 'e', 'h', 'l'], ['b', 'c', 'd', 'e', 'h', 'l', 'f']],
-  cpi: [['a', 'b', 'c', 'h', 'l'], ['b', 'c', 'f']], cpir: [['a', 'b', 'c', 'h', 'l'], ['b', 'c', 'h', 'l', 'f']],
-  cpd: [['a', 'b', 'c', 'h', 'l'], ['b', 'c', 'f']], cpdr: [['a', 'b', 'c', 'h', 'l'], ['b', 'c', 'h', 'l', 'f']],
+  cpi: [['a', 'b', 'c', 'h', 'l'], ['b', 'c', 'h', 'l', 'f']], cpir: [['a', 'b', 'c', 'h', 'l'], ['b', 'c', 'h', 'l', 'f']],     // cpi/cpd: HL инкрементируется/декрементируется
+  cpd: [['a', 'b', 'c', 'h', 'l'], ['b', 'c', 'h', 'l', 'f']], cpdr: [['a', 'b', 'c', 'h', 'l'], ['b', 'c', 'h', 'l', 'f']],
   ini: [['b', 'c', 'h', 'l'], ['b', 'h', 'l', 'f']], inir: [['b', 'c', 'h', 'l'], ['b', 'h', 'l', 'f']], ind: [['b', 'c', 'h', 'l'], ['b', 'h', 'l', 'f']], indr: [['b', 'c', 'h', 'l'], ['b', 'h', 'l', 'f']],
   outi: [['b', 'c', 'h', 'l'], ['b', 'c', 'h', 'l', 'f']], otir: [['b', 'c', 'h', 'l'], ['b', 'c', 'h', 'l', 'f']], outd: [['b', 'c', 'h', 'l'], ['b', 'c', 'h', 'l', 'f']], otdr: [['b', 'c', 'h', 'l'], ['b', 'c', 'h', 'l', 'f']],
 };
@@ -41,7 +41,7 @@ export function effect(d) {
       break;
     }
     case 'add': case 'adc': case 'sbc': {
-      if (O[0].k === 'rp') { R(parts(O[0].text)); R(parts(O[1].text)); W(parts(O[0].text)); if (M !== 'add') { R(['f']); W(['f']); } break; }
+      if (O[0].k === 'rp') { R(parts(O[0].text)); R(parts(O[1].text)); W(parts(O[0].text)); W(['f']); if (M !== 'add') R(['f']); break; }   // add hl,rp тоже меняет S,Z,H,N,C
       const src = O[1];
       R(['a']); W(['a']); if (M === 'adc' || M === 'sbc') R(['f']);
       R(target(src));
@@ -411,7 +411,7 @@ export function guessName(f, prog, depth = 0) {
     else if (n === 2 && one.mnem === 'ld' && one.ops[0].k === 'mnn' && last.flow === 'ret') A(one.ops[1].text === 'a' ? 'store_a' : 'store_' + one.ops[1].text, T('запись по константному адресу'), 5);
     else if (n === 2 && one.mnem === 'ld' && one.ops[1].k === 'mnn' && one.ops[0].text === 'a' && last.flow === 'ret') A('load_a', T('чтение по константному адресу'), 5);
     else if (n === 2 && (one.mnem === 'inc' || one.mnem === 'dec') && one.ops[0].k === 'rp' && last.flow === 'ret') A(one.mnem + '_' + one.ops[0].text, T('inc/dec пары: ret'), 5);
-    else if (n === 3 && one.mnem === 'push' && f.insns[1].d.mnem === 'pop' && last.flow === 'ret') A('move_' + one.ops[0].text.replace(/^h/, '').toLowerCase() + '_' + f.insns[1].d.ops[0].text.toLowerCase(), T('push/pop → пересылка между парами'), 4);
+    else if (n === 3 && one.mnem === 'push' && f.insns[1].d.mnem === 'pop' && last.flow === 'ret') A('move_' + one.ops[0].text.toLowerCase() + '_' + f.insns[1].d.ops[0].text.toLowerCase(), T('push/pop → пересылка между парами'), 4);   // hl, а не «l»
   }
   if (F.isRomIsr) A('isr', T('вход $38 (прерывание)'), 8);
   if (F.isNmi) A('nmi_handler', T('вход $66 (NMI)'), 8);

@@ -3,6 +3,7 @@
 import { Spectrum } from '../js/machine.js';
 import { Debugger } from '../js/debug.js';
 import { T } from '../js/i18n.js';
+import { PAGE } from '../js/consts.js';
 import { ROM128, SNA, SYM, LST, sym } from './lib/res.mjs';
 const A = sym();                                        // адреса фикстуры по меткам (закреплены ASSERT'ами в исходнике)
 const rom = ROM128();
@@ -33,8 +34,9 @@ ok(dbg.tempBp === null || dbg.tempBp === undefined, `stepOver: временны�
 // 3. step into + step out
 dbg.stepInto();
 ok(c.pc === A.mix8, `stepInto вошёл в call: pc=${h4(c.pc)}`);
-ok(dbg.stepOut && true, 'stepOut есть');
-dbg.stepOut(); dbg.run(1000, 1000);
+dbg.stepOut();
+ok(dbg.running && dbg.stopMode && dbg.stopMode.kind === 'out', 'stepOut: запущен до выхода из подпрограммы');
+dbg.run(1000, 1000);
 ok(!dbg.running && c.pc === 0x802c, `stepOut: pc=${h4(c.pc)} detail=${dbg.detail}`);
 // 4. назад: предпоследительная инструкция mix8 — pop bc ($80F0), прерывания ещё запрещены
 const seqNow = dbg.seq;
@@ -235,6 +237,71 @@ ok(dbg.consoleOut.length > 0, 'консоль: help');
     for (let i = 0; i < n; i++) if (bit(r0.data, la(a + i))) nd++;
     ok(nd === n && !bit(r0.code, la(a)), `${name}: с листингом ${nd}/${n} байтов — данные`);
   }
+}
+// ===== v1.0.2: регрессы повторного ревью =====
+{
+  const at = (a) => dbg.m.mem[(dbg.pageOf(a) << 14) | (a & 0x3FFF)];
+  dbg.pause(); dbg.clearBps(); dbg.wps.clear(); dbg.clearPortBps(); dbg.rebuildMasks();
+  dbg.setWatches([]);
+  // брошенный «шаг через»: пауза снимает временный bp, следующий запуск останавливается по своему условию
+  c.pc = 0x8026; c.sp = 0xBE00;
+  dbg.stepOver();
+  ok(dbg.running && !!dbg.tempBp, 'stepOver: идёт с временным bp');
+  dbg.pause();
+  ok(!dbg.tempBp && ![...dbg.bps.values()].some(b => b.temp) && dbg.detail === '', 'pause снимает временный bp шага через');
+  c.pc = 0x8026; c.sp = 0xBE00;
+  dbg.stepOver(); dbg.stepRaster(5, 0);
+  ok(!dbg.tempBp, 'stepRaster при идущем «шаге через»: временный bp снят');
+  dbg.run(4, 5000);
+  ok(!dbg.running && dbg.reason === 'line', `остановка по строке растра, а не по чужому «шагу через»: ${dbg.reason} / ${dbg.detail}`);
+  dbg.resume();
+  ok(dbg.detail === '', `resume очищает деталь прошлой остановки («${dbg.detail}»)`);
+  dbg.pause();
+  // «каждый N-й» с N = 0 — bp срабатывает
+  dbg.clearBps();
+  dbg.setBp({ page: 2, addr: 0x9000 & 0x3FFF, cond: null, hits: 0, enabled: true, countMode: 'mod', countN: 0 });
+  dbg.pokeBytes(2, 0x1000, [0x00]);
+  c.pc = 0x9000; dbg.stepInto();
+  ok(dbg.reason === 'bp', `bp «каждый 0-й» срабатывает: ${dbg.reason}`);
+  dbg.clearBps();
+  // portbp: 16-битный порт — точное совпадение, 8-битный — по младшему байту; эхо показывает порт целиком
+  const pb = dbg.addPortBp({ port: 0xFFFD, rw: 'w' }), p8 = dbg.addPortBp({ port: 0xFE, rw: 'r' });
+  ok(pb.mask === 0xFFFF && p8.mask === 0xFF, `маска portbp: $fffd → ${pb.mask.toString(16)}, $fe → ${p8.mask.toString(16)}`);
+  dbg.clearPortBps();
+  const pl = dbg.command('portbp $fffd w')[0];
+  ok(/порт #\$fffd w$/.test(pl) && /порт #\$fffd маска \$ffff/.test(dbg.command('pbl')[0]), `portbp/pbl из консоли: ${pl}`);
+  dbg.pokeBytes(2, 0x1000, [0x3E, 0xFF, 0xD3, 0xFD, 0x18, 0xFE]);      // ld a,$ff; out ($fd),a; jr $
+  c.pc = 0x9000; dbg.cpu.sp = 0xBE00; dbg.resume(); dbg.run(2, 3000);
+  ok(!dbg.running && dbg.reason === 'port', `portbp $fffd из консоли срабатывает на записи в AY: ${dbg.reason} / ${dbg.detail}`);
+  // ошибочное условие портового bp видно в причине остановки
+  dbg.clearPortBps(); dbg.addPortBp({ port: 0xFFFD, mask: 0xFFFF, rw: 'w', cond: 'nosuchname > 1' });
+  c.pc = 0x9000; dbg.resume(); dbg.run(2, 3000);
+  ok(dbg.reason === 'port' && /ошибка условия/.test(dbg.detail), `ошибка условия порт. bp в причине остановки: ${dbg.detail}`);
+  dbg.clearPortBps();
+  // выражения: in(порт) читает порт без побочных эффектов; <(выражение) — младший байт
+  const k = dbg.eval('in($fe)');
+  ok(k >= 0xA0 && k <= 0xFF, `in($fe) = ${k}`);
+  ok(dbg.eval('<($1234 + 1)') === 0x35 && dbg.eval('>($1234)') === 0x12, `<(выражение) = ${dbg.eval('<($1234 + 1)').toString(16)}, >(выражение) = ${dbg.eval('>($1234)').toString(16)}`);
+  // условия проверяются при создании; find/sym без аргументов/без результата; fill с отрицательной длиной
+  dbg.clearBps();
+  ok(/ошибка/.test(dbg.command('bp $8000 a ==')[0]) && dbg.bps.size === 0, 'bp с неверным условием отклоняется');
+  dbg.command('bp $8000 hl == 2');
+  ok(dbg.bps.size === 1 && /если hl == 2/.test(dbg.command('bl')[0]), 'bp с условием добавляется');
+  ok(/ошибка/.test(dbg.command('bp $start')[0]) && /ошибка/.test(dbg.command('watch (')[0]) && /ошибка/.test(dbg.command('wp $8000 1 w (')[0]) && dbg.watches.length === 0, 'bp $start, watch (, wp … ( — ошибки, а не зависание');
+  ok(/формат: find/.test(dbg.command('find')[0]) && /не найдено/.test(dbg.command('sym zzzz')[0]), `find без значения / sym без совпадений: ${dbg.command('sym zzzz')[0]}`);
+  ok(/неотрицательное/.test(dbg.command('fill $9000 -1 0')[0]) && /нужен аргумент/.test(dbg.command('fill $9000 4')[0]), `fill: ${dbg.command('fill $9000 -1 0')[0]} / ${dbg.command('fill $9000 4')[0]}`);
+  dbg.clearBps();
+  // смена модели: банк ОЗУ, которого в новой модели нет, — bp удаляется; phys пересчитывается; вотчи сохраняют id и enabled
+  dbg.setMachine('scorpion');
+  dbg.setBp({ page: 9, addr: 0x8000, cond: null, hits: 0, enabled: true });
+  dbg.setBp({ page: 2, addr: 0x9000, cond: null, hits: 0, enabled: true });
+  const wid = dbg.addWp(2, 0xA000, 2, 'w', null, false);
+  dbg.setMachine('s128');
+  const bl = [...dbg.bps.values()], wl = [...dbg.wps.values()];
+  ok(bl.length === 1 && bl[0].page === 2 && bl[0].phys === 2 * PAGE + 0x1000, `после смены модели: bp только в общем ОЗУ, phys пересчитан (${bl.map(b => b.page + ':' + b.phys.toString(16)).join(' ')})`);
+  ok(wl.length === 2 && wl[0].id === wid && wl[0].enabled === false, `вотчпоинт после смены модели: id ${wl[0] && wl[0].id} (был ${wid}), enabled ${wl[0] && wl[0].enabled}`);
+  dbg.clearBps(); dbg.wps.clear(); dbg.rebuildMasks();
+  ok(at(0x8026) === 0xCD, 'фикстура не изменена: call в $8026 на месте');
 }
 console.log(fails ? `debug: ${fails} FAIL` : 'debug: ok');
 process.exit(fails ? 1 : 0);

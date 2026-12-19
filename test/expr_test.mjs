@@ -35,5 +35,10 @@ ok(/функции недоступны/.test(throws('lo(1)')), 'функции 
 ok(tokenize('5 % 2').map(t => t.t + ':' + t.v).join(' ') === 'num:5 op:% num:2', `% — оператор после значения: ${tokenize('5 % 2').map(t => t.v).join(' ')}`);
 ok(tokenize('%10').map(t => t.t + ':' + t.v).join(' ') === 'num:2', '%10 — двоичный литерал в начале выражения');
 ok([fmtHex(0x1234), fmtHex(0x1234, '0x'), fmtHex(0x1234, '#'), fmtHex(0x1234, 'h'), fmtHex(255, 'dec'), fmtHex(-1), fmtHex(NaN)].join(' ') === '$1234 0x1234 #1234 1234h 255 -$1 —', 'fmtHex');
+// регресс: «?» и «$буква» давали пустой токен — лексер не двигался и съедал память (worker зависал на «bp $start»)
+ok(/неизвестный символ/.test(throws('1 ? 2')) && /неизвестный символ/.test(throws('?')) && /неизвестный символ/.test(throws('a?')), '«?» в выражении — ошибка, а не зависание');
+ok(/неизвестное имя/.test(throws('$zz')) && /неизвестное имя/.test(throws('$_x')) && /лишнее/.test(throws('$$')), '«$zz» — один идентификатор, «$$» — два текущих адреса');
+ok(ev('$main + 1', { get: n => n === '$main' ? 0x8000 : undefined }) === 0x8001, 'метка вида $main');
+ok(/нужен аргумент/.test(throws(undefined)) && /нужен аргумент/.test(throws('')), 'без выражения — «нужен аргумент»');
 console.log(fails ? `expr: ${fails} FAIL` : 'expr: ok');
 process.exit(fails ? 1 : 0);

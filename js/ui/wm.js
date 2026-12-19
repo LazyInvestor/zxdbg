@@ -561,8 +561,11 @@ WM.restore = function (spec) {
   WM.saveSoon();
 };
 // структура раскладки без размеров: так узнаём сохранённую встроенную раскладку, которую пользователь не менял
-const shape = n => !n || typeof n !== 'object' ? '' : n.type === 'split' ? `${n.dir}(${(n.children || []).map(shape).join(',')})`
-  : n.type === 'group' ? `[${(n.items || []).map(it => it && it.type).join(',')}]` : '';
+// children/items в сохранённой раскладке могут оказаться чем угодно (строка, число): без проверки массива
+// shape() бросал TypeError в WM.load — до prune() — и приложение запускалось с пустым доком
+const arr = x => Array.isArray(x) ? x : [];
+const shape = n => !n || typeof n !== 'object' ? '' : n.type === 'split' ? `${n.dir}(${arr(n.children).map(shape).join(',')})`
+  : n.type === 'group' ? `[${arr(n.items).map(it => it && it.type).join(',')}]` : '';
 const OLD_DEBUG = ['h([disasm],v([screen],v(h([regs],[stack,dump]),[console,bps,watches])))'];      // «Отладка» до карточек A/F
 WM.load = function () {
   let saved = null;

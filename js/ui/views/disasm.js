@@ -113,7 +113,8 @@ export class DisasmView extends View {
       const sel = this.pendingSel; this.pendingSel = null;
       const idx = this.rowOfAddr(sel[0], sel[1]);
       if (idx >= 0) this.select(this.d.rows[idx], { center: true });
-    }
+    } else if (!this.shown && this.params.followPc && S.regs) this.followPc(true, true);   // новое окно — на PC, а не на начале ПЗУ
+    this.shown = true;
   }
   hide() { this.visible = false; }
   resized() { if (!this.rebuild(false) && this.mode !== 'decompile') this.sizeSpacers(); this.render(); }
@@ -212,6 +213,7 @@ export class DisasmView extends View {
     for (let w = 0; w < 4; w++) { d.winStart[w] = rows.length; rows.push(...this.buildWindow(w)); }
     d.rows = rows;
     if (d.sel) { const i = this.rowOfAddr(d.sel.page, d.sel.addr & (PAGE - 1)); d.sel = i >= 0 ? rows[i] : null; }
+    if (!d.sel) d.selTargets = null;                    // выбранной строки больше нет — пунктирные цели выбора тоже
     this.sizeSpacers();
     return true;
   }
@@ -565,7 +567,7 @@ export class DisasmView extends View {
     if (changed) { this.winKeyReset(); this.updateChips(); this.requestAna(); }
     return changed;
   }
-  followPc(force) {
+  followPc(force, quiet = false) {                    // quiet — без вспышки (открытие окна)
     const d = this.d, moved = S.pcPhys !== d.lastPcPhys;
     d.lastPcPhys = S.pcPhys;
     if (!force && (!this.params.followPc || !moved)) { this.syncMap(); return; }
@@ -587,7 +589,7 @@ export class DisasmView extends View {
     if (!S.running) d.freeRun = false;
     if (settle || idx < top + 2 || idx > top + cnt - 3) L.scrollTop = Math.max(0, (idx - Math.floor(cnt / 3)) * r);
     if (!S.running || !d.sel) { this.setSel(d.rows[idx]); d.selPhys = S.pcPhys; }
-    if (settle) this.flashPc();
+    if (settle && !quiet) this.flashPc();
     WM.tickTitles();
   }
   flashPc() {

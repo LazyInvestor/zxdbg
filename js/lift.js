@@ -161,7 +161,7 @@ export function lift(f, prog, ctx = {}) {
       case 'call': case 'rst': {
         const la = targetLa(d.target);
         const nm = M === 'rst' ? `rst_${d.target.toString(16)}` : (la !== null && ctx.label ? ctx.label(la) : null) || `sub_${(d.target & 0xFFFF).toString(16)}`;
-        const args = Object.entries(K).filter(([, v]) => v !== null).map(([r, v]) => `${r}=${h8(v)}`).join(' ');
+        const args = Object.entries(K).filter(([, v]) => v !== null).map(([r, v]) => `${r}=${/^(a|f|i|r)$/.test(r) ? h8(v) : hx(v)}`).join(' ');   // пары — целиком, не байт
         const callee = prog.functionAt(prog.resolve(d.target, w, page));
         const cr = callee && callee !== f ? prog.regs(callee) : null;
         note = [args, cr ? `in: ${cr.in.join(' ') || '-'} → out: ${cr.out.join(' ') || '-'}` : ''].filter(Boolean).join(' · ');

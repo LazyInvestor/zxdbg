@@ -108,7 +108,7 @@ function hitBits() { return 0; }
 export class AyView extends View {
   static TYPE = 'ay'; static TITLE = 'AY-3-8910'; static ICON = 'audio-lines'; static INK = 'var(--magenta)'; static SINGLE = true;
   static SIZE = { w: 460, h: 300 };
-  static NAMES = [T('Тон A мл.'), T('Тон A ст.'), T('Тон B мл.'), T('Тон B ст.'), T('Тон C мл.'), T('Тон C ст.'), T('Шум'), T('Микшер'), T('Громк. A'), T('Громк. B'), T('Громк. C'), T('Огиб. мл.'), T('Огиб. ст.'), T('Форма огиб.'), T('Порт A'), T('Порт B')];
+  static get NAMES() { return [T('Тон A мл.'), T('Тон A ст.'), T('Тон B мл.'), T('Тон B ст.'), T('Тон C мл.'), T('Тон C ст.'), T('Шум'), T('Микшер'), T('Громк. A'), T('Громк. B'), T('Громк. C'), T('Огиб. мл.'), T('Огиб. ст.'), T('Форма огиб.'), T('Порт A'), T('Порт B')]; }
   init() {
     this.bar = h('div.view-toolbar');
     this.tbl = h('table.list');

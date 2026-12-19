@@ -332,8 +332,8 @@ export class Session {
       case 'machine': {
         if (msg.model === 'list') return { models: PROFILE_ORDER.map(id => ({ id, ...PROFILES[id], needs: PROFILES[id].roms.map(r => r.id) })) };
         if (msg.model === m.prof.id) return { profile: this.profileInfo() };
+        dbg.setMachine(msg.model);                         // неизвестная модель бросит исключение — авто-выбор остаётся
         this.autoModel = false;                            // выбрал пользователь — снимки модель больше не меняют
-        dbg.setMachine(msg.model);
         for (const [id, d] of this.romImgs) m.setRomImage(id, d);
         this.romDirty = true; this.invalidate(); this.lastAnalysis = null;
         return { profile: this.profileInfo(), __fx: 'stopped' };
@@ -404,32 +404,34 @@ export class Session {
         return SENT;
       }
       case 'bp': {
-        if (msg.op === 'add') { const b = dbg.setBp({ page: msg.page, addr: msg.addr, cond: msg.cond || null, log: msg.log || null, enabled: msg.enabled !== false, hits: 0, countMode: msg.countMode, countN: msg.countN, logOnly: !!msg.logOnly, ignore: msg.ignore || 0 }); return { bp: { ...b }, bps: dbg.state(false).bps, __fx: 'light' }; }
+        if (msg.op === 'add') { dbg.checkCond(msg.cond); const b = dbg.setBp({ page: msg.page, addr: msg.addr, cond: msg.cond || null, log: msg.log || null, enabled: msg.enabled !== false, hits: 0, countMode: msg.countMode, countN: msg.countN, logOnly: !!msg.logOnly, ignore: msg.ignore || 0 }); return { bp: { ...b }, bps: dbg.state(false).bps, __fx: 'light' }; }
         if (msg.op === 'del') dbg.delBp(msg.id);
         if (msg.op === 'toggle') { for (const b of dbg.bps.values()) if (b.id === msg.id) b.enabled = b.enabled === false; dbg.rebuildMasks(); }
-        if (msg.op === 'update') dbg.updateBp(msg.id, msg.patch || {});
+        if (msg.op === 'update') { if (msg.patch && msg.patch.cond !== undefined) dbg.checkCond(msg.patch.cond); dbg.updateBp(msg.id, msg.patch || {}); }
         if (msg.op === 'clear') dbg.clearBps();
         return { bps: dbg.state(false).bps, __fx: 'light' };
       }
       case 'portbp': {
-        if (msg.op === 'add') { const b = dbg.addPortBp({ port: msg.port, mask: msg.mask, rw: msg.rw, cond: msg.cond || null, log: msg.log || null, logOnly: !!msg.logOnly, enabled: msg.enabled !== false, ignore: msg.ignore || 0 }); return { bp: { ...b }, portBps: dbg.portBpList(), __fx: 'light' }; }
+        if (msg.op === 'add') { dbg.checkCond(msg.cond); const b = dbg.addPortBp({ port: msg.port, mask: msg.mask, rw: msg.rw, cond: msg.cond || null, log: msg.log || null, logOnly: !!msg.logOnly, enabled: msg.enabled !== false, ignore: msg.ignore || 0 }); return { bp: { ...b }, portBps: dbg.portBpList(), __fx: 'light' }; }
         if (msg.op === 'del') dbg.delPortBp(msg.id);
-        if (msg.op === 'update') { for (const b of dbg.portBps) if (b.id === msg.id) Object.assign(b, msg.patch || {}); }
+        if (msg.op === 'update') { if (msg.patch && msg.patch.cond !== undefined) dbg.checkCond(msg.patch.cond); for (const b of dbg.portBps) if (b.id === msg.id) Object.assign(b, msg.patch || {}); }
         if (msg.op === 'clear') dbg.clearPortBps();
         return { portBps: dbg.portBpList(), __fx: 'light' };
       }
       case 'wp': {
-        if (msg.op === 'add') { const id = dbg.addWp(msg.page, msg.addr, msg.len || 1, msg.rw || 'rw', msg.cond || null, msg.enabled !== false); return { id, wps: dbg.state(false).wps, __fx: 'light' }; }
+        if (msg.op === 'add') { dbg.checkCond(msg.cond); const id = dbg.addWp(msg.page, msg.addr, msg.len || 1, msg.rw || 'rw', msg.cond || null, msg.enabled !== false); return { id, wps: dbg.state(false).wps, __fx: 'light' }; }
         if (msg.op === 'del') dbg.delWp(msg.id);
-        if (msg.op === 'update') dbg.updateWp(msg.id, msg.patch || {});
+        if (msg.op === 'update') { if (msg.patch && msg.patch.cond !== undefined) dbg.checkCond(msg.patch.cond); dbg.updateWp(msg.id, msg.patch || {}); }
         if (msg.op === 'clear') { dbg.wps.clear(); dbg.rebuildMasks(); }
         return { wps: dbg.state(false).wps, __fx: 'light' };
       }
       case 'watch': dbg.setWatches(msg.list || []); return { watches: dbg.watchValues, __fx: 'light' };
       case 'cmd': {
         dbg.log('❯ ' + msg.text, 'in');
-        if (/^\s*machine\s/i.test(msg.text)) this.autoModel = false;   // консольная команда machine — выбор пользователя
+        // «machine <id>» — выбор пользователя (снимки модель больше не меняют); «machine list» и опечатка — нет
+        const pick = /^\s*machine(?:\s+(?!(?:list|models)\b)\S)/i.test(msg.text);
         const lines = dbg.command(msg.text);
+        if (pick && !lines.some(l => String(l).startsWith(T('ошибка: ')))) this.autoModel = false;
         for (const l of lines) dbg.log(l, 'out');
         if (/^(poke|fill|a|asm)\b/i.test(msg.text.trim())) { this.invalidate(); this.romDirty = true; }   // консольная запись может попасть и в ПЗУ
         if (!dbg.running) { this.postState(true); this.postFrame(true); } else { this.postState(false); }

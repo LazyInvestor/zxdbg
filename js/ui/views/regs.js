@@ -45,7 +45,7 @@ function romFont() {
   }
   return romFontCache;
 }
-// 8 байтов знака для кода A. Шрифт и UDG — из памяти машины (CHARS $5C06, UDG $5C7B: программа могла их сменить);
+// 8 байтов знака для кода A. Шрифт и UDG — из памяти машины (CHARS $5C36, UDG $5C7B: программа могла их сменить);
 // адрес знака = CHARS + код×8, как в ПЗУ (PRINT-OUT-2, $0B65), т.е. код 32 лежит на CHARS+256.
 // Блоки 128–143 — по формуле ПЗУ ($0B38): бит 0 — верх справа, 1 — верх слева, 2 — низ справа, 3 — низ слева
 export const zxGlyph = function (a) {
@@ -57,7 +57,7 @@ export const zxGlyph = function (a) {
   }
   if (a < 32 || a > 164) return null;                                   // управляющие коды и токены — текст, глифа нет
   const pg5 = S.pages.get(5); if (!pg5) return null;
-  const chars = pg5[0x1C06] | pg5[0x1C07] << 8, udg = a >= 144, cPage = S.map[chars >> 14];
+  const chars = pg5[0x1C36] | pg5[0x1C37] << 8, udg = a >= 144, cPage = S.map[chars >> 14];
   // системные переменные годны, только если под CHARS+256 пустой пробел, а за ним есть рисунок (в демо их часто затирают);
   // иначе — стандартный шрифт из ПЗУ машины, а UDG показать нечем
   const probe = rd(cPage, chars + 256, 8 + 256), sane = !!probe && probe.slice(0, 8).every(b => !b) && probe.slice(8).some(b => b);

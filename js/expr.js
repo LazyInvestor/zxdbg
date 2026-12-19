@@ -46,10 +46,13 @@ export function tokenize(src) {
       out.push({ t: 'num', v: s.charCodeAt(0) | 0, str: s });
       continue;
     }
-    if (/[A-Za-z_?.@]/.test(c) || c === '$') {
+    // «?» не начинает идентификатор, а «$zz» / «$_x» — идентификатор целиком: иначе токен получался пустым,
+    // i не двигался, и лексер крутился, пока не кончалась память (worker зависал на «bp $start»)
+    if (/[A-Za-z_.@]/.test(c) || c === '$') {
       if (c === '$' && !/[A-Za-z0-9_]/.test(src[i + 1] || '')) { out.push({ t: 'id', v: '$' }); i++; continue; }
       let j = i;
-      while (j < n && /[A-Za-z0-9_'.@#]/.test(src[j])) j++;
+      while (j < n && /[A-Za-z0-9_$'.@#]/.test(src[j])) j++;
+      if (j === i) throw new Error(T("неизвестный символ «{0}»", (c)));     // страховка: пустой токен — это бесконечный цикл
       out.push({ t: 'id', v: src.slice(i, j) });
       i = j;
       continue;
@@ -71,6 +74,7 @@ const BIN = {
 };
 
 export function evaluate(src, ctx = {}) {
+  if (typeof src !== 'string' || !src.trim()) throw new Error(T('нужен аргумент'));     // иначе — «Cannot read properties of undefined»
   const tk = tokenize(src);
   let i = 0, quiet = 0;                           // quiet > 0: правую часть && / || только разбираем, не вычисляем (как в C — без короткого замыкания здесь лишние ошибки)
   const peek = () => tk[i];
@@ -114,6 +118,8 @@ export function evaluate(src, ctx = {}) {
       if (t.v === '-') return -v;
       if (t.v === '~') return ~v;
       if (t.v === '!') return v ? 0 : 1;
+      if (t.v === '<') return v & 0xFF;                 // <(выражение) / >выражение — младший / старший байт, как <метка
+      if (t.v === '>') return (v >> 8) & 0xFF;
       return v;
     }
     throw new Error(T("неожиданное «{0}»", (t.v)));
@@ -131,8 +137,8 @@ export function evaluate(src, ctx = {}) {
         case '+': left += right; break;
         case '-': left -= right; break;
         case '*': left *= right; break;
-        case '/': if (!right) { if (quiet) break; throw new Error(T('деление на ноль')); } left = Math.trunc(left / right); break;
-        case '%': if (!right) { if (quiet) break; throw new Error(T('деление на ноль')); } left %= right; break;
+        case '/': if (!right) { if (quiet || ctx.noDivZero) break; throw new Error(T('деление на ноль')); } left = Math.trunc(left / right); break;
+        case '%': if (!right) { if (quiet || ctx.noDivZero) break; throw new Error(T('деление на ноль')); } left %= right; break;
         case '&': left &= right; break;
         case '|': left |= right; break;
         case '^': left ^= right; break;
@@ -153,6 +159,13 @@ export function evaluate(src, ctx = {}) {
   const v = expr();
   if (i < tk.length) throw new Error(T("лишнее «{0}»", (tk[i].v)));
   return v;
+}
+
+// только синтаксис: имена и функции не вычисляются, деление на ноль не ошибка — проверка условий
+// брейкпоинтов и выражений watches при вводе (иначе ошибка вылезет лишь при срабатывании)
+export function checkSyntax(src) {
+  const zero = () => 0;
+  return evaluate(src, { pc: 0, get: zero, fn: zero, noDivZero: true });
 }
 
 // форматирование чисел

@@ -24,7 +24,9 @@ export function parseLst(text) {
     // «XX XX XX...» — строка длиннее трёх байтов (список db, ds): cont, длина run считается в loadLst
     const col = raw.slice(11, 23), run = /\.\.\./.test(col);
     const bytes = col.replace(/\.\.\./g, ' ').trim().split(/\s+/).filter(h => /^[0-9A-Fa-f]{2}$/.test(h)).map(h => parseInt(h, 16));
-    lines.push({ file, line: parseInt(raw.slice(0, 4), 10), macro: raw[4] === '+', addr: parseInt(raw.slice(6, 10), 16), off: -1, bytes, cont: run, run: 0, text: raw.slice(23).replace(/\s+$/, ''), page: -1 });
+    // разворот макро/DUP помечен «>» в начале колонки текста (sjasmplus) или «+» в 5-й позиции (старые версии)
+    const text = raw.slice(23).replace(/\s+$/, ''), macro = raw[4] === '+' || (/^\d{3}\+/.test(raw)) || text.startsWith('>');
+    lines.push({ file, line: parseInt(raw.slice(0, 4), 10), macro, addr: parseInt(raw.slice(6, 10), 16), off: -1, bytes, cont: run, run: 0, text: macro && text.startsWith('>') ? text.slice(1) : text, page: -1 });
   }
   return lines;
 }

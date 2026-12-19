@@ -168,6 +168,55 @@ class ServerTest(unittest.TestCase):
         st, body, _ = self.get('api/ai/models?provider=nosuch')
         self.assertIn(st, (400, 502))
 
+    def test_10_bad_paths_answer_json(self):
+        # нулевой байт в пути и каталог без прав на чтение — раньше обрывали соединение с трейсбеком
+        st, _, _ = self.get('files/%00x')
+        self.assertEqual(st, 400)
+        st, _, _ = self.get('abs/%00.rom')
+        self.assertEqual(st, 400)
+        st, body, _ = self.get('api/tree?path=%00x')
+        self.assertEqual(st, 404)
+        self.assertFalse(json.loads(body)['ok'])
+        locked = os.path.join(self.tmp, 'locked')
+        os.makedirs(locked, exist_ok=True)
+        os.chmod(locked, 0)
+        try:
+            if os.geteuid() != 0:                                     # root читает всё
+                st, body, _ = self.get('api/tree?path=locked')
+                self.assertEqual(st, 403)
+                self.assertFalse(json.loads(body)['ok'])
+        finally:
+            os.chmod(locked, 0o755)
+        self.assertIsNone(self.proc.poll(), 'сервер должен пережить кривые пути')
+
+    def test_11_negative_content_length(self):
+        s = socket.create_connection(('127.0.0.1', self.port), timeout=5)
+        try:
+            s.sendall(b'POST /api/annotations HTTP/1.1\r\nHost: 127.0.0.1\r\nContent-Length: -5\r\n\r\n')
+            data = b''
+            while b'\r\n\r\n' not in data:
+                chunk = s.recv(4096)
+                if not chunk:
+                    break
+                data += chunk
+        finally:
+            s.close()
+        self.assertTrue(data.startswith(b'HTTP/1.0 400'), data[:40])
+
+    def test_12_rom_spec_and_candidates(self):
+        import importlib.util
+        spec = importlib.util.spec_from_file_location('zxdbg_server', os.path.join(ROOT, 'server.py'))
+        srv = importlib.util.module_from_spec(spec)
+        spec.loader.exec_module(srv)
+        self.assertEqual(srv.parse_rom_spec('48:rom/48.rom'), ('48', 'rom/48.rom'))
+        self.assertEqual(srv.parse_rom_spec('128.rom'), ('128', '128.rom'))
+        self.assertEqual(srv.parse_rom_spec('C:\\roms\\48.rom'), ('48', 'C:\\roms\\48.rom'))     # диск Windows — не идентификатор
+        self.assertEqual(srv.parse_rom_spec('C:/roms/scorp.rom'), ('scorp', 'C:/roms/scorp.rom'))
+        for rid, names in (('48', ['48.rom']), ('trdos', ['trdos.rom']), ('plus3', ['p2a40.rom']), ('pentagon', ['pentagon.rom'])):
+            for n in names:                                           # Linux-папки ZEsarUX ищутся для всех образов, не только для 128
+                self.assertIn('/usr/share/zesarux/roms/' + n, srv.ROM_SETS[rid])
+                self.assertIn(os.path.expanduser('~/.zesarux/roms/' + n), srv.ROM_SETS[rid])
+
 
 if __name__ == '__main__':
     unittest.main(verbosity=2)

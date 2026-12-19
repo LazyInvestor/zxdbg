@@ -96,5 +96,25 @@ const mk = (im2vec) => {
   z.step();
   ok((z.h << 8 | z.l) === 0x4321 && z.sp === 1, `pop hl через границу памяти: HL=${(z.h << 8 | z.l).toString(16)} sp=${z.sp}`);
 }
+// v1.0.2: контеншн по Fuse — смещение JR cc без перехода и повторный цикл HALT контендятся, как выборка опкода;
+// NMI увеличивает R и сбрасывает Q; чтение портов AY возвращает значение регистра
+{
+  const { Spectrum } = await import('../js/machine.js');
+  const m = new Spectrum('s128', null);
+  const put = (a, ...b) => m.mem.set(b, 5 * 16384 + (a & 0x3FFF));
+  const at = (pc, t) => { m.cpu.reset(true); m.cpu.pc = pc; m.cpu.t = t; m.cpu.frame = 10; m.cpu.iff1 = 0; m.cpu.iff2 = 0; m.cpu.f = 0x01; m.cpu.halted = false; m.cpu.hang = false; };
+  put(0x4000, 0x30, 0x00); at(0x4000, 14335); m.cpu.step();
+  ok(m.cpu.t - 14335 === 10, `jr nc без перехода в контендированной памяти: ${m.cpu.t - 14335}T (fuse: 10)`);
+  m.mem.set([0x30, 0x00], 8 * 16384); at(0x0000, 14335); m.cpu.step();
+  ok(m.cpu.t - 14335 === 7, `jr nc без перехода в ПЗУ: ${m.cpu.t - 14335}T (7)`);
+  put(0x4000, 0x76); at(0x4000, 14336); m.cpu.step(); const t1 = m.cpu.t; m.cpu.step();
+  ok(t1 - 14336 === 10 && m.cpu.t - t1 === 8, `halt в контендированной памяти: ${t1 - 14336}T, повтор ${m.cpu.t - t1}T (fuse: 4+6, 4+4)`);
+  at(0x0000, 0); m.cpu.r = 1; m.cpu.q = 1; m.cpu.nmi();
+  ok(m.cpu.r === 2 && m.cpu.q === 0 && m.cpu.pc === 0x66 && m.cpu.t === 11, `nmi: R=${m.cpu.r} Q=${m.cpu.q} PC=${m.cpu.pc.toString(16)} t=${m.cpu.t}`);
+  m.ay.regs[7] = 0x3F; m.ay.regs[1] = 0x42; m.ay.sel = 7;
+  ok(m.cpu.bus.in(0xFFFD) === 0x3F, `128K: IN #FFFD = ${m.cpu.bus.in(0xFFFD).toString(16)} (значение регистра 7, не номер)`);
+  const m3 = new Spectrum('plus3', null); m3.ay.regs[1] = 0x42; m3.ay.sel = 1;
+  ok(m3.cpu.bus.in(0xFFFD) === 0x42 && m3.cpu.bus.in(0xBFFD) === 0x42, `+3: IN #FFFD/#BFFD = ${m3.cpu.bus.in(0xFFFD).toString(16)}/${m3.cpu.bus.in(0xBFFD).toString(16)} (порты обменены)`);
+}
 console.log(fails ? `z80: ${fails} FAIL` : 'z80: ok');
 process.exit(fails ? 1 : 0);

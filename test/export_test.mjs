@@ -81,5 +81,11 @@ const imp = parseLabels('FOO: EQU 0x1234\nBAR equ $5678 ; x\nBAZ = 9\n|src/a.asm
 const names = imp.labels.map(l => l.name + '=' + l.value.toString(16)).join(' ');
 if (!/FOO=1234/.test(names) || !/BAR=5678/.test(names) || !/BAZ=9/.test(names)) { console.log('  FAIL parseLabels:', names); fails++; }
 ok(/FOO=1234/.test(names) && /BAR=5678/.test(names) && /BAZ=9/.test(names), `parseLabels: ${names}`);
+// v1.0.2: настоящий sjasmplus SLD v1 (строка начинается с имени файла, значение десятичное), константы — тип K
+{ const imp2 = parseLabels('sldtest.asm|3||0|2|32768|L|,MAIN,\nsldtest.asm|9||0|2|33000|L|,mod.sub\nsldtest.asm|11||0|-1|12|K|,CONST\n');
+  const nm = imp2.labels.map(l => l.name + '=' + l.value.toString(16) + (l.pages ? '@' + l.pages.join('.') : '')).join(' ');
+  ok(/MAIN=8000@2/.test(nm) && /mod\.sub=80e8@2/.test(nm) && /CONST=c\b/.test(nm), `SLD v1 (sjasmplus ≥ 1.15): ${nm}`); }
+{ const imp3 = parseLabels('|src/a.asm|12|src/a.asm|10|3|C000|L|mod,label,local\n');
+  ok(imp3.labels.length === 1 && imp3.labels[0].name === 'local' && imp3.labels[0].value === 0xC000 && imp3.labels[0].pages.join() === '3', `SLD с ведущей «|»: ${imp3.labels.map(l => l.name + '=' + l.value.toString(16))}`); }
 console.log(fails ? `export: ${fails} FAIL` : 'export: ok');
 process.exit(fails ? 1 : 0);

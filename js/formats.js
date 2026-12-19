@@ -148,6 +148,7 @@ export function parseTZX(u8) {
         if (size < 10) throw new Error(T('TZX 0x18: слишком короткий блок'));
         blk.pauseMs = b16();
         blk.rate = b16() | b8() << 16;
+        if (!(blk.rate > 0)) throw new Error(T('TZX 0x18: нулевая частота дискретизации CSW'));
         blk.compression = b8();
         blk.pulses = b32();
         blk.rle = bytes(size - 10);
@@ -310,8 +311,22 @@ function _emit(builder, { pilotT, pilotPulses, sync, sync1 = SYNC1_T, sync2 = SY
   builder.pause(pauseT);
 }
 
+// Импульсов в ленте не может быть сколько угодно: маленький TZX/TAP с огромными счётчиками (тон на 65535 импульсов
+// × 2000 блоков = 10 КБ) разворачивался в сотни миллионов импульсов и гигабайты памяти. Оценка — до построения.
+const MAX_PULSES = 48e6;                           // ≈ часы плотного сигнала; реальные ленты — миллионы
+export function estimatePulses(t0) {
+  if (!t0) return 0;
+  return (t0.tone?.count || 0) + (t0.tone?.pulses?.length || 0) + (t0.csw ? t0.csw.rle.length : 0) + (t0.pilotPulses || 0)
+    + (t0.sync ? 2 : 0) + (t0.data ? t0.data.length * 16 + 1 : 0) + (t0.pauseT > 0 ? 1 : 0);
+}
+function _checkTapeSize(summaries) {
+  let n = 0;
+  for (const b of summaries) { n += estimatePulses(b._timing); if (n > MAX_PULSES) break; }
+  if (n > MAX_PULSES) throw new Error(T('лента слишком длинная: больше {0} млн импульсов', (MAX_PULSES / 1e6)));
+}
 // общий конструктор ленты из блоков: блоки получают startPulse, ms и метки начала/конца
 function _buildTape(summaries, meta) {
+  _checkTapeSize(summaries);
   const durs = [], lvls = [], marks = [], out = [];
   let lvl = 0, tAcc = 0;
   const builder = {
@@ -348,7 +363,11 @@ export function tapeFromTZX(u8) {
   for (let j = 0; j < all.length && !stopped; j++) {
     if (++guard > 100000) throw new Error(T('TZX: слишком много переходов (цикл 0x23?)'));
     const src = all[j];
-    if (src.id === 0x23) { j += src.jump - 1; continue; }          // относительный переход (следующий = j + jump)
+    if (src.id === 0x23) {                                        // относительный переход (следующий = j + jump)
+      const to = j + src.jump;
+      if (to < 0 || to > all.length) throw new Error(T('TZX: блок 0x23 переходит за пределы файла'));   // иначе все[j] === undefined
+      j = to - 1; continue;
+    }
     const b = { index: idx++, id: src.id, type: src.type, flag: src.flag ?? 0, name: src.name || '',
                 label: src.label || '', start: 0, length: src.length || 0, param1: 0, param2: 0,
                 parityOk: src.parityOk ?? null, data: src.data, offset: src.offset, text: src.text };
@@ -419,6 +438,7 @@ export function tapeFromTZX(u8) {
 
 // вариант _buildTape с тонами/CSW/уровнем (у 0x12/0x13/0x15/0x18 нестандартная эмиссия)
 function _buildTapeTZX(summaries, meta) {
+  _checkTapeSize(summaries);
   const durs = [], lvls = [], marks = [], out = [];
   let lvl = 0, tAcc = 0;
   const pulse = (t, forced) => { durs.push(t); lvls.push(forced != null ? forced : lvl); lvl = (forced != null ? forced : lvl) ^ 1; tAcc += t; };
@@ -439,7 +459,7 @@ function _buildTapeTZX(summaries, meta) {
           if (v) pulse(Math.round(v * scale));
           else {
             if (i + 4 > rle.length) throw new Error(T('TZX 0x18: оборванный RLE-эскейп'));
-            pulse(Math.round((rle[i] | rle[i + 1] << 8 | rle[i + 2] << 16 | rle[i + 3] << 24) * scale));
+            pulse(Math.round(((rle[i] | rle[i + 1] << 8 | rle[i + 2] << 16 | rle[i + 3] << 24) >>> 0) * scale));     // u32: без >>> 0 длины ≥ 2^31 отрицательные
             i += 4;
           }
         }
@@ -495,7 +515,7 @@ export function parseTRD(u8) {
       if (c0 === 0x00) { done = true; break; }            // конец каталога
       if (c0 === 0x01) continue;                          // удалённый файл — пропускаем
       const nSec = u8[o + 13];
-      const pos = u8[o + 15] * 16 + (u8[o + 14] - 1);     // логический номер первого сектора
+      const pos = u8[o + 15] * 16 + (Math.max(1, Math.min(16, u8[o + 14])) - 1);   // логический номер первого сектора; сектор 0 в битом каталоге не даёт отрицательного смещения
       const off = pos * 256;
       files.push({
         index: files.length, name: clean(str(u8, o, 8)), type: String.fromCharCode(u8[o + 8]),

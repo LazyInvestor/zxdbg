@@ -1,7 +1,7 @@
 // Символы sjasmplus на тестовой фикстуре: .sym, .lst, привязка строк листинга и меток к банкам по памяти.
 // Регрессы: банк строки с нулями или одним байтом (ds, db 0) определялся по первому попавшемуся банку,
 // метка с комментарием в той же строке не получала банк.
-import { Symbols } from '../js/symbols.js';
+import { Symbols, parseLst } from '../js/symbols.js';
 import { Spectrum } from '../js/machine.js';
 import { PAGE } from '../js/consts.js';
 import { ROM128, SNA, SYM, LST, sym } from './lib/res.mjs';
@@ -41,5 +41,8 @@ const ph = m.phys(0x80E3), save = m.mem[ph];
 m.mem[ph] ^= 0xFF;
 ok(![...S.matchedLines([8, 5, 2, 3], m.mem)].some(([a]) => a === A.mix8), 'изменённый байт: строка mix8 больше не совпадает с памятью');
 m.mem[ph] = save;
+// v1.0.2: разворот макро/DUP помечен «>» в начале колонки текста (sjasmplus) — macro = true, маркер не попадает в текст
+{ const L = parseLst('196   9000 00 40       >        dw $4000\n1970+ 9002 20 40                ld a,1\n10    8000 3E 01                ld a,1\n');
+  ok(L.length === 3 && L[0].macro === true && L[0].text === '        dw $4000' && L[0].bytes.join() === '0,64' && L[1].macro === true && L[1].text === '         ld a,1' && L[2].macro === false, `parseLst: маркер макро «>»: ${JSON.stringify(L.map(l => [l.macro, l.text]))}`); }
 console.log(fails ? `symbols: ${fails} FAIL` : 'symbols: ok');
 process.exit(fails ? 1 : 0);

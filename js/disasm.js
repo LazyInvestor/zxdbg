@@ -76,7 +76,7 @@ export function decode(addr, mem) {
       else if (z === 6) { r.mnem = 'im'; r.undoc = y !== 0 && y !== 2 && y !== 3; O('n', String(IMV[y]), IMV[y]); }
       else if (y < 2) { r.mnem = 'ld'; O('r8', y === 0 ? 'i' : 'r'); O('r8', 'a'); }
       else if (y < 4) { r.mnem = 'ld'; O('r8', 'a'); O('r8', y === 2 ? 'i' : 'r'); }
-      else if (y < 6) { r.mnem = y === 4 ? 'rrd' : 'rld'; O('mreg', '(hl)'); }
+      else if (y < 6) { r.mnem = y === 4 ? 'rrd' : 'rld'; }       // операнда в записи нет («rrd (hl)» sjasmplus не собирает)
       else return nop();
     } else if (x === 2 && z < 4 && y >= 4) { r.mnem = BLKN[op]; r.flow = 'block'; }
     else return nop();
@@ -366,7 +366,8 @@ export function assemble(src, addr, resolve = () => undefined) {
     case 'add': case 'adc': case 'sbc': case 'sub': case 'and': case 'xor': case 'or': case 'cp': {
       if (K[0] === 'rp' && (A0.prefix || A0.name === 'hl') && K[1] === 'rp') {   // 16-битные формы
         const pre = onePrefix(A0, A1);
-        if (mn === 'add') return b(pre, 0x09 | (A1.prefix ? 2 : A1.code) << 4);
+        // add hl,rp и add ix,iy,rp: RP без HL — «add hl,ix» / «add ix,hl» не существует (иначе молча выходило add ix,ix)
+        if (mn === 'add') { need(!(A1.prefix && A0.name === 'hl') && !(A0.prefix && A1.name === 'hl'), 'add hl,rp | add ix,rp  (rp = bc,de,sp,ix,iy; not hl with ix/iy)'); return b(pre, 0x09 | (A1.prefix ? 2 : A1.code) << 4); }
         need(!pre && ['adc', 'sbc'].includes(mn), 'adc/sbc hl,rp');
         return b(0xED, (mn === 'adc' ? 0x4A : 0x42) | A1.code << 4);
       }
@@ -410,6 +411,7 @@ export function assemble(src, addr, resolve = () => undefined) {
         need(!isHL(A0) && !isHL(A1), T('ld: ixh/ixl нельзя смешивать с h/l'));
         return b(pre, 0x40 | ds.code << 3 | ss.code);
       }
+      need(!(ds.code === 6 && ss.code === 6), T('(hl),(hl) не существует'));      // иначе молча выходил код $76 (halt)
       return b(0x40 | ds.code << 3 | ss.code);
     }
     case 'rlc': case 'rrc': case 'rl': case 'rr': case 'sla': case 'sra': case 'sll': case 'sl1': case 'srl':
@@ -420,8 +422,12 @@ export function assemble(src, addr, resolve = () => undefined) {
       const base = isRot ? ROTN[mn] << 3 : mn === 'bit' ? 0x40 | bit << 3 : mn === 'res' ? 0x80 | bit << 3 : 0xC0 | bit << 3;
       const s = r8sel(ops[0]);
       need(s, 'r|(hl)|(ix+d)');
-      // недокументированная форма «rlc (ix+d),r»: результат дублируется в регистр (биты z)
-      const z = isRot && P.length === 2 && (K[1] === 'r8' || K[1] === 'cc') && rc(A1) >= 0 ? rc(A1) : 6;
+      const nOps = isRot ? 1 : 2;                            // операндов у обычной формы (rot r | bit/res/set n,r)
+      // второй операнд — только у недокументированной формы «rot (ix+d),r» / «set n,(ix+d),r» (результат дублируется
+      // в регистр, биты z); «rlc b,(ix+5)» не существует: раньше (ix+5) молча терялся и выходило «rlc b»
+      need(P.length <= nOps || (s.prefix && P.length === nOps + 1), T('rot (ix+d),r — (ix+d) первым операндом'));
+      const A2 = P[nOps];
+      const z = A2 && (A2.k === 'r8' || A2.k === 'cc') && rc(A2) >= 0 ? rc(A2) : 6;
       if (s.prefix) return b(s.prefix, 0xCB, (s.disp ?? 0) & 0xFF, base | z);
       return b(0xCB, base | s.code);
     }

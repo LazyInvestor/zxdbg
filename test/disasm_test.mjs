@@ -77,5 +77,16 @@ const fmt = [];
 for (let a = 0x8000; a < 0x8008;) { const d = decode(a, mem); fmt.push(JSON.stringify(format(d, { label: v => v === 0x8000 ? 'START' : v === 0x8020 ? 'ay_sel' : null }))); a += d.len; }
 if (fmt.length !== 3 || !/"k":"mem","s":"\(ix\+\$03\)"/.test(fmt[0]) || !/"k":"lbl","s":"START"/.test(fmt[1]) || !/"k":"lbl","s":"ay_sel"/.test(fmt[2])) { bad++; fails.push(`format: ${fmt.join(' ')}`); }
 for (const f of fails.slice(0, 40)) console.log('  ' + f);
+// v1.0.2: регрессы ревью ассемблера/декодера
+const asmS = (src, addr = 0x8000) => { try { return [...assemble(src, addr)].map(x => x.toString(16).padStart(2, '0')).join(' '); } catch (e) { return 'throw'; } };
+for (const [src, want] of [
+  ['add hl,ix', 'throw'], ['add ix,hl', 'throw'], ['add hl,bc', '09'], ['add ix,bc', 'dd 09'], ['add ix,ix', 'dd 29'], ['add iy,sp', 'fd 39'],
+  ['set 0,(ix+5),b', 'dd cb 05 c0'], ['res 0,(ix+5),b', 'dd cb 05 80'], ['set 7,(iy-1),a', 'fd cb ff ff'], ['rlc (ix+5),b', 'dd cb 05 00'],
+  ['rlc b,(ix+5)', 'throw'], ['res 0,b,(ix+5)', 'throw'], ['set 0,(hl)', 'cb c6'], ['bit 0,a', 'cb 47'], ['bit 0,(ix+5),c', 'dd cb 05 41'],
+  ['ld (hl),(hl)', 'throw'], ['ld (hl),b', '70'], ['ld b,(hl)', '46'], ['ld (ix+5),b', 'dd 70 05'],
+]) { const got = asmS(src); if (got === want) ok++; else { bad++; fails.push(`asm «${src}»: ${got} (ожидалось ${want})`); } }
+{ const mem = [0xED, 0x67, 0xED, 0x6F, 0], r1 = decode(0x8000, a => mem[a - 0x8000] ?? 0), r2 = decode(0x8002, a => mem[a - 0x8000] ?? 0);
+  if (r1.mnem === 'rrd' && !r1.ops.length && r2.mnem === 'rld' && !r2.ops.length && text(r1) === 'rrd' && text(r2) === 'rld' && asmS('rrd') === 'ed 67') ok++;
+  else { bad++; fails.push(`rrd/rld: «${text(r1)}» → ${asmS(text(r1))} / «${text(r2)}»`); } }
 console.log(`disasm: round-trip ${ok} ok, ${bad} bad, ${skipped} skipped`);
 process.exit(bad ? 1 : 0);

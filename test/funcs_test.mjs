@@ -27,7 +27,9 @@ const S = (s) => [...s].join(',');
   need([0x77], 'a,h,l → ', 'ld (hl),a');
   need([0x7E], 'h,l → a', 'ld a,(hl)');
   need([0xED, 0xB0], 'b,c,d,e,h,l → b,c,d,e,f,h,l', 'ldir');
-  need([0x19], 'd,e,h,l → h,l', 'add hl,de');
+  need([0x19], 'd,e,h,l → f,h,l', 'add hl,de');          // add hl,rp меняет флаги
+  need([0xED, 0xA1], 'a,b,c,h,l → b,c,f,h,l', 'cpi');    // cpi/cpd: HL инкрементируется/декрементируется
+  need([0xED, 0xA9], 'a,b,c,h,l → b,c,f,h,l', 'cpd');
   need([0xED, 0x52], 'd,e,f,h,l → f,h,l', 'sbc hl,de');
   need([0xDD, 0xE5], 'ix,sp → sp', 'push ix');
   need([0xE1], 'sp → h,l', 'pop hl');
@@ -99,5 +101,14 @@ ok(pg2.funcs.every(f => f.insns.every((x, i) => !i || x.off > f.insns[i - 1].off
 // вызыватель не обязан определять то, что вызываемый только сохраняет: TONE_SET → AY_REG
 { const f = fn('TONE_SET'); ok(f && !reg(f).in.includes('BC') && !reg(f).in.includes('F'), `TONE_SET: IN ${reg(f).in.join(',') || '-'} (без BC и F от обёртки AY_REG)`); }
 // имена-догадки и признаки
+// v1.0.2: имя «push hl; pop de; ret» — move_hl_de (было move_l_de)
+{ const mem = new Uint8Array(PAGE).fill(0xC9); mem[0x100] = 0xE5; mem[0x101] = 0xD1; mem[0x102] = 0xC9;
+  const code = new Uint8Array(PAGE >> 3); for (const o of [0x100, 0x101, 0x102]) code[o >> 3] |= 1 << (o & 7);
+  const pr = new Program({ mem, romBase: 1, ramPages: 1, map: () => [0, 0, 0, 0], label: () => null });
+  pr.setCode(0, code);
+  const fs = pr.page(0).funcs;
+  const g = fs.length ? pr.guess(fs[0]) : '(функций: ' + fs.length + ')';
+  const gTxt = typeof g === 'object' ? JSON.stringify(g) : String(g);
+  ok(/move_hl_de/.test(gTxt), `guessName push hl/pop de: ${gTxt}`); }
 console.log(fails ? `funcs: ${fails} FAIL` : 'funcs: ok');
 process.exit(fails ? 1 : 0);

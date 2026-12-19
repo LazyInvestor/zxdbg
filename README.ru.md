@@ -1,7 +1,7 @@
 # zxdbg — дизасемблер и отладчик ZX Spectrum в браузере
 
 [![CI](https://github.com/LazyInvestor/zxdbg/actions/workflows/ci.yml/badge.svg)](https://github.com/LazyInvestor/zxdbg/actions/workflows/ci.yml)
-[![Версия](https://img.shields.io/badge/version-1.0.1-blue)](CHANGELOG.ru.md)
+[![Версия](https://img.shields.io/badge/version-1.0.2-blue)](CHANGELOG.ru.md)
 [![Лицензия: MIT](https://img.shields.io/badge/license-MIT-green)](LICENSE)
 
 **[English version of this file](README.md)**
@@ -72,14 +72,17 @@
 
 | файл            | размер | кому нужен |
 |-----------------|--------|------------|
-| `rom/48.rom`    | 16K    | Spectrum 48K; ПЗУ 0 у Pentagon, Scorpion, +2A/+3 |
-| `rom/128.rom`   | 32K    | Spectrum 128K и +2 (две половины по 16K: 48K BASIC и редактор 128K) |
+| `rom/48.rom`    | 16K    | Spectrum 48K; ПЗУ 0 у Pentagon и Scorpion; ПЗУ 0 и 2 у +2A/+3 |
+| `rom/128.rom`   | 32K    | Spectrum 128K и +2: две половины по 16K — страница 0 редактор 128K, страница 1 48K BASIC; ПЗУ 1 у Pentagon и Scorpion |
 | `rom/trdos.rom` | 16K    | TR-DOS в окне $3D00 |
-| `rom/3dos.rom`, `rom/3basic.rom` | по 16K | Spectrum +2A/+3 (две половины `plus3.rom`) |
+| `rom/pentagon.rom` | 32K | Pentagon: свой редактор 128K и 48K BASIC (имя файла ZEsarUX) |
+| `rom/p2a40.rom` (также `plus3.rom`, `p2a41.rom`, `p2f.rom`, `p2s.rom`) | 64K или 32K | Spectrum +2A/+3: +3 BASIC, +3DOS и свой 48K BASIC |
+| `rom/3dos.rom`, `rom/3basic.rom` | по 16K | Spectrum +2A/+3: отдельные файлы вместо целого образа |
 | `rom/scorp-svc.rom` | 16K | сервисное ПЗУ Scorpion ZS-256 |
 
-Найденные заменители: ПЗУ 48K — первая половина `128.rom`; для +3 и Scorpion — 128-е ПЗУ; строка состояния
-сообщает о замене.
+Найденные заменители: 48K BASIC — вторая половина `128.rom`; для +3 и Scorpion — редактор 128K; строка
+состояния сообщает о замене. Целые образы раскладываются по страницам ПЗУ так, как их видит железо, поэтому
+модели +2A/+3 и Pentagon работают на своих ПЗУ, как только установлен ZEsarUX.
 
 ## Язык интерфейса
 
@@ -262,7 +265,7 @@ TR-DOS: ПЗУ `trdos.rom` подхватывается и включается 
 
 ## Точность и тесты
 
-    bash test/run.sh                 # всё: 15 node-тестов, тест сервера, проверка словаря, синтаксис, версии
+    bash test/run.sh                 # всё: 17 node-тестов (включая фаззинг парсеров), тест сервера, проверка словаря, синтаксис, версии
     bash test/run.sh debug z80       # выбранные тесты
 
 Без образов ПЗУ набор тоже проходит: тестам, которым нужно настоящее ПЗУ (клавиатура, `LOAD ""`, функции ПЗУ),
