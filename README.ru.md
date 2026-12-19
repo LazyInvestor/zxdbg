@@ -1,7 +1,7 @@
 # zxdbg — дизасемблер и отладчик ZX Spectrum в браузере
 
 [![CI](https://github.com/LazyInvestor/zxdbg/actions/workflows/ci.yml/badge.svg)](https://github.com/LazyInvestor/zxdbg/actions/workflows/ci.yml)
-[![Версия](https://img.shields.io/badge/version-1.0.0-blue)](CHANGELOG.ru.md)
+[![Версия](https://img.shields.io/badge/version-1.0.1-blue)](CHANGELOG.ru.md)
 [![Лицензия: MIT](https://img.shields.io/badge/license-MIT-green)](LICENSE)
 
 **[English version of this file](README.md)**
@@ -146,6 +146,10 @@ AY-3-8910, Файлы и носители, Функции, Псевдокод, �
 
 ![Псевдокод функции `start` из примера](docs/img/pseudocode-ru.png)
 
+* Кнопка **PC** окна: при остановленной машине ведёт листинг к PC (строка на трети сверху, вспыхивает); во время
+  выполнения включает и выключает следование за PC (`⇧+щелчок` — только переключить). Когда машина останавливается
+  после свободного выполнения (брейкпоинт, пауза, вотчпоинт), строка PC всегда встаёт на эту же строку; при пошаговом
+  исполнении листинг стоит, пока PC не подойдёт к краю на 2–3 строки.
 * Профайлер тактов (XREFS/% TIME, «тепло» строк, топ функций), миникарта адресов.
 * `G` — goto: адрес (`$80d6`, `2:80d6`), метка, подсказки; `Alt+←/→` — история; `Enter` —
   следовать за переходом; `Shift+F10` — запуск до строки; `Ctrl+P` — псевдокод; `Shift+G` — граф блоков / листинг.

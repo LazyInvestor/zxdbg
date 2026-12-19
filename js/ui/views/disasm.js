@@ -24,7 +24,7 @@ export class DisasmView extends View {
   constructor(params) {
     super(params);
     this.d = { map: [...S.map], rows: [], winStart: [0, 0, 0, 0], winKey: ['', '', '', ''], sel: null, selPhys: 0, nav: [], navIdx: -1, pool: [], selTargets: null,
-      expand: new Map(), pin: [false, false, false, false], lastPcPhys: -1, ana: null, mmKey: '', decLines: null, decEntry: 0 };
+      expand: new Map(), pin: [false, false, false, false], lastPcPhys: -1, freeRun: false, ana: null, mmKey: '', decLines: null, decEntry: 0 };
     this.arrHl = -1;
     this.aiCmt = new Map();
   }
@@ -90,9 +90,9 @@ export class DisasmView extends View {
     this.mm.addEventListener('pointerup', () => { this.mm.onpointermove = null; }); this.mm.addEventListener('pointercancel', () => { this.mm.onpointermove = null; });
     this._offs = [
       on('state', () => { this.syncMap(); this.followPc(); this.updateChips(); this.render(); }),
-      on('frame', () => { if (S.running) { this.followPc(); this.render(); } else { this.syncMap(); this.updateChips(); } }),
+      on('frame', () => { if (S.running) { d.freeRun = true; this.followPc(); this.render(); } else { this.syncMap(); this.updateChips(); } }),   // freeRun — машина шла свободно: останов «дальним»
       on('analysis', res => { if (res.key === d.map.join(',')) { d.ana = res; d.winKey = ['', '', '', '']; this.graph.invalidate(); this.rebuild(true); this.render(); } }),
-      on('load', () => { d.map = [...S.map]; d.pin.fill(false); d.expand.clear(); d.nav = []; d.navIdx = -1; d.sel = null; d.selTargets = null; d.lastPcPhys = -1; d.ana = null; d.decLines = null; this.winKeyReset(); this.applyCols(); this.graph.reset(); this.requestAna(); setTimeout(() => { this.followPc(true); this.render(); }, 60); }),
+      on('load', () => { d.map = [...S.map]; d.pin.fill(false); d.expand.clear(); d.nav = []; d.navIdx = -1; d.sel = null; d.selTargets = null; d.lastPcPhys = -1; d.freeRun = false; d.ana = null; d.decLines = null; this.winKeyReset(); this.applyCols(); this.graph.reset(); this.requestAna(); setTimeout(() => { this.followPc(true); this.render(); }, 60); }),
       on('ann', () => this.onAnn()),
       on('settings', () => { this.applyCols(); this.graph.restyle(); }),
       on('goto', ({ page, addr }) => this.gotoAddr(page, addr)),
@@ -107,7 +107,7 @@ export class DisasmView extends View {
     // восстановленная позиция (раскладка сохранена со строкой `sel` — переключение языка пересоздаёт окна): применять, когда список размечен
     this.pendingSel = Array.isArray(this.params.sel) ? this.params.sel : null;
   }
-  destroy() { for (const f of this._offs || []) f(); }
+  destroy() { for (const f of this._offs || []) f(); clearTimeout(this.flashT); }
   show() { this.visible = true; if (this.mode === 'graph' && !this.graph.visible()) this.graph.show(); this.applyCols(); if (!this.d.ana && S.analysis && S.analysis.key === this.d.map.join(',')) { this.d.ana = S.analysis; this.winKeyReset(); this.rebuild(true); } this.rebuild(true); this.render();
     if (this.pendingSel) {                         // после restore — на сохранённую строку (иначе окно открывается на начале ПЗУ)
       const sel = this.pendingSel; this.pendingSel = null;
@@ -572,7 +572,7 @@ export class DisasmView extends View {
     if (!S.regs) return;
     this.syncMap();
     if (this.mode === 'graph') { this.graph.go(S.pcPhys, { follow: true }); return; }
-    if (this.mode !== 'disasm') return;
+    if (this.mode !== 'disasm' && this.mode !== 'source') return;
     const page = S.map[S.pc >> PAGE_SHIFT];
     let w = d.map.indexOf(page);
     if (w < 0) { w = S.pc >> PAGE_SHIFT; d.map[w] = page; d.pin[w] = false; this.winKeyReset(); this.updateChips(); this.requestAna(); }
@@ -580,9 +580,24 @@ export class DisasmView extends View {
     const idx = this.rowOfAddr(page, S.pc);
     if (idx < 0) return;
     const L = this.list, r = this.ROW(), top = L.scrollTop / r, cnt = L.clientHeight / r;
-    if (idx < top + 1 || idx > top + cnt - 2) L.scrollTop = Math.max(0, (idx - Math.floor(cnt / 3)) * r);
+    // машина шла свободно и остановилась (брейкпоинт, пауза, вотчпоинт) или про PC попросили (кнопка PC): строка PC всегда
+    // встаёт на одну и ту же строку — на трети сверху — и вспыхивает, её не ищут глазами. Пошаговое исполнение листинг
+    // не дёргает: он стоит, пока PC не подойдёт к краю (две строки сверху, три снизу)
+    const settle = !S.running && (force || d.freeRun);
+    if (!S.running) d.freeRun = false;
+    if (settle || idx < top + 2 || idx > top + cnt - 3) L.scrollTop = Math.max(0, (idx - Math.floor(cnt / 3)) * r);
     if (!S.running || !d.sel) { this.setSel(d.rows[idx]); d.selPhys = S.pcPhys; }
+    if (settle) this.flashPc();
     WM.tickTitles();
+  }
+  flashPc() {
+    const L = this.list;
+    if (!L) return;
+    L.classList.remove('pc-flash');
+    void L.offsetWidth;                                     // перезапуск анимации, если вспышка ещё шла
+    L.classList.add('pc-flash');
+    clearTimeout(this.flashT);
+    this.flashT = setTimeout(() => L.classList.remove('pc-flash'), 900);
   }
 
   // ---------- брейкпоинты, метки, комментарии ----------
@@ -776,7 +791,8 @@ export class DisasmView extends View {
     if (!S.symbols.haveLst) modes.splice(1, 1);
     for (const [m, t] of modes) { const b = h('button', { type: 'button', html: (m === 'graph' ? icon('waypoints', 13) : '') + `<span>${t}</span>`, class: m === this.mode ? 'on' : '', title: m === 'graph' ? T('Код блоками: граф базовых блоков функции (⇧G)') : '', on: { click: () => this.setMode(m) } }); bar.append(b); }
     bar.append(h('span.sep', { style: { width: '1px', height: '16px', background: 'var(--border)', margin: '0 2px' } }));
-    const fb = h('button', { type: 'button', html: icon('locate-fixed', 13) + '<span>PC</span>', class: this.params.followPc ? 'on' : '', title: T('Следовать за PC'), on: { click: () => this.setFollow(!this.params.followPc) } });
+    const fb = h('button', { type: 'button', html: icon('locate-fixed', 13) + '<span>PC</span>', class: this.params.followPc ? 'on' : '',
+      title: T('Перейти к PC · во время выполнения — следовать за PC (⇧+щелчок — переключить следование)'), on: { click: e => this.pcButton(e.shiftKey) } });
     bar.append(fb);
     const wins = ['$0000', '$4000', '$8000', '$C000'];
     const graph = this.mode === 'graph';                           // в графе банки не переключают: место — масштабу
@@ -810,6 +826,13 @@ export class DisasmView extends View {
   }
   updateChips() { if (this.chips && this.chips.isConnected) this.buildChips(); }
   setFollow(v) { this.params.followPc = v; this.updateChips(); if (v) this.followPc(true); }
+  // кнопка PC: идёт выполнение — включает/выключает следование (листинг скачет по коду, его останавливают); машина
+  // остановлена — ведёт листинг к PC (следование включается). ⇧+щелчок — переключить следование и при останове.
+  // Регресс: при останове щелчок молча выключал следование и ничего не показывал
+  pcButton(toggleOnly) {
+    if (toggleOnly || S.running) { this.setFollow(!this.params.followPc); return; }
+    this.setFollow(true);
+  }
   setMode(m) {
     const keep = this.d.sel ? { page: this.d.sel.page, addr: this.d.sel.addr } : null, was = this.mode;
     this.params.mode = m;

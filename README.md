@@ -1,7 +1,7 @@
 # zxdbg — ZX Spectrum disassembler and debugger in the browser
 
 [![CI](https://github.com/LazyInvestor/zxdbg/actions/workflows/ci.yml/badge.svg)](https://github.com/LazyInvestor/zxdbg/actions/workflows/ci.yml)
-[![Version](https://img.shields.io/badge/version-1.0.0-blue)](CHANGELOG.md)
+[![Version](https://img.shields.io/badge/version-1.0.1-blue)](CHANGELOG.md)
 [![License: MIT](https://img.shields.io/badge/license-MIT-green)](LICENSE)
 
 **[Русская версия этого файла](README.ru.md)**
@@ -153,6 +153,10 @@ Functions, Pseudocode, Source, AI assistant.
 
 ![Pseudocode of the example's `start` function](docs/img/pseudocode-en.png)
 
+* The **PC** button of the window: with the machine stopped it brings the listing to the PC (the row a third from the
+  top, it flashes); while the machine is running it turns following the PC on and off (`Shift+click` — toggle only).
+  When the machine stops after free running (a breakpoint, a pause, a watchpoint), the PC row always lands on that
+  same line; while stepping the listing stays until the PC comes within 2–3 rows of the edge.
 * T-state profiler (XREFS/% TIME, «heat» of rows, top functions), an address minimap.
 * `G` — go to: an address (`$80d6`, `2:80d6`), a label, with suggestions; `Alt+←/→` — history; `Enter` —
   follow the jump; `Shift+F10` — run to the line; `Ctrl+P` — pseudocode; `Shift+G` — graph / listing.

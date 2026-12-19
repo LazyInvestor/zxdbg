@@ -10,6 +10,19 @@ versions follow [Semantic Versioning](https://semver.org/). The Russian version 
 The version is stored in three places and checked by `bash test/run.sh`:
 the `VERSION` file, `js/version.js` (shown in the toolbar and the Help window) and the `## [X.Y.Z]` heading below.
 
+## [1.0.1] — 2026-12-19
+
+### Fixed
+
+- **The PC button** of the disassembler window with the machine stopped silently switched following off and did not go
+  anywhere — and after that breakpoints stopped moving the listing. Now: stopped — the listing goes to the PC (the
+  row a third from the top, it flashes; works in the Source mode too); running — the button turns following on and off
+  as before, `Shift+click` toggles following in any state.
+- **Where the listing stops.** When the machine stops after free running (a breakpoint, a pause, a watchpoint), the
+  PC row is always placed on the same line — a third from the top — and flashes, instead of staying wherever it
+  happened to be visible. While stepping the listing does not move until the PC comes within 2–3 rows of the edge
+  (it was 1–2).
+
 ## [1.0.0] — 2026-12-19
 
 First public release. Before it the whole code base went through a review; the fixes are listed here.
@@ -94,4 +107,5 @@ First public release. Before it the whole code base went through a review; the f
   `mksna.py` is fixed, the snapshot is rebuilt, and the tape test now checks that the example really runs
   both from the tape and from the snapshot.
 
+[1.0.1]: https://github.com/LazyInvestor/zxdbg/releases/tag/v1.0.1
 [1.0.0]: https://github.com/LazyInvestor/zxdbg/releases/tag/v1.0.0
