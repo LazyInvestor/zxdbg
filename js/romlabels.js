@@ -376,6 +376,14 @@ const sigParse = sig => {
   return v;
 };
 
+// совпадает ли подпись (первые байты рутины) с содержимым ПЗУ
+export function sigMatch(mem, base, addr, sig) {
+  const s = sigParse(sig), off = addr + s.off;
+  if (off + 4 > 16384) return false;
+  const at = base + off;
+  return s.words.includes(((mem[at] << 24) | (mem[at + 1] << 16) | (mem[at + 2] << 8) | mem[at + 3]) >>> 0);
+}
+
 // страница ПЗУ → {адрес: имя} по профилю, фактическому содержимому слотов (Spectrum.romSrc) и байтам памяти.
 // +3DOS и сервисное ПЗУ Scorpion встроенных меток не имеют; пустой слот (ПЗУ не загружено) — тоже
 export function romLabelPages(prof, mem, romBase, romSrc) {
@@ -390,9 +398,7 @@ export function romLabelPages(prof, mem, romBase, romSrc) {
       const addr = +a;
       if (addr >= 0x4000) continue;                           // системные переменные — не в ПЗУ
       if (!T[1][a]) continue;                             // метка без подписи не показывается
-      const sig = sigParse(T[1][a]), at = addr + sig.off;
-      if (at + 4 > 16384) continue;
-      if (sig.words.includes(((mem[base + at] << 24) | (mem[base + at + 1] << 16) | (mem[base + at + 2] << 8) | mem[base + at + 3]) >>> 0)) labels[addr] = T[0][a];
+      if (sigMatch(mem, base, addr, T[1][a])) labels[addr] = T[0][a];
     }
     out.set(romBase + i, labels);
   });

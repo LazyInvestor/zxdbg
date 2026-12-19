@@ -1,13 +1,14 @@
 // Статический анализ: рекурсивный обход кода от точек входа по текущей карте памяти.
 // Результат — в логических адресах этого 64K-пространства; xrefs дополнительно в физических.
-import { decode } from './disasm.js';
+import { decode, calcEnd } from './disasm.js';
 import { PAGE, PAGE_SHIFT, ROM0 } from './consts.js';
 
 export const XR = { call: 1, jmp: 2, jcc: 3, ref: 4, r: 5, w: 6, data: 7 };
 export const XR_NAME = ['', 'call', 'jmp', 'jcc', 'ref', 'read', 'write', 'data'];
 
 // opts: { seeds:[addr], labels: [addr] (именованные адреса — кандидаты в код), forceCode:[addr], forceData:[addr],
-//         executed: Uint8Array bitmap по физическим адресам (исполнявшиеся PC) }
+//         executed: Uint8Array bitmap по физическим адресам (исполнявшиеся PC),
+//         calc28: после RST $28 пропускаются литералы калькулятора (ПЗУ 48K BASIC / редактор 128K) }
 export function analyze(mem, map, opts = {}) {
   const phys = a => (map[a >> PAGE_SHIFT] << PAGE_SHIFT) | (a & (PAGE - 1));
   const rd = a => mem[phys(a)];
@@ -62,6 +63,10 @@ export function analyze(mem, map, opts = {}) {
         else if (d.flow === 'call' || d.flow === 'callcc' || d.flow === 'rst') { addX(a, d.target, XR.call); funcSet.add(d.target); push(d.target); }
         else if (d.flow === 'ret') break;
         else if (d.flow === 'halt') push((a + d.len) & 0xFFFF);
+        if (d.flow === 'rst' && d.target === 0x28 && opts.calc28) {   // литералы калькулятора — данные
+          const end = calcEnd(a + 1, rd);
+          if (end !== null) { for (let x = a + 1; x < end; x++) dataMark(x, 'r'); a = end; continue; }
+        }
         a = (a + d.len) & 0xFFFF;
       }
     }

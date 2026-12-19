@@ -85,7 +85,8 @@ export class Session {
     if (this.dbg.romRev !== this.dbg.romSent) {       // встроенные метки ПЗУ — только когда они изменились (модель, образы ПЗУ)
       this.dbg.romSent = this.dbg.romRev;
       const pages = {}; for (const [p, l] of this.dbg.symbols.rom) pages[p] = l;
-      st.romLabels = { pages, sysExtra: this.dbg.symbols.extra.map(s => [s.value, s.name]) };
+      const fx = {}; for (const [p, t] of this.dbg.romFx) fx[p] = t;
+      st.romLabels = { pages, sysExtra: this.dbg.symbols.extra.map(s => [s.value, s.name]), fx };
     }
     if (this.mediaRev !== this._mediaSent) {       // состав ленты/диска — только когда он изменился
       this._mediaSent = this.mediaRev;
@@ -137,7 +138,7 @@ export class Session {
       if (!any && page < m.romBase) return null;
       for (const p of this.ann.data) if ((p >> 14) === page) forceData.push(p);
       const map = [page, page, page, page];
-      const r = analyze(m.mem, map, { seeds: [], labels, forceCode, forceData, romBase: m.romBase, executed: this.execBitmap() });
+      const r = analyze(m.mem, map, { seeds: [], labels, forceCode, forceData, romBase: m.romBase, executed: this.execBitmap(), calc28: this.dbg.romCalc.has(map[0]) });
       bm = r.code.subarray(2 * 2048, 3 * 2048);
       this._cdata.set(page, r.data.subarray(2 * 2048, 3 * 2048));
     }
@@ -165,10 +166,17 @@ export class Session {
       const m = this.m;
       this._exec = null;
       this._prog = new Program({ mem: m.mem, romBase: m.romBase, ramPages: m.ramPages, map: () => m.map,
-        label: (page, off) => this.labelAt(page * PAGE + off), codeOf: page => this.pageCode(page) });
+        label: (page, off) => this.labelAt(page * PAGE + off), codeOf: page => this.pageCode(page), ...this.progEnv() });
       if (this.lastAnalysis) this.setCodeFrom(this.lastAnalysis);
     }
     return this._prog;
+  }
+  // эффекты рутин ПЗУ (js/romfx.js) и пропуск литералов калькулятора — общие для всех Program этой сессии
+  progEnv() {
+    return {
+      fx: phys => { const t = this.dbg.romFx.get(phys >> PAGE_SHIFT); return t ? t[phys & (PAGE - 1)] || null : null; },
+      calc28: this.dbg.romCalc,
+    };
   }
   setCodeFrom(A) {
     if (!this._prog) return;
@@ -237,7 +245,7 @@ export class Session {
     const dbg = this.dbg, m = this.m;
     const A = this.lastAnalysis && this.lastAnalysis.map.join(',') === map.join(',') ? this.lastAnalysis : dbg.analysis(map, { forceCode: [...this.ann.code], forceData: [...this.ann.data] });
     const prog = new Program({ mem: m.mem, romBase: m.romBase, ramPages: m.ramPages, map: () => map, label: (page, off) => this.labelAt(page * PAGE + off),
-      codeOf: page => { const w = map.indexOf(page); return w >= 0 ? A.code.subarray(w * 2048, (w + 1) * 2048) : null; } });
+      codeOf: page => { const w = map.indexOf(page); return w >= 0 ? A.code.subarray(w * 2048, (w + 1) * 2048) : null; }, ...this.progEnv() });
     for (let w = 0; w < 4; w++) prog.setCode(map[w], A.code.subarray(w * 2048, (w + 1) * 2048));
     const page0 = phys >> PAGE_SHIFT, off = phys & PM, win0 = map.indexOf(page0);
     const bm = win0 >= 0 ? A.code.subarray(win0 * 2048, (win0 + 1) * 2048) : this.pageCode(page0);   // страница вне окон дизасемблера — своя карта кода

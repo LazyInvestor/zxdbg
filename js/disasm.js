@@ -200,6 +200,17 @@ export const REGS = new Set([...REG8.map(r => r.replace(/[()]/g, '')), 'f', 'i',
 export const isCall = d => d.flow === 'call' || d.flow === 'callcc' || d.flow === 'rst';
 export const isRet = d => d.flow === 'ret' || d.flow === 'retcc';
 export const isUncondJump = d => d.flow === 'jmp';
+// конец цепочки литералов калькулятора (RST $28): адрес за последним байтом или null.
+// Литералы идут до $38 (end-calc); после $22 (stk-data) — ещё 5 байт числа. Включается только при ПЗУ с калькулятором.
+export function calcEnd(a, rd) {
+  a &= 0xFFFF;
+  for (let n = 0; n < 256; n++) {
+    const b = rd(a) & 0xFF;
+    if (b === 0x38) return (a + 1) & 0xFFFF;
+    a = (a + 1 + (b === 0x22 ? 5 : 0)) & 0xFFFF;
+  }
+  return null;
+}
 
 // ---------------------------------------------------------------------------
 // Мини-ассемблер: assemble('ld a,(hl)', addr, resolve) → Uint8Array. resolve(name) → число.

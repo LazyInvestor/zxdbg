@@ -1,6 +1,8 @@
 import { T, getLang } from '../i18n.js';
 // core.js v2 — состояние приложения, связь с worker, аннотации проекта, общие помощники UI.
 import { Symbols } from '../symbols.js';
+import { atomPairs, romFxHint } from '../romfx.js';
+export { atomPairs, romFxHint };
 import { Annotations } from '../annotations.js';
 import { PAGE, PAGE_SHIFT, W, H, SR } from '../consts.js';
 import { decode, format, text as disText, hx } from '../disasm.js';
@@ -55,6 +57,7 @@ export const S = {
   wr: null, portLog: [], totalTs: 0, journal: null, cdVersion: 0, cdOn: false, trace: { on: false, count: 0, first: 0 },
   tape: null, tapeInfo: null, disk: null, slots: [],
   symbols: new Symbols(),
+  romFx: new Map(),                                    // эффекты рутин ПЗУ (js/romfx.js): страница → { адрес: { in, out, keep } }
   analysis: null, anaMap: '', autoLabels: new Map(), pageCode: {}, pageData: {},
   snapName: '', snapPath: null, version: 0, frameImg: null, beamRow: H, loaded: false, lastStopPc: -1,
 };
@@ -122,6 +125,7 @@ const normJournal = j => j && j.buf && !(j.buf instanceof Uint32Array) ? { from:
 function applyRomLabels(r) {
   S.symbols.setRomPages(new Map(Object.entries(r.pages || {}).map(([p, l]) => [+p, l])));
   S.symbols.setExtraSysvars(r.sysExtra || []);
+  S.romFx = new Map(Object.entries(r.fx || {}).map(([p, t]) => [+p, t]));   // страница ПЗУ → { адрес: { in, out, keep } }
 }
 function applyState(msg) {
   if (msg.romLabels) applyRomLabels(msg.romLabels);

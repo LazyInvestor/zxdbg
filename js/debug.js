@@ -8,6 +8,7 @@ import { Symbols } from './symbols.js';
 import { PAGE, PAGE_SHIFT } from './consts.js';
 import { profileOf, PROFILES, PROFILE_ORDER } from './profiles.js';
 import { romLabelPages, SYSVARS_128 } from './romlabels.js';
+import { romFxPages } from './romfx.js';
 
 const J_BITS = 17;                                    // журнал: 2^17 инструкций по 32 байта (4 МБ)
 const J_CAP = 1 << J_BITS, J_MASK = J_CAP - 1;
@@ -87,6 +88,10 @@ export class Debugger {
     const m = this.m;
     this.symbols.setRomPages(romLabelPages(m.prof, m.mem, m.romBase, m.romSrc));
     this.symbols.setExtraSysvars((m.romSrc || []).some(s => s && s.role === 'ed') ? SYSVARS_128 : []);
+    // эффекты регистров рутин ПЗУ (js/romfx.js); литералы калькулятора после RST $28 — только у 48K BASIC
+    this.romFx = romFxPages(m.prof, m.mem, m.romBase, m.romSrc);
+    this.romCalc = new Set();                        // страницы 48K BASIC: после RST $28 в коде — литералы калькулятора
+    (m.romSrc || []).forEach((src, i) => { if (src && (src.role === 'b48' || src.role === 'b3')) this.romCalc.add(m.romBase + i); });
     this.romRev = (this.romRev || 0) + 1;
   }
 
@@ -708,7 +713,7 @@ export class Debugger {
         forceData.push(la + i); lstData.push(la + i);
       }
     }
-    const r = analyze(this.m.mem, map, { seeds: [this.cpu.pc, ...opts.seeds || []], labels: [...new Set(labels)], executed: exec, forceCode, forceData, romBase: this.m.romBase });
+    const r = analyze(this.m.mem, map, { seeds: [this.cpu.pc, ...opts.seeds || []], labels: [...new Set(labels)], executed: exec, forceCode, forceData, calc28: this.romCalc.has(map[0]), romBase: this.m.romBase });
     for (const a of lstData) { r.data[a >> 3] |= 1 << (a & 7); r.code[a >> 3] &= ~(1 << (a & 7)); r.bytes[a >> 3] &= ~(1 << (a & 7)); }
     // code/data logger: исполнявшееся — код; читавшееся/писавшееся как данные — данные
     const cd = this.cdOn ? new Uint8Array(4 * PAGE) : null;

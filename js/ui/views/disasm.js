@@ -2,7 +2,7 @@ import { T } from '../../i18n.js';
 // Вид «Дизасемблер»: виртуализованный список инструкций/данных/исходника по 4 окнам 64K, стрелки переходов,
 // миникарта, тултипы, контекстное меню, редактирование (метка, комментарий, байты, ассемблер), режим декомпиляции.
 import { S, P, settings, saveSettings, h, on, emit, send, label, labelPhys, decodeAt, pageName, pageShort, physName, hex, clamp, PAGE, PAGE_SHIFT,
-  showTip, hideTip, cancelTip, showMenu, prompt2, toast, requestAnalysis, scheduleAnalysis, annChanged, resolveAddr , icon } from '../core.js';
+  showTip, hideTip, cancelTip, showMenu, prompt2, toast, requestAnalysis, scheduleAnalysis, annChanged, resolveAddr, romFxHint, icon } from '../core.js';
 import { decode, format, isCall, assemble, MNEMONICS, DIRECTIVES, REGS, text as disText } from '../../disasm.js';
 import { View } from '../view.js';
 import { WM } from '../wm.js';
@@ -338,7 +338,12 @@ export class DisasmView extends View {
     }
     if (d.mnem === 'in' && d.ops[1] && d.ops[1].text === '(c)') { const port = c.b << 8 | c.c; if ((port & 1) === 0) parts.push(T('ULA: клавиатура/EAR')); else if ((port & 0xC002) === 0x8000) parts.push(T('AY: чтение регистра')); }
     // цель call/rst — подсказкой только если операнд показан числом (метки нет в операнде); иначе это повтор
-    if (d.flow === 'call' || d.flow === 'callcc' || d.flow === 'rst') { const l = lbl(d.target); if (l && !format(d, { label: lbl }).ops.some(o => o.k === 'lbl')) parts.push(`→ ${l}`); }
+    if (d.flow === 'call' || d.flow === 'callcc' || d.flow === 'rst' || d.flow === 'jmp') { const l = lbl(d.target); if (l && !format(d, { label: lbl }).ops.some(o => o.k === 'lbl')) parts.push(`→ ${l}`); }
+    // эффекты рутины ПЗУ (js/romfx.js): что испортит вызов
+    if ((d.flow === 'call' || d.flow === 'callcc' || d.flow === 'rst' || d.flow === 'jmp') && d.target !== null && d.target < 0x4000 && S.romFx) {
+      const t = S.romFx.get(map[0]), fx = t && t[d.target];
+      if (fx) parts.push(romFxHint(fx));
+    }
     if (d.flow === 'ret') { const a = S.memAt(map[c.sp >> PAGE_SHIFT], c.sp) | S.memAt(map[(c.sp + 1) >> PAGE_SHIFT], c.sp + 1) << 8; const pg = map[a >> PAGE_SHIFT]; if (pg === row.page) { const l = lbl(a); parts.push(`→ ${hex(a)}${l ? ' ' + l : ''}`); } }
     if (d.flow === 'halt') parts.push(T('ожидание прерывания'));
     if (d.mnem === 'im') parts.push([T('вектор $38'), T('вектор $38'), T("вектор [I·256+FF] → {0}", (hex(S.memAt(map[(c.i << 8 | 0xFF) >> PAGE_SHIFT], 0xFF) | S.memAt(map[c.i << 8], 0) << 8)))][d.ops[0].val]);

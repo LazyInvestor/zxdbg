@@ -2,13 +2,14 @@ import { T } from './i18n.js';
 // Статический анализ функций: границы (обход потоков управления от точек входа), базовые блоки,
 // вызовы, использование регистров (IN/OUT/MOD/PRESERVES), переменные/диапазоны/порты (с трассировкой
 // констант), эвристические имена. Работает постранично (банк 16K) поверх карты кода из analyze.js.
-import { decode, isCall } from './disasm.js';
+import { decode, isCall, calcEnd } from './disasm.js';
 import { PAGE, PAGE_SHIFT } from './consts.js';
 
 const PM = PAGE - 1;
 const PAIRS = { bc: ['b', 'c'], de: ['d', 'e'], hl: ['h', 'l'], sp: ['sp'], ix: ['ix'], iy: ['iy'], af: ['a', 'f'], "af'": ["a'", "f'"], "bc'": ["b'", "c'"], "de'": ["d'", "e'"], "hl'": ["h'", "l'"] };
 const parts = n => PAIRS[n] || [n];
 // атомарный регистр → «владелец» (пара) для трассировки констант
+const SWP = new Set(['b', 'c', 'd', 'e', 'h', 'l']);        // регистры, которые обменивает EXX
 const OWNER = { b: 'bc', c: 'bc', d: 'de', e: 'de', h: 'hl', l: 'hl', a: 'a', ix: 'ix', ixh: 'ix', ixl: 'ix', iy: 'iy', iyh: 'iy', iyl: 'iy' };
 const MEMREG = { '(hl)': ['h', 'l'], '(bc)': ['b', 'c'], '(de)': ['d', 'e'], '(c)': ['b', 'c'], '(sp)': ['sp'] };
 const BLOCK = {
@@ -88,13 +89,16 @@ export function effect(d) {
 
 // ==========================================================================================
 export class Program {
-  // env: { mem: Uint8Array (физ. адресация), romBase, ramPages, map: () => [4 страницы], label(page, off) }
+  // env: { mem: Uint8Array (физ. адресация), romBase, ramPages, map: () => [4 страницы], label(page, off), codeOf(page),
+  //        fx(phys) — эффекты рутин ПЗУ (js/romfx.js), calc28 — Set страниц ПЗУ, где после RST $28 идут литералы калькулятора,
+//        targets(phys, mode, rets) — цели косвенных переходов, виденные в отладчике (mode: null | 'tail' | адрес возврата) }
   constructor(env) {
     this.env = env;
     this.pageCode = new Map();          // страница → карта кода (страница-относительная, 2048 Б)
     this.pages = new Map();             // страница → { funcs, owner, ... }
     this.callIndex = new Map();         // phys цели → [{ from, flow }]
     this.entrySeeds = new Map();        // страница → Set(off) дополнительных точек входа
+    this.partSeeds = new Map();         // страница → [off] входов в середину чужих функций (цели векторов)
   }
   setCode(page, bm) {
     if (this.pageCode.get(page) !== bm) this.pages.delete(page);
@@ -130,29 +134,35 @@ export class Program {
     if (seeds) for (const off of seeds) if (isCode(off)) entries.add(off);
     const owner = pg.owner;
     const mk = (off, kind) => {
-      const f = { entry: base | off, page: p, win: w, off, kind, insns: [], calls: [], tailCalls: [], fallsTo: [], shares: [], indirect: false, _regs: null, _busy: false, feat: null };
+      const f = { entry: base | off, page: p, win: w, off, kind, part: kind === 'part', insns: [], calls: [], tailCalls: [], fallsTo: [], shares: [], indirect: false, _regs: null, _busy: false, feat: null };
       pg.funcs.push(f); pg.byEntry.set(f.entry, f);
       return f;
     };
     const walk = (f, start) => {
-      const todo = [start];
+      const todo = [start], seen = new Set();
       while (todo.length) {
         let a = todo.pop();
         while (a >= 0 && a < PAGE) {
-          if (!isCode(a)) break;
+          if (!isCode(a) || seen.has(a)) break;
+          seen.add(a);
           if (a !== f.off && entries.has(a)) { f.fallsTo.push(base | a); break; }
           const own = owner.get(a);
-          if (own) { if (own !== f) f.shares.push(base | a); break; }
+          if (own && own !== f && !f.part) { f.shares.push(base | a); break; }   // вход в середину чужой функции
           const d = decode(la0 | a, rd);
           f.insns.push({ off: a, d });
-          owner.set(a, f);
+          if (!own) owner.set(a, f);
+          if (d.flow === 'rst' && d.target === 0x28 && this.env.calc28?.has(p)) {   // литералы калькулятора после RST $28 — не код
+            const end = calcEnd(a + 1, rd);
+            if (end !== null && end < PAGE) { a = end; continue; }
+          }
           if (d.flow === 'jmp') {
             if (d.indirect) { f.indirect = true; break; }
             const tp = this.resolve(d.target, w, p);
             if (tp !== null && (tp >> PAGE_SHIFT) === p) { const t = tp & PM; if (entries.has(t)) f.tailCalls.push(tp); else if (t !== f.off) todo.push(t); }
             break;
           }
-          if (d.flow === 'jcc') { const tp = this.resolve(d.target, w, p); if (tp !== null && (tp >> PAGE_SHIFT) === p && !(entries.has(tp & PM))) todo.push(tp & PM); }
+          // условный переход на вход другой функции — условный хвостовой вызов (та рутина вернётся уже вызывающему)
+          if (d.flow === 'jcc') { const tp = this.resolve(d.target, w, p); if (tp !== null && (tp >> PAGE_SHIFT) === p) { const t = tp & PM; if (entries.has(t)) { if (t !== f.off) f.tailCalls.push(tp); } else todo.push(t); } }
           else if (isCall(d)) { if (d.target !== null) f.calls.push({ from: base | a, target: d.target, phys: this.resolve(d.target, w, p), flow: d.flow }); }
           else if (d.flow === 'ret' || d.flow === 'halt') break;
           a += d.len;
@@ -167,6 +177,14 @@ export class Program {
       a++;
     }
     pg.orphans = pg.funcs.filter(f => f.kind === 'block').length;
+    // переход в середину чужой функции — с этого адреса начинается «хвост» (отдельная функция поверх чужих байтов);
+    // тогда такой переход для первой функции — обычный хвостовой вызов
+    for (let more = true; more;) {
+      more = false;
+      for (const f of pg.funcs) for (const s of f.shares) if (!pg.byEntry.has(s)) { walk(mk(s & PM, 'part'), s & PM); more = true; }
+    }
+    for (const f of pg.funcs) f.shares = f.shares.filter(s => { const g = pg.byEntry.get(s); if (g && g !== f) { f.tailCalls.push(s); return false; } return true; });
+    for (const off of this.partSeeds.get(p) || []) if (owner.has(off) && !pg.byEntry.has(base | off)) walk(mk(off, 'part'), off);
     for (const f of pg.funcs) {
       f.insns.sort((x, y) => x.off - y.off);
       const lastI = f.insns[f.insns.length - 1];
@@ -190,19 +208,83 @@ export class Program {
   callersOf(phys) { return this.callIndex.get(phys) || []; }
   functionAt(phys) {
     if (phys === null || phys === undefined || phys < 0 || phys >= this.env.mem.length) return null;
-    return this.page(phys >> PAGE_SHIFT).owner.get(phys & PM) || null;
+    const pg = this.page(phys >> PAGE_SHIFT);
+    return pg.byEntry.get(phys) || pg.owner.get(phys & PM) || null;
   }
-  regs(f) {
-    if (f._regs) return f._regs;
-    if (f._busy) return null;
-    f._busy = true;
-    f._regs = analyzeRegs(f, this);
-    f._busy = false;
-    return f._regs;
+  // использование регистров; для рутин ПЗУ — готовая таблица (env.fx), точнее статического обхода.
+  // Взаимная рекурсия: занятая рутина даёт своё прежнее (меньшее) значение или пустое, а «user» попадает
+  // в её список зависимых и пересчитывается, когда рутина изменится, — до неподвижной точки (снизу вверх).
+  regs(f, user, mode = null) {
+    const st = state(f, mode);
+    if (user && user !== f) (st.users ||= new Set()).add(user);
+    if (st.busy) return st.regs || EMPTY_REGS;
+    if (st.regs && !st.dirty) return st.regs;
+    if (!st.regs) {
+      const fx = this.env.fx ? this.env.fx(f.entry) : null;
+      if (fx) return (st.regs = fxRegs(fx));
+    }
+    if (this._queue) return this._calc(f, mode);
+    this._queue = [[f, mode]];
+    for (let guard = 0; this._queue.length && guard < 20000; guard++) {
+      const [g, md] = this._queue.pop();
+      const gs = state(g, md);
+      gs.queued = false;
+      if (!gs.regs || gs.dirty) this._calc(g, md);
+    }
+    this._queue = null;
+    return st.regs;
+  }
+  _calc(f, mode) {
+    const st = state(f, mode), prev = st.regs;
+    st.dirty = false;
+    st.busy = true;
+    const r = analyzeRegs(f, this, mode);
+    st.busy = false;
+    if (f.unknown) r.unknown = true;                 // косвенная передача или неизвестный вызов: «все регистры» — лишь оценка
+    st.regs = r;
+    if (!prev || !sameRegs(prev, r)) for (const u of st.users || []) { const us = state(u, mode); us.dirty = true; if (this._queue && !us.queued) { us.queued = true; this._queue.push([u, mode]); } }
+    return r;
+  }
+  // эффекты рутины по физическому адресу: таблица ПЗУ (точно) или анализ; null — не известна
+  regsAt(phys) {
+    const fx = phys !== null && this.env.fx ? this.env.fx(phys) : null;
+    if (fx) return fxRegs(fx);
+    const f = phys !== null ? this.functionAt(phys) : null;
+    return f ? this.regs(f) : null;
   }
   features(f) { if (!f.feat) f.feat = extractFeatures(f, this); return f.feat; }
   guess(f, depth = 0) { return guessName(f, this, depth); }
   bestName(f, depth = 0) { const g = this.guess(f, depth); return g.length ? g[0].name : null; }
+}
+
+// атомы → пары (BC, DE, HL…); alt — альтернативные регистры
+const toPairs = (atoms, alt) => {
+  const out = [];
+  for (const [p, ps] of Object.entries(PAIRS)) {
+    if (alt !== p.includes("'")) continue;
+    const hit = ps.filter(a => atoms.has(a));
+    if (!hit.length) continue;
+    if (p === 'af') { out.push(...hit.map(a => a.toUpperCase())); continue; }
+    if (hit.length === ps.length || p === 'sp' || p === 'ix' || p === 'iy') out.push(p.toUpperCase());
+    else out.push(`${p.toUpperCase()}(${hit[0].toUpperCase()})`);
+  }
+  return out;
+};
+
+const EMPTY_REGS = { inAtoms: new Set(), modAtoms: new Set(), keepAtoms: new Set() };
+// состояние вычисления эффектов — по контексту входа: адрес возврата конкретного call/rst (число), 'tail' (вход через
+// jp/падение) или 'any' (контекст неизвестен — все варианты). У рутины с косвенным переходом цели зависят от того,
+// как в неё пришли: на стеке лежит адрес возврата к вызывающему
+const state = (f, mode) => (f._st ||= {})[mode === null || mode === undefined ? 'any' : mode] ||= {};
+const sameSet = (a, b) => a.size === b.size && [...a].every(x => b.has(x));
+const sameRegs = (a, b) => !!a.unknown === !!b.unknown && sameSet(a.inAtoms, b.inAtoms) && sameSet(a.modAtoms, b.modAtoms) && sameSet(a.keepAtoms, b.keepAtoms);
+
+// эффекты рутины ПЗУ из таблицы (js/romfx.js: {in, out, keep} — атомы) → результат того же вида, что у regs()
+export function fxRegs(fx) {
+  const modAtoms = new Set([...fx.out, ...fx.keep]), keepAtoms = new Set(fx.keep), inAtoms = new Set(fx.in);
+  const modPairs = toPairs(modAtoms, false), keepPairs = new Set([...keepAtoms].map(a => (OWNER[a] || a).toUpperCase()));
+  return { in: toPairs(inAtoms, false), mod: modPairs, out: modPairs.filter(p => !keepPairs.has(p) && !p.includes('(')), keep: [...keepPairs], inAtoms, modAtoms, keepAtoms,
+    altIn: toPairs(inAtoms, true), altMod: toPairs(modAtoms, true), exact: true };
 }
 
 // базовые блоки функции
@@ -233,13 +315,19 @@ function buildBlocks(f, w, p, prog) {
     if (b.term === 'jmp') b.succ = tgt !== undefined ? [tgt] : [];
     else if (b.term === 'jcc') b.succ = [...(tgt !== undefined ? [tgt] : []), ...(next >= 0 ? [next] : [])];
     else if (b.term === 'ret' || b.term === 'halt' || b.term === 'ijmp') b.succ = [];
-    else b.succ = next >= 0 ? [next] : [];
+    else {                                              // без передачи управления: дальше по адресу — свой блок или вход чужой функции
+      const l = b.insns[b.insns.length - 1], n = l.off + l.d.len;
+      if (idx.has(n)) b.succ = [idx.get(n)]; else { b.succ = []; b.fallsOut = n; }
+    }
   });
   return blocks;
 }
 
 // использование регистров: in (чтение до записи), mod (изменённые), out (mod без сохранённых), keep (push/pop)
-function analyzeRegs(f, prog) {
+function analyzeRegs(f, prog, mode = null) {
+  const owner = prog.page(f.page).owner;
+  f.unknown = false;
+  if (f.shares.length) f.unknown = true;              // вход в середину другой функции: эффект непредсказуем
   const blocks = f.blocks;
   const MAIN = ['a', 'f', 'b', 'c', 'd', 'e', 'h', 'l'];
   const ALL = [...MAIN, 'i', 'r', 'ix', 'ixh', 'ixl', 'iy', 'iyh', 'iyl', 'sp', "a'", "f'", "b'", "c'", "d'", "e'", "h'", "l'"];
@@ -248,66 +336,151 @@ function analyzeRegs(f, prog) {
   const definedIn = blocks.map((b, i) => new Set(i === entryIdx ? [] : ALL));
   let inputs = new Set();
   const writes = new Set();
+  let selfRd = new Set(), selfWr = new Set();         // эффект самовызова: чтения и записи предыдущей итерации
   const has = (s, r) => s.has(r) || ((r === 'ixh' || r === 'ixl') && s.has('ix')) || ((r === 'iyh' || r === 'iyl') && s.has('iy'));
   const def = (s, r) => { s.add(r); if (r === 'ix') { s.add('ixh'); s.add('ixl'); } if (r === 'iy') { s.add('iyh'); s.add('iyl'); } };
-  const callEff = c => {
-    const callee = c && c.phys !== null ? prog.functionAt(c.phys) : null;
-    const r = callee && callee !== f ? prog.regs(callee) : null;
-    if (r) return { rd: new Set([...r.inAtoms, 'sp']), wr: new Set([...[...r.modAtoms].filter(x => !r.keepAtoms.has(x)), 'sp']) };
-    return { rd: new Set([...MAIN, 'sp']), wr: new Set([...MAIN, 'sp']) };
+  // эффект рутины по phys без стека (чтения / записи) или null: неизвестна, косвенна, вне анализа
+  const extEff = (tp, key) => {
+    const fx = tp !== null && prog.env.fx ? prog.env.fx(tp) : null;
+    if (fx) return { rd: new Set(fx.in), wr: new Set(fx.out) };               // рутина ПЗУ с известными эффектами
+    const callee = tp !== null && tp !== f.entry ? prog.functionAt(tp) : null;
+    const r = callee ? prog.regs(callee, f, key) : null;
+    return r && !r.unknown ? { rd: new Set(r.inAtoms), wr: new Set([...r.modAtoms].filter(x => !r.keepAtoms.has(x))) } : null;
   };
-  for (let iter = 0; iter < 60; iter++) {
+  // цели косвенного вызова/перехода (jp (hl), call (ix)…): подсказывает окружение — цели, виденные в отладчике.
+  // У них есть контекст — адрес возврата, лежавший на стеке: при входе по вызову с адреса возврата X берутся цели
+  // с этим X, при входе через jp/падение — все прочие, без контекста — все
+  const targets = off => {
+    if (!prog.env.targets) return [];
+    const rets = new Set(prog.callersOf(f.entry).map(c => c.from + (c.flow === 'rst' ? 1 : 3)));
+    return prog.env.targets(f.entry - f.off + off, mode, rets) || [];
+  };
+  const callEff = (c, off) => {
+    const ph = c && c.phys !== null ? c.phys : null;
+    if (ph !== null && ph === f.entry) return { rd: new Set([...selfRd, 'sp']), wr: new Set([...selfWr, 'sp']) };   // самовызов: текущее приближение (неподвижная точка)
+    let rd = new Set(['sp']), wr = new Set(['sp']);
+    const direct = ph !== null;                      // прямой вызов (контекст — адрес возврата) или цели косвенного из журнала
+    const ts = direct ? [ph] : targets(off);
+    const unknown = () => { f.unknown = true; return { rd: new Set([...MAIN, 'sp']), wr: new Set([...MAIN, 'sp']) }; };   // неизвестная рутина: эффект «все регистры» — лишь оценка
+    if (!ts.length) return unknown();
+    for (const tp of ts) {
+      const e = extEff(tp, direct && c ? c.from + (c.flow === 'rst' ? 1 : 3) : null);
+      if (!e) return unknown();
+      for (const r of e.rd) rd.add(r);
+      for (const r of e.wr) wr.add(r);
+    }
+    return { rd, wr };
+  };
+  const tailEff = tp => {
+    const e = extEff(tp, 'tail');
+    if (e) return e;
+    f.unknown = true;                                // неизвестная рутина: эффект «все регистры» — лишь оценка
+    return { rd: new Set(MAIN), wr: new Set(MAIN) };
+  };
+  const effOf = (off, d) => {
+    if (isCall(d)) return callEff(d.indirect ? null : f.calls.find(c => c.from === f.entry - f.off + off), off);
+    if ((d.flow === 'jmp' && !d.indirect || d.flow === 'jcc') && f.tailCalls.length) {   // jp/jr на вход другой функции
+      const tp = prog.resolve(d.target, f.win, f.page);
+      if (f.tailCalls.includes(tp)) {
+        const e = tailEff(tp), own = effect(d);
+        if (d.flow === 'jcc') { for (const r of own.rd) e.rd.add(r); for (const r of own.wr) e.wr.add(r); }   // условие читает флаги
+        return e;
+      }
+    }
+    return effect(d);
+  };
+  // ---- обмен банков: EXX меняет местами BC DE HL, EX AF,AF' — A и F. Состояние на входе блока: 0/1, null — ещё неизвестно,
+  // TOP — ветки сходятся с разным обменом (тогда чтение/запись касается обоих банков). Регистры в множествах — физические
+  // (относительно входа в функцию), "b'" — альтернативный
+  const TOP = -1;
+  const phys = (r, s, t) => {
+    const base = r.endsWith("'") ? r.slice(0, -1) : r, alt = r !== base;
+    const map = (sw, mixed) => mixed ? [base, base + "'"] : [(alt !== !!sw) ? base + "'" : base];
+    if (SWP.has(base)) return map(s, s === TOP);
+    if (base === 'a' || base === 'f') return map(t, t === TOP);
+    return [r];
+  };
+  const swIn = blocks.map((b, i) => i === entryIdx ? [0, 0] : [null, null]);
+  const isExx = d => d.mnem === 'exx', isExAf = d => d.mnem === 'ex' && d.ops[0].text === 'af';
+  let unbalanced = false;
+  for (let iter = 0; iter < 80; iter++) {
     const newInputs = new Set();
     let changed = false;
     for (let i = 0; i < blocks.length; i++) {
       const b = blocks[i], defined = new Set(definedIn[i]);
+      let [s, t] = swIn[i];
+      const use = e => {
+        for (const r of e.rd) for (const P of phys(r, s, t)) if (!has(defined, P)) newInputs.add(P);
+        for (const r of e.wr) for (const P of phys(r, s, t)) { writes.add(P); def(defined, P); }
+      };
       for (const { off, d } of b.insns) {
-        const e = isCall(d) ? callEff(f.calls.find(c => c.from === f.entry - f.off + off)) : effect(d);
-        for (const r of e.rd) if (!has(defined, r)) newInputs.add(r);
-        for (const r of e.wr) { writes.add(r); def(defined, r); }
+        if (isExx(d)) { if (s !== TOP) s ^= 1; continue; }
+        if (isExAf(d)) { if (t !== TOP) t ^= 1; continue; }
+        use(effOf(off, d));
       }
-      for (const s of b.succ) {
-        const cur = definedIn[s];
+      if (b.fallsOut !== undefined) use(tailEff(f.entry - f.off + b.fallsOut));            // падение на вход другой функции
+      if (b.term === 'ijmp') {                             // косвенный переход: известные цели (из журнала) или «все регистры»
+        const ts = targets(b.insns[b.insns.length - 1].off);
+        if (ts.length) for (const tp of ts) {                                    // цель внутри себя — это цикл, эффекта нет
+          if (tp !== null && (tp >> PAGE_SHIFT) === f.page && owner.get(tp & PM) === f) continue;
+          const e = extEff(tp, null); if (!e) f.unknown = true; else use(e);
+        } else f.unknown = true;
+      }
+      if (b.term === 'ret' && (s !== 0 || t !== 0)) unbalanced = true;   // возврат с обменянными банками
+      for (const s2 of b.succ) {
+        const cur = definedIn[s2];
         for (const r of [...cur]) if (!has(defined, r)) { cur.delete(r); changed = true; }
+        const sw = swIn[s2];
+        const m0 = sw[0] === null ? s : sw[0] === s ? s : TOP, m1 = sw[1] === null ? t : sw[1] === t ? t : TOP;
+        if (m0 !== sw[0] || m1 !== sw[1]) { sw[0] = m0; sw[1] = m1; changed = true; }
       }
     }
     inputs = newInputs;
-    if (!changed) break;
+    const same = selfRd.size === newInputs.size && [...selfRd].every(x => newInputs.has(x)) && selfWr.size === writes.size && [...selfWr].every(x => writes.has(x));
+    selfRd = newInputs; selfWr = new Set(writes);
+    if (!changed && same) break;
   }
-  // push/pop: восстановленные регистры (линейно по адресу)
-  const stack = [], restored = new Set();
-  for (const { d } of f.insns) {
-    if (d.mnem === 'push') stack.push(d.ops[0].text);
-    else if (d.mnem === 'pop') { const x = stack.pop(); if (x && x === d.ops[0].text) for (const a of parts(x)) restored.add(a); }
+  if (unbalanced) for (const r of [...SWP, 'a', 'f']) { inputs.add(r); inputs.add(r + "'"); writes.add(r); writes.add(r + "'"); }
+  // линейные проходы по адресу: обмен банков внутри не отслеживаем — оба банка
+  const lin = f.insns.some(({ d }) => isExx(d) || isExAf(d)) ? TOP : 0;
+  // push/pop: регистр сохранён, если на момент push он ещё не был записан, а после парного pop — не записан
+  const stack = [], restoredAt = new Map(), lastWrite = new Map();
+  f.insns.forEach(({ off, d }, i) => {
+    const e = effOf(off, d);
+    if (d.mnem === 'push') { const r = d.ops[0].text; stack.push({ r, clean: parts(r).every(a => phys(a, lin, lin).every(P => !lastWrite.has(P))) }); }
+    else if (d.mnem === 'pop') { const x = stack.pop(); if (x && x.r === d.ops[0].text && x.clean) for (const a of parts(x.r)) for (const P of phys(a, lin, lin)) restoredAt.set(P, i); }
     else if (d.mnem === 'ld' && d.ops[0].text === 'sp') stack.length = 0;
-  }
+    for (const r of e.wr) for (const P of phys(r, lin, lin)) lastWrite.set(P, i);
+  });
+  const restored = new Set([...restoredAt].filter(([P, i]) => (lastWrite.get(P) ?? -1) <= i).map(([P]) => P));
   // регистр, который до своей первой записи читается только собственной push (сохранение вызывающего),
-  // входом не является: вызывателю не нужно его определять (push bc … ld bc,$fffd … pop bc)
+  // входом не является: вызывателю не нужно его определять (push bc … ld bc,$fffd … pop bc).
+  // После парного pop значение снова «входное»: дальнейшее чтение — настоящий вход
   {
-    const defined = new Set(), viaPush = new Set(), viaRead = new Set();
+    const defined = new Set(), viaPush = new Set(), viaRead = new Set(), st = [];
+    const linUse = (e, dest) => { for (const r of e.rd) for (const P of phys(r, lin, lin)) if (!has(defined, P)) dest.add(P); for (const r of e.wr) for (const P of phys(r, lin, lin)) def(defined, P); };
     for (const { off, d } of f.insns) {
-      const e = isCall(d) ? callEff(f.calls.find(c => c.from === f.entry - f.off + off)) : effect(d);
-      if (d.mnem === 'push') { for (const r of parts(d.ops[0].text)) if (!has(defined, r)) viaPush.add(r); }
-      else for (const r of e.rd) if (!has(defined, r)) viaRead.add(r);
-      for (const r of e.wr) def(defined, r);
+      if (d.mnem === 'push') {
+        const r = d.ops[0].text;
+        st.push({ r, clean: parts(r).every(a => phys(a, lin, lin).every(P => !has(defined, P))) });
+        for (const a of parts(r)) for (const P of phys(a, lin, lin)) if (!has(defined, P)) viaPush.add(P);
+      } else if (d.mnem === 'pop') {
+        linUse(effOf(off, d), viaRead);
+        const x = st.pop();
+        if (x && x.r === d.ops[0].text && x.clean) for (const a of parts(x.r)) for (const P of phys(a, lin, lin)) defined.delete(P);
+      } else if (d.mnem === 'ld' && d.ops[0].text === 'sp') st.length = 0;
+      else linUse(effOf(off, d), viaRead);
     }
-    for (const r of viaPush) if (!viaRead.has(r) && restored.has(r)) inputs.delete(r);
+    {                                                   // последняя инструкция падает на вход другой функции
+      const li = f.insns[f.insns.length - 1];
+      const fo = li && blocks.find(b => b.fallsOut === li.off + li.d.len);
+      if (fo) linUse(tailEff(f.entry - f.off + fo.fallsOut), viaRead);
+    }
+    for (const P of viaPush) if (!viaRead.has(P) && restoredAt.has(P)) inputs.delete(P);   // читалось лишь ради сохранения
   }
   const keepAtoms = new Set([...restored].filter(a => writes.has(a)));
   const modAtoms = new Set([...writes].filter(r => r !== 'sp'));
   const inAtoms = new Set([...inputs].filter(r => r !== 'sp'));
-  const toPairs = (atoms, alt) => {
-    const out = [];
-    for (const [p, ps] of Object.entries(PAIRS)) {
-      if (alt !== p.includes("'")) continue;
-      const hit = ps.filter(a => atoms.has(a));
-      if (!hit.length) continue;
-      if (p === 'af') { out.push(...hit.map(a => a.toUpperCase())); continue; }
-      if (hit.length === ps.length || p === 'sp' || p === 'ix' || p === 'iy') out.push(p.toUpperCase());
-      else out.push(`${p.toUpperCase()}(${hit[0].toUpperCase()})`);
-    }
-    return out;
-  };
   const keepPairs = new Set([...keepAtoms].map(a => (OWNER[a] || a).toUpperCase()));
   const modPairs = toPairs(modAtoms, false), inPairs = toPairs(inAtoms, false);
   return { in: inPairs, mod: modPairs, out: modPairs.filter(p => !keepPairs.has(p) && !p.includes('(')), keep: [...keepPairs], inAtoms, modAtoms, keepAtoms,
