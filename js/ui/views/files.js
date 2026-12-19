@@ -3,6 +3,7 @@ import { T } from '../../i18n.js';
 import { S, P, settings, h, on, emit, send, hex, clamp, PAGE, toast, prompt2, loadSnapshot, siblingCandidates, download, saveSna, saveZ80, romIdFor, loadBinToMem, scheduleAnalysis , icon } from '../core.js';
 import { detectFormat, parsePOK } from '../../formats.js';
 import { View } from '../view.js';
+import { WM } from '../wm.js';
 
 const furl = p => '/files/' + p.split('/').map(encodeURIComponent).join('/');
 const fsize = n => n >= 1048576 ? (n / 1048576).toFixed(1) + T(' МБ') : n >= 1024 ? (n / 1024).toFixed(1) + T(' КБ') : n + T(' Б');
@@ -116,7 +117,9 @@ export class FilesView extends View {
     if (!info) list.append(h('div.empty', { text: T('лента не вставлена — откройте .tap/.tzx') }));
     else info.blocks.forEach((b, i) => {
       list.append(h('div.f' + (t && t.block === i ? ' sel' : ''), { style: { display: 'flex', gap: '8px', padding: '2px 8px', cursor: 'default', whiteSpace: 'nowrap' }, on: { click: () => send('tape', { op: 'block', i }) }, oncontextmenu: e => { e.preventDefault(); send('tape', { op: 'seek', i }); }, title: T('щелчок — играть с блока; правая кнопка — перемотать к блоку') },
-        h('span.icon', { html: icon(b.type === 'header' ? 'flag' : 'list', 13) }), h('span', { text: `#${i}` }), h('span', { text: b.text || T("{0} {1} байт", (b.type), (b.length)) }), h('span.sz.dim', { text: (b.ms / 1000).toFixed(1) + T(' с') + (b.parityOk === false ? T(' · КС!') : '') })));
+        h('span.icon', { html: icon(b.type === 'header' ? 'flag' : 'list', 13) }), h('span', { text: `#${i}` }), h('span', { text: b.text || T("{0} {1} байт", (b.type), (b.length)) }),
+        b.type === 'header' && b.typeCode >= 0 && b.typeCode <= 2 && h('button', { type: 'button', style: { height: '18px', padding: '0 6px' }, text: T('показать текст'), title: T('листинг BASIC: программа или содержимое массива'), on: { click: ev => { ev.stopPropagation(); WM.open('basic', { source: { tape: i, name: b.name || '' } }); } } }),
+        h('span.sz.dim', { text: (b.ms / 1000).toFixed(1) + T(' с') + (b.parityOk === false ? T(' · КС!') : '') })));
     });
     R.append(list);
     this.renderTapeState();
@@ -129,14 +132,19 @@ export class FilesView extends View {
   // ---------- диск ----------
   renderDisk() {
     const R = this.right; R.innerHTML = '';
-    R.append(h('div.view-toolbar', {}, h('span.hint', { text: T('образ TR-DOS: файлы можно положить в память напрямую (код-файлы — по их адресу)') }), h('span.grow'), S.disk ? h('button', { type: 'button', html: icon('arrow-up-from-line', 13) + T('<span>Извлечь</span>'), on: { click: () => send('disk', { op: 'eject' }) } }) : null));
+    R.append(h('div.view-toolbar', {}, h('span.hint', { text: T('образ TR-DOS: код-файлы кладутся в память по их адресу, BASIC-файлы показываются листингом') }), h('span.grow'), S.disk ? h('button', { type: 'button', html: icon('arrow-up-from-line', 13) + T('<span>Извлечь</span>'), on: { click: () => send('disk', { op: 'eject' }) } }) : null));
     const tbl = h('table.list');
     const d = S.disk;
     if (!d) { R.append(h('div.empty', { text: T('диск не вставлен — откройте .trd/.scl') })); return; }
     let html = T('<thead><tr><th>#</th><th>имя</th><th>тип</th><th>старт</th><th>длина</th><th></th></tr></thead>');
-    d.files.forEach(f => { html += T("<tr><td class=\"dim\">{0}</td><td>{1}</td><td>{2}</td><td>{3}</td><td>{4}</td><td><button data-i=\"{5}\" {6}>→ в память</button></td></tr>", (f.index), (escH(f.name)), (f.type === 'B' ? 'BASIC' : f.type === 'C' ? 'CODE' : f.type === '#' ? T('массив') : f.type === 'M' ? T('экран') : f.type === 'D' ? T('каталог') : f.type), (f.start !== undefined ? hex(f.start) : ''), (f.length), (f.index), (f.type === 'B' ? T('disabled title="BASIC-файл — загрузите через TR-DOS"') : T('title="Записать байты файла в память по стартовому адресу"'))); });
+    d.files.forEach(f => { html += T("<tr><td class=\"dim\">{0}</td><td>{1}</td><td>{2}</td><td>{3}</td><td>{4}</td><td><button data-i=\"{5}\" {6}>{7}</button></td></tr>", (f.index), (escH(f.name)), (f.type === 'B' ? 'BASIC' : f.type === 'C' ? 'CODE' : f.type === '#' ? T('массив') : f.type === 'M' ? T('экран') : f.type === 'D' ? T('каталог') : f.type), (f.start !== undefined ? hex(f.start) : ''), (f.length), (f.index), (f.type === 'B' ? T('disabled title="BASIC-файл — загрузите через TR-DOS"') : T('title="Записать байты файла в память по стартовому адресу"'))); });
     tbl.innerHTML = html;
-    tbl.addEventListener('click', e => { const b = e.target.closest('button[data-i]'); if (b) send('disk', { op: 'load', i: +b.dataset.i }).then(() => toast(T('файл записан в память'))).catch(err => toast(err.message, 'err')); });
+    tbl.addEventListener('click', e => {
+      const b = e.target.closest('button[data-i]'); if (!b) return;
+      const f = d.files[+b.dataset.i];
+      if (f && f.type === 'B') { WM.open('basic', { source: { disk: f.index, name: f.name } }); return; }
+      send('disk', { op: 'load', i: +b.dataset.i }).then(() => toast(T('файл записан в память'))).catch(err => toast(err.message, 'err'));
+    });
     R.append(tbl);
     const i = d.info;
     this.setFoot(`<span><b>${escH(d.name)}</b>${d.checksumOk === false ? T(' · <span style="color:var(--red)">контрольная сумма SCL не сошлась</span>') : ''}</span><span>${i ? T("{0} · свободно {1} секторов", (escH(i.label || '')), (i.freeSectors)) : ''}</span>`);

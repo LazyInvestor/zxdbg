@@ -95,9 +95,9 @@ export class DisasmView extends View {
       on('load', () => { d.map = [...S.map]; d.pin.fill(false); d.expand.clear(); d.nav = []; d.navIdx = -1; d.sel = null; d.selTargets = null; d.lastPcPhys = -1; d.freeRun = false; d.ana = null; d.decLines = null; this.winKeyReset(); this.applyCols(); this.graph.reset(); this.requestAna(); setTimeout(() => { this.followPc(true); this.render(); }, 60); }),
       on('ann', () => this.onAnn()),
       on('settings', () => { this.applyCols(); this.graph.restyle(); }),
-      on('goto', ({ page, addr }) => this.gotoAddr(page, addr)),
+      on('goto', ({ page, addr }) => this.gotoAddr(page, addr, { show: true })),
       on('run-to-cursor', () => { if (d.sel) send('runto', { page: d.sel.page, addr: d.sel.addr & 0xFFFF }); }),
-      on('disasm-goto', ({ page, addr }) => this.gotoAddr(page, addr)),
+      on('disasm-goto', ({ page, addr }) => this.gotoAddr(page, addr, { show: true })),   // щелчок в другом окне (BASIC, функции, горячие точки…)
     ];
     // окно могло быть открыто позже загрузки: берём готовый анализ текущей карты или запрашиваем
     d.ana = S.analysis && S.analysis.key === d.map.join(',') ? S.analysis : null;
@@ -524,6 +524,9 @@ export class DisasmView extends View {
   // ---------- навигация ----------
   gotoAddr(page, addr, opts = {}) {
     const d = this.d;
+    // явный переход из другого окна: спрятанное вкладкой докера окно показываем (иначе выбор не виден, а строк в нём ещё нет), плавающее — поднимаем;
+    // слежение за PC (без show) вкладки не перехватывает
+    if (opts.show) { if (!this.visible && this.pane) WM.activate(this); else if (this.fwin) WM.focus(this); }
     if (this.mode === 'decompile') this.setMode('disasm');
     if (this.mode === 'graph') {                                 // страница может и не быть в окнах — граф показывает её сам
       const phys = (page << PAGE_SHIFT) | (addr & (PAGE - 1));

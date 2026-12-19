@@ -11,6 +11,7 @@ import { lift, liftText } from './lift.js';
 import { exportAsm } from './export.js';
 import { buildBlocks, writeSkool, writeCtl } from './skool.js';
 import { exportHtml } from './htmlexport.js';
+import { listProgram, listVars, basicAreas, listBlock } from './basic.js';
 import { VERSION } from './version.js';
 import { PROFILES, PROFILE_ORDER, defaultProfileForSnapshot } from './profiles.js';
 import { tapeFromTAP, tapeFromTZX, parseTRD, parseSCL, detectFormat, describeTapeBlocks } from './formats.js';
@@ -69,7 +70,7 @@ export class Session {
     const fm = { type: 'frame', img, beamRow: upto, w: W, h: H, regs: c.regs(), t: c.t, frame: c.frame, pc: c.pc, pcPhys: dbg.physOf(c.pc), map: Array.from(m.map),
       port7ffd: m.port7ffd, port1ffd: m.port1ffd, border: m.border, ulaLast: m.ulaLast, ay: Array.from(m.ay.regs), aySel: m.ay.sel, running: dbg.running, seq: dbg.seq, mt: dbg.mt,
       watches: dbg.watchValues, frameT: m.frameT, lines: m.lines, screenLine: m.screenLine, speed: dbg.speed, reason: dbg.reason, detail: dbg.detail,
-      tape: m.tape ? m.tape.state() : null, trdosOn: !!m.trdosOn, hasAy: m.hasAy };
+      tape: this.tapeNow(), trdosOn: !!m.trdosOn, hasAy: m.hasAy };
     const tr = [img];
     return { fm, tr };
   }
@@ -90,6 +91,7 @@ export class Session {
       const fx = {}; for (const [p, t] of this.dbg.romFx) fx[p] = t;
       st.romLabels = { pages, sysExtra: this.dbg.symbols.extra.map(s => [s.value, s.name]), fx };
     }
+    st.tape = this.tapeNow();                      // лента — с именем и полной длительностью (tapeNow)
     if (this.mediaRev !== this._mediaSent) {       // состав ленты/диска — только когда он изменился
       this._mediaSent = this.mediaRev;
       st.tapeInfo = this.tapeInfo; st.disk = this.disk ? this.diskState().disk : null;
@@ -539,10 +541,31 @@ export class Session {
       }
       case 'context': return this.aiContext(msg.phys, msg);
       case 'export': return this.doExport(msg);
+      case 'basic': return this.basicInfo(msg);
       case 'tape': return this.tapeOp(msg);
       case 'disk': return this.diskOp(msg);
       default: throw new Error(T('неизвестное сообщение ') + msg.type);
     }
+  }
+
+  // листинг BASIC: программа и переменные снимка (PROG…VARS), блока ленты (по заголовку) или BASIC-файла диска
+  basicInfo(msg) {
+    if (msg.tape !== undefined) {
+      const t = this.m.tape;
+      if (!t) throw new Error(T('лента не вставлена'));
+      const hd = t.blocks[+msg.tape];
+      const b = hd && hd.typeCode >= 0 && hd.typeCode <= 2 && t.blocks.find(x => x.headerIndex === hd.index && x.type === 'data');
+      if (!b) throw new Error(T('за этим заголовком нет блока с данными'));
+      return { kind: 'tape', name: hd.name || '', typeCode: hd.typeCode, ...listBlock(b.data, hd.typeCode, hd.param1 & 255) };
+    }
+    if (msg.disk !== undefined) {
+      if (!this.disk) throw new Error(T('диск не вставлен'));
+      const f = this.disk.info.files[+msg.disk];
+      if (!f || f.type !== 'B') throw new Error(T('это не BASIC-файл'));
+      return { kind: 'disk', name: f.name, typeCode: 0, ...listBlock(f.data, 0) };
+    }
+    const rd = a => this.m.cpu.bus.rd(a), A = basicAreas(rd);
+    return { kind: 'mem', prog: A.prog, varsAddr: A.vars, eLine: A.eLine, lines: listProgram(rd, A.prog, A.progTo), vars: listVars(rd, A.vars, A.varsTo) };   // vars — список; адрес области — varsAddr
   }
 
   // ---------- лента ----------
@@ -550,14 +573,18 @@ export class Session {
     const t = kind === 'tap' ? tapeFromTAP(u8) : tapeFromTZX(u8);
     this.m.tape = t; this.mediaRev++;
     const texts = describeTapeBlocks(t);
-    this.tapeInfo = { name, kind, blocks: t.blocks.map((b, i) => ({ index: b.index ?? i, type: b.type, name: b.name || '', flag: b.flag, length: b.length, param1: b.param1, param2: b.param2, start: b.start, parityOk: b.parityOk, ms: Math.round(b.ms), text: texts[i] || '' })) };
+    this.tapeInfo = { name, kind, blocks: t.blocks.map((b, i) => ({ index: b.index ?? i, type: b.type, typeCode: b.typeCode, name: b.name || '', flag: b.flag, length: b.length, param1: b.param1, param2: b.param2, start: b.start, parityOk: b.parityOk, ms: Math.round(b.ms), text: texts[i] || '' })) };
     return { kind, ...this.tapeState() };
   }
-  tapeState() {
+  // состояние ленты в сообщениях (frame, state, tape): с именем и полной длительностью — суммой блоков (с паузами)
+  tapeNow() {
     const t = this.m.tape;
-    if (!t) return { tape: null, tapeInfo: null };
-    const total = t.blocks.reduce((a, b) => a + (b.ms || 0), 0);          // длительность — сумма блоков (с паузами)
-    return { tape: { name: this.tapeInfo.name, totalMs: Math.round(total), ...t.state() }, tapeInfo: this.tapeInfo };
+    if (!t) return null;
+    if (t.totalMs === undefined) t.totalMs = Math.round(t.blocks.reduce((a, b) => a + (b.ms || 0), 0));
+    return { name: this.tapeInfo && this.tapeInfo.name, totalMs: t.totalMs, ...t.state() };
+  }
+  tapeState() {
+    return this.m.tape ? { tape: this.tapeNow(), tapeInfo: this.tapeInfo } : { tape: null, tapeInfo: null };
   }
   tapeOp(msg) {
     const t = this.m.tape;

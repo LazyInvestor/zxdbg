@@ -347,6 +347,7 @@ function fileMenu() {
     { label: T('Экспорт проекта аннотаций (.zxdbg.json)'), icon: 'file-pen', on: exportProject },
     { sep: true },
     { label: T('Окно «Файлы и носители»'), icon: 'folder', on: () => WM.open('files') },
+    { label: T('Окно «BASIC»: листинг программы и переменные'), icon: 'list', on: () => WM.open('basic') },
     { label: T('Настройки…'), icon: 'settings', on: settingsModal },
     { label: T('Клавиши и помощь'), icon: 'info', on: helpModal },
     { label: T('Сохранить проект сейчас'), icon: 'save', on: () => P.save() },

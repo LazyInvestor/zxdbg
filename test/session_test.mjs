@@ -1,6 +1,7 @@
 // Сессия (ядро worker'а) на тестовой фикстуре: протокол сообщений, статический анализ функций, граф блоков,
 // экспорт, поиск, слоты, модели, лента, снапшоты, консоль.
 import { Session, SENT } from '../js/session.js';
+import { T } from '../js/i18n.js';
 import { PAGE } from '../js/consts.js';
 import { ROM128, SNA, SNA48, SYM, sym, HAS_REAL_ROM, skip } from './lib/res.mjs';
 const rom = ROM128().buffer;
@@ -137,6 +138,7 @@ const blk = (flag, d) => { const b = [flag, ...d]; return [b.length + 1 & 255, (
 const tap = new Uint8Array([...blk(0, hdr), ...blk(255, [0xDE, 0xAD, 0xBE, 0xEF])]);
 r = await call({ type: 'load', name: 'test.tap', data: tap.buffer });
 ok(r.kind === 'tap' && r.tapeInfo.blocks.length === 2 && r.tape.blocks === 2 && r.tapeInfo.blocks[0].name.trim() === 'test', `tape load: ${r.tapeInfo.blocks.length} блоков, «${r.tapeInfo.blocks[0].name}», всего ${r.tape.totalMs} мс`);
+{ const tn = S.tapeNow(); ok(tn.totalMs === r.tape.totalMs && tn.name === 'test.tap' && tn.blocks === 2 && tn.totalMs > 0, `tape state: в кадре/состоянии имя «${tn.name}», блоков ${tn.blocks}, длительность ${tn.totalMs} мс (не NaN)`); }
 dbg.clearBps();
 r = await call({ type: 'tape', op: 'play' });
 ok(r.tape.playing && !dbg.running, 'tape play: лента играет, машина остаётся на паузе (запуск — отдельно)');
@@ -149,6 +151,37 @@ ok(r.tape.block === 1 && r.tape.playing, `tape block 1: позиция ${r.tape.
 dbg.pause();
 r = await call({ type: 'tape', op: 'eject' });
 ok(r.tape === null && m.tape === null, 'tape eject');
+// листинг BASIC: программа и переменные в памяти машины (PROG…VARS, банк 5), блок ленты, ошибки
+{
+  const w5 = (addr, v) => { m.mem[5 * PAGE | (addr & 0x3FFF)] = v & 255; m.mem[5 * PAGE | (addr + 1 & 0x3FFF)] = v >> 8; };
+  const NUM = v => [0x0E, 0, 0, v & 255, v >> 8, 0];
+  const body = [0x00, 0x0A, 0x0A, 0x00, 0xF5, 0x20, 0x31, ...NUM(1), 0x0D];                          // 10 PRINT 1 (длина — текст с $0D, без заголовка)
+  const vars = [0x61, 0x81, 0x40, 0, 0, 0, 0x80];                                                      // a = 1.5
+  body.forEach((b, i) => m.mem[5 * PAGE | ((0x5CCB + i) & 0x3FFF)] = b);
+  vars.forEach((b, i) => m.mem[5 * PAGE | ((0x5CCB + body.length + i) & 0x3FFF)] = b);
+  w5(0x5C53, 0x5CCB); w5(0x5C4B, 0x5CCB + body.length); w5(0x5C59, 0x5CCB + body.length + vars.length);
+  r = await call({ type: 'basic' });
+  ok(r.kind === 'mem' && r.lines.length === 1 && r.lines[0].text === 'PRINT 1' && r.vars.length === 1 && r.vars[0].text === 'a=1.5' && r.prog === 0x5CCB && r.varsAddr === 0x5CCB + body.length && r.vars[0].addr === 0x5CCB + body.length,
+    `basic: снимок — ${r.lines.map(l => l.line + ' ' + l.text).join('; ')} / ${r.vars.map(v => v.text).join('; ')}`);
+  const line = (n, t) => [n >> 8, n & 255, t.length + 1 & 255, (t.length + 1) >> 8, ...t, 0x0D];
+  const prog = [...line(1, [0xEF, 0x22, 0x22, ...NUM(40000)]), 0x80];                                   // 1 LOAD "" 40000
+  const arr = [0x0D, 0x00, 0x01, 0x02, 0x00, ...NUM(5).slice(1), ...NUM(7).slice(1)];                  // массив b(2): объём (от байта измерений до конца), 1 измерение, 2, элементы
+  const head = (type, nm, len, p1, p2) => [type, ...[...nm].map(c => c.charCodeAt(0)), ...Array(10 - nm.length).fill(32), len & 255, len >> 8, p1 & 255, p1 >> 8, p2 & 255, p2 >> 8];
+  const tap2 = new Uint8Array([...blk(0, head(0, 'loader', prog.length, 1, 0)), ...blk(255, prog), ...blk(0, head(1, 'data', arr.length, 0x80 | 2, 0)), ...blk(255, arr), ...blk(0, head(3, 'code', 4, 0, 0))]);
+  r = await call({ type: 'load', name: 'basic.tap', data: tap2.buffer });
+  ok(r.tapeInfo.blocks.length === 5 && r.tapeInfo.blocks[0].typeCode === 0 && r.tapeInfo.blocks[2].typeCode === 1, `basic: лента из ${r.tapeInfo.blocks.length} блоков, typeCode в описании: ${r.tapeInfo.blocks[0].typeCode}/${r.tapeInfo.blocks[2].typeCode}`);
+  r = await call({ type: 'basic', tape: 0 });
+  ok(r.kind === 'tape' && r.name === 'loader' && r.lines.length === 1 && r.lines[0].text === 'LOAD ""40000' && r.vars.length === 0, `basic: блок ленты «${r.name}» — ${r.lines.map(l => l.text).join('; ')}`);
+  r = await call({ type: 'basic', tape: 2 });
+  ok(r.lines.length === 0 && r.vars.length === 1 && r.vars[0].text === 'b(2)=5 7', `basic: блок массива — ${r.vars.map(v => v.text).join('; ')}`);
+  r = await call({ type: 'basic', tape: 4 }); const e1 = r.error;
+  r = await call({ type: 'basic', tape: 9 }); const e2 = r.error;
+  ok(e1 === T('за этим заголовком нет блока с данными') && e2, `basic: заголовок без данных → «${e1}», чужой индекс → «${e2}»`);
+  await call({ type: 'tape', op: 'eject' });
+  r = await call({ type: 'basic', tape: 0 }); const e3 = r.error;
+  r = await call({ type: 'basic', disk: 0 }); const e4 = r.error;
+  ok(e3 === T('лента не вставлена') && e4 === T('диск не вставлен'), `basic: без ленты → «${e3}», без диска → «${e4}»`);
+}
 // .z80 экспорт/импорт через сессию
 const memBefore = m.mem.slice(), mapBefore = Array.from(m.map);
 r = await call({ type: 'savez80' });

@@ -924,7 +924,6 @@ export class Debugger {
       wr: this.writeBitmap(), portLog: this.recentPorts(48),
       cdOn: this.cdOn, cdVersion: this.cdOn ? this.cdVersion : 0,
       trace: { on: this.trace.on, count: this.trace.count, first: this.trace.first },
-      tape: m.tape ? m.tape.state() : null,
       slots: this.slots.map(s => s ? { seq: s.seq, frame: s.frame, pc: s.regs.pc } : null),
       mem, memPages,
     };

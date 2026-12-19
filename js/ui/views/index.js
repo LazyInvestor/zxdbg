@@ -8,7 +8,8 @@ import { ConsoleView, MapView, AyView } from './mem.js';
 import { FilesView } from './files.js';
 import { FunctionsView, DecompileView, SourceView } from './code.js';
 import { AiView } from './ai.js';
+import { BasicView } from './basic.js';
 
 export const VIEWS = [DisasmView, ScreenView, RegsView, StackView, DumpView, HistoryView, WatchesView, BpsView, HotView, TraceView, SearchView,
-  ConsoleView, MapView, AyView, FilesView, FunctionsView, DecompileView, SourceView, AiView];
+  ConsoleView, MapView, AyView, FilesView, FunctionsView, DecompileView, SourceView, AiView, BasicView];
 for (const V of VIEWS) registerView(V);
