@@ -8,13 +8,14 @@ import { analyze } from './analyze.js';
 import { decode, text as fmtText } from './disasm.js';
 import { Program, describeFeatures } from './funcs.js';
 import { lift, liftText } from './lift.js';
-import { exportAsm, exportSkool } from './export.js';
+import { exportAsm } from './export.js';
+import { buildBlocks, writeSkool, writeCtl } from './skool.js';
 import { PROFILES, PROFILE_ORDER, defaultProfileForSnapshot } from './profiles.js';
 import { tapeFromTAP, tapeFromTZX, parseTRD, parseSCL, detectFormat, describeTapeBlocks } from './formats.js';
 
 const PM = PAGE - 1;
 const SENT = { __sent: true };
-const KIND_BY_EXT = { sna: 'sna', z80: 'z80', sym: 'sym', lst: 'lst', tap: 'tap', tzx: 'tzx', trd: 'trd', scl: 'scl', pok: 'pok', rom: 'rom', zxdbg: 'ann' };
+const KIND_BY_EXT = { sna: 'sna', z80: 'z80', sym: 'sym', lst: 'lst', tap: 'tap', tzx: 'tzx', trd: 'trd', scl: 'scl', pok: 'pok', rom: 'rom', zxdbg: 'ann', skool: 'skool', ctl: 'ctl', ref: 'ref' };
 const u8of = d => d instanceof Uint8Array ? d : new Uint8Array(d || 0);
 
 export class Session {
@@ -32,6 +33,7 @@ export class Session {
     this.mediaRev = 1; this._mediaSent = 0;   // версия «лента/диск»: описание пересылается в UI только при изменении
     this._prog = null;
     this._code = new Map();                   // страница → карта кода (для страниц вне текущей карты)
+    this._cdata = new Map();                  // страница → карта данных (для страниц вне текущей карты)
     // аннотации из UI (физические адреса): метки/комментарии/пометки кода и данных/функции/переменные
     this.ann = { labels: new Map(), comments: new Map(), code: new Set(), data: new Set(), functions: new Map(), vars: new Map() };
     this.romImgs = new Map();                 // id образа → Uint8Array (для повторного заполнения после смены модели)
@@ -105,7 +107,7 @@ export class Session {
     this.postState(true, false, { journal: jt });
     this.flushConsole();
   }
-  invalidate() { this._prog = null; this._code.clear(); }
+  invalidate() { this._prog = null; this._code.clear(); this._cdata.clear(); }
 
   // ---------- метки ----------
   // логический адрес страницы в «типовом» окне: банк 5 → $4000, банк 2 → $8000, ПЗУ → как есть, остальные → $C000
@@ -137,9 +139,18 @@ export class Session {
       const map = [page, page, page, page];
       const r = analyze(m.mem, map, { seeds: [], labels, forceCode, forceData, romBase: m.romBase, executed: this.execBitmap() });
       bm = r.code.subarray(2 * 2048, 3 * 2048);
+      this._cdata.set(page, r.data.subarray(2 * 2048, 3 * 2048));
     }
     this._code.set(page, bm);
     return bm;
+  }
+  // карта данных страницы (адреса, на которые ссылались как на данные, и нулевые прогонки) или null
+  pageData(page) {
+    if (page === null || page === undefined || page < 0 || page >= this.m.mem.length / PAGE) return null;
+    const A = this.lastAnalysis;
+    if (A) { const w = A.map.indexOf(page); if (w >= 0) return A.data.subarray(w * 2048, (w + 1) * 2048); }
+    this.pageCode(page);                                  // анализ страницы вне карты заодно заполняет _cdata
+    return this._cdata.get(page) || null;
   }
   execBitmap() {
     if (!this._exec) {
@@ -405,7 +416,7 @@ export class Session {
       case 'analyze': {
         const r = dbg.analysis(msg.map, { forceCode: [...this.ann.code], forceData: [...this.ann.data] });
         this.lastAnalysis = r; this._exec = null;
-        this._code.clear();                             // кэш страниц держит виды прежней карты кода — сбрасываем всегда
+        this._code.clear(); this._cdata.clear();          // кэш страниц держит виды прежней карты кода — сбрасываем всегда
         if (this._prog) this.setCodeFrom(r);
         this.postTyped(msg, r, ['code', 'bytes', 'data', 'rw', 'xrTo', 'xrFrom', 'hits', 'heat']);   // копии: оригиналы остаются в worker (program/setCodeFrom)
         return SENT;
@@ -605,20 +616,28 @@ export class Session {
       callees, callers: info.callers.slice(0, 8), vars, runtime: info.runtime, hits: info.hits, ts: info.ts, profile: this.profileInfo() };
   }
 
-  // экспорт: собираемый исходник / skool-файл; аннотации приходят из UI
+  // экспорт: собираемый исходник / .skool и .ctl (SkoolKit); аннотации приходят из UI
   doExport(msg) {
     const m = this.m, prog = this.program();
     const L = this.ann.labels, C = this.ann.comments, F = this.ann.functions, V = this.ann.vars;
     const pageCode = new Map(), pageData = new Map();
     const pages = msg.pages || [...Array(m.ramPages).keys()];
-    for (const p of pages) { const bm = this.pageCode(p); if (bm) pageCode.set(p, bm); }
-    const A = this.lastAnalysis;
-    if (A) for (let w = 0; w < 4; w++) pageData.set(A.map[w], A.data.subarray(w * 2048, (w + 1) * 2048));
+    for (const p of pages) {
+      const bm = this.pageCode(p);
+      if (bm) { pageCode.set(p, bm); prog.setCode(p, bm); }              // страницы вне окон дизасемблера — со своей картой кода
+      const dm = this.pageData(p);
+      if (dm) pageData.set(p, dm);
+    }
     const ctx = { name: msg.name || this.loadedName || 'snapshot', mem: m.mem, romBase: m.romBase, ramPages: m.ramPages, pageCode, pageData,
-      label: (page, off) => this.labelAt((page << 14) | off), comment: phys => C.get(phys) || null, fnInfo: phys => F.get(phys) || null,
+      label: (page, off) => this.labelAt((page << 14) | off), romLabel: addr => this.labelAt(((this.lastAnalysis ? this.lastAnalysis.map : m.map)[0] << 14) | addr), comment: phys => C.get(phys) || null, fnInfo: phys => F.get(phys) || null,
       vars: V, userData: this.ann.data, stats: msg.stats || null,
       userLabelsIn: p => [...L].filter(([ph]) => (ph >> 14) === p).map(([ph]) => ph & PM), fnEntriesIn: p => [...F.keys()].filter(ph => (ph >> 14) === p).map(ph => ph & PM) };
-    if (msg.kind === 'skool') { const text = exportSkool(ctx, prog); this.post({ type: 'id', rid: msg.rid, result: { text } }, []); return SENT; }
+    if (msg.kind === 'skool' || msg.kind === 'ctl') {
+      const blocks = buildBlocks(ctx, prog, { pages });
+      const text = msg.kind === 'skool' ? writeSkool(blocks, msg.opts || {}) : writeCtl(blocks, msg.opts || {});
+      this.post({ type: 'id', rid: msg.rid, result: { text, stats: { blocks: blocks.length, code: blocks.filter(b => b.type === 'c').length, lines: blocks.reduce((n, b) => n + b.lines.length, 0) } } }, []);
+      return SENT;
+    }
     const r = exportAsm(ctx, { ...(msg.opts || {}), pages });
     this.post({ type: 'id', rid: msg.rid, result: { text: r.text, bins: r.bins, stats: r.stats } });
     return SENT;

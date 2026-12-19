@@ -371,7 +371,7 @@ eq(detectFormat('game.bin', new Uint8Array(100)), 'bin', 'BIN');
 eq(detectFormat('game.rom', new Uint8Array(100)), 'rom', 'ROM');
 const enc = s => new TextEncoder().encode(s);
 eq(detectFormat('', enc('|label|L|24576|main|')), 'sld', 'SLD');
-eq(detectFormat('', enc('c 24576 LD A,(HL)\nb 24576 loop\n')), 'skool', 'skool');
+eq(detectFormat('', enc('c 24576 LD A,(HL)\nb 24576 loop\n')), 'ctl', 'ctl');
 eq(detectFormat('', enc('start EQU 0x8000\nmain EQU 0x8010\n')), 'sym', 'SYM');
 eq(detectFormat('', enc('  12  8000  3E 2F    LD A,2F\n')), 'lst', 'LST');
 eq(detectFormat('', enc('{"format":"zxdbg-annotations/1","items":[]}')), 'zxdbg', 'ZXDBG');

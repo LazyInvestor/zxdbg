@@ -619,7 +619,10 @@ function _sniffText(u8) {
   try { if (JSON.parse(new TextDecoder().decode(u8.subarray(0, Math.min(u8.length, 4096))))?.format === 'zxdbg-annotations/1') return 'zxdbg'; } catch { /* не JSON */ }
   if (/^\|.*\|[LT]\|/m.test(t)) return 'sld';
   if (/^name\s*:/im.test(t) || /^\s*[YN]\s*\d+\s*,\s*\d+/m.test(t)) return 'pok';
-  if (/^[cbtugiw]\s+[0-9A-Fa-f]{3,5}\s/m.test(t)) return 'skool';
+  // SkoolKit: skool — `c49152 LD A,1`, `c$80E8 …`, ` 49155 …`, `*32819 …`; ctl — `c 49152 Титул`, `B 40000,8`, `R 49152 I:HL`, `@ 49152 label=`
+  if (/^(?:[*bcgistuw]\$?[0-9A-Fa-f]{1,5}| \d{1,5}) +\S/m.test(t)) return 'skool';
+  if (/^[BCDEGNLMR] \$?\d/m.test(t) || /^@ \$?\d+ +\S/m.test(t) || /^[bcgistuw] \$?\d{1,5}(?: .*)?$/m.test(t)) return 'ctl';
+  if (/^\[[A-Za-z]+(?::[^]\n]*)?\][ \t]*$/m.test(t)) return 'ref';       // настройки skool2html: [Config], [Game], [Poke:…]…
   if (/\b[eE][qQ][uU]\b/.test(t) && /\S+\s+[eE][qQ][uU]\s+\S+/.test(t)) return 'sym';
   if (/^\s*\d+\s+[0-9A-Fa-f]{2,5}h?\s+(?:[0-9A-Fa-f]{2}\s){1,4}\S/m.test(t)) return 'lst';
   return null;
@@ -648,7 +651,7 @@ export function detectFormat(name = '', u8 = null) {
     case 'pok': return 'pok';
     case 'rom': return 'rom';
     case 'bin': case 'zx': return 'bin';
-    case 'sym': case 'lst': case 'skool': case 'sld': case 'zxdbg':
+    case 'sym': case 'lst': case 'skool': case 'ctl': case 'ref': case 'sld': case 'zxdbg':
       return !u8 ? ext : (_sniffText(u8) || ext);
   }
   if (gz) return 'unknown';                       // gzip — не наш формат

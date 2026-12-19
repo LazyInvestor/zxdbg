@@ -92,6 +92,7 @@ export class FunctionsView extends View {
         fi && fi.source === 'ai' ? h('span.badge.ai', { text: fi.accepted ? T('ИИ принято') : T('ИИ предложение') }) : null),
       fi && (fi.title || fi.summary) ? h('div.sum.ai', { text: (fi.title ? fi.title + '. ' : '') + (fi.summary || '') }) : (info && info.features.length ? h('div.feat', { text: info.features.filter(x => !/^(IN|OUT|MOD):/.test(x)).join(' · ') }) : null),
       r ? h('div.proto', { html: `IN <b>${escH(r.in.join(' ') || '—')}</b> · OUT <b>${escH(r.out.join(' ') || '—')}</b> · MOD <b>${escH(r.mod.join(' ') || '—')}</b>${r.keep.length ? T(" · сохраняет <b>{0}</b>", (escH(r.keep.join(' ')))) : ''}` }) : null,
+      fi && (Object.keys(fi.inputs || {}).length || Object.keys(fi.outputs || {}).length) ? h('div.feat', { html: [['inputs', 'IN'], ['outputs', 'OUT']].map(([k, n]) => Object.entries(fi[k]).map(([r, d]) => `<b>${n} ${escH(r)}</b>${d ? ' ' + escH(d) : ''}`).join(' · ')).filter(Boolean).join(' · ') }) : null,
       info && info.guess.length && !info.name ? h('div.feat', { text: T('похоже на: ') + info.guess.map(g => `${g.name} (${g.why})`).join('; ') }) : null,
       info && info.runtime && info.runtime.calls ? h('div.feat', { text: T("за время выполнения: вызовов {0}, разные наборы регистров: {1}", (info.runtime.calls), (info.runtime.args.slice(0, 3).map(x => `A=${hex(x.a, 2)} BC=${hex(x.bc)} DE=${hex(x.de)} HL=${hex(x.hl)}`).join(' | '))) }) : null,
       callees ? h('div.feat', { html: T("вызывает: {0}", (callees)) }) : null,

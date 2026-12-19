@@ -1,5 +1,5 @@
 // Экспорт на тестовой фикстуре: дизасемблирование → .asm (sjasmplus) → сборка → все банки бит-в-бит;
-// экспорт меток (.sym), skool-файл, разбор меток. Круговой шаг требует sjasmplus в PATH — без него пропускается.
+// экспорт меток (.sym), разбор меток. Круговой шаг требует sjasmplus в PATH — без него пропускается.
 //   node test/export_test.mjs
 import fs from 'node:fs';
 import os from 'node:os';
@@ -10,7 +10,7 @@ import { analyze } from '../js/analyze.js';
 import { Symbols } from '../js/symbols.js';
 import { Annotations } from '../js/annotations.js';
 import { Program } from '../js/funcs.js';
-import { exportAsm, exportSym, exportSkool, parseLabels } from '../js/export.js';
+import { exportAsm, exportSym, parseLabels } from '../js/export.js';
 import { PAGE } from '../js/consts.js';
 import { ROM128, SNA, SYM, sym, skip } from './lib/res.mjs';
 let fails = 0;
@@ -53,9 +53,7 @@ ok(/call\s+beat_routine/.test(r.text) && /jr\s+nc, MAIN/.test(r.text), 'в ли�
 // экспорт меток (метки пользователя)
 const symText = exportSym(ctx);
 ok(/beat_routine: EQU 0x94F0/.test(symText), `sym: ${symText.split('\n').length} строк, beat_routine на месте`);
-// skool-файл: функции с заголовками
-const skool = exportSkool(ctx, prog);
-ok(/; @label=beat_routine/.test(skool) && /^; b32768: START/m.test(skool) && /^c32768 START: di/m.test(skool) && !/^; b32768: L2_0/m.test(skool), `skool: ${skool.split('\n').length} строк, @label=beat_routine, b32768: START, инструкция c32768`);
+// skool-файл и .ctl (SkoolKit) — test/skool_test.mjs
 // круговой шаг: сборка sjasmplus и сравнение банков
 let hasAsm = true;
 try { execSync('sjasmplus --version', { stdio: 'pipe' }); } catch { hasAsm = false; }

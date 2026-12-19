@@ -80,7 +80,7 @@ export class FilesView extends View {
         toast(T("загружен {0}{1}", (name), (sib ? T(' (с соседними .sym/.lst, если есть)') : '')));
         return;
       }
-      if (ext === 'sym' || ext === 'lst' || ext === 'zxdbg' || ext === 'skool' || ext === 'sld') {
+      if (ext === 'sym' || ext === 'lst' || ext === 'zxdbg' || ext === 'skool' || ext === 'ctl' || ext === 'ref' || ext === 'sld') {
         const r = await fetch(furl(path), { cache: 'no-store' });
         if (!r.ok) throw new Error('HTTP ' + r.status);
         const t = await r.text();

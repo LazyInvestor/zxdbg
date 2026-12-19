@@ -1,6 +1,6 @@
 import { T } from './i18n.js';
-// Экспорт аннотированного листинга: собираемый исходник (sjasmplus), таблица меток (.sym),
-// skool-файл (SkoolKit) и импорт меток/комментариев (EQU-файлы, sjasmplus SLD, DeZog .list, skool).
+// Экспорт аннотированного листинга: собираемый исходник (sjasmplus), таблица меток (.sym)
+// и импорт меток/комментариев (EQU-файлы, sjasmplus SLD, DeZog .list). Форматы SkoolKit — js/skool.js.
 import { decode, format, assemble } from './disasm.js';
 import { PAGE, PAGE_SHIFT } from './consts.js';
 import { ROM48_LABELS } from './romlabels.js';
@@ -202,42 +202,10 @@ export function exportSym(ctx) {
   return lines.join('\n') + '\n';
 }
 
-// skool-файл (SkoolKit): функции с заголовками, инструкции c<addr>, комментарии
-export function exportSkool(ctx, prog) {
-  const out = [];
-  const pages = [...Array(ctx.ramPages).keys()];
-  for (const p of [...new Set([5, 2, ...pages])]) {         // 5 и 2 — первыми (в 48K они всегда в окнах $4000/$8000), без повторов
-    const pg = prog.page(p);
-    if (!pg.haveCode) continue;
-    for (const f of pg.funcs) {
-      if (!f.insns.length) continue;
-      out.push('');
-      const nm = ctx.label(p, f.off) || `L${p}_${f.off.toString(16)}`;
-      out.push(`; @label=${nm}`);
-      out.push(`; b${f.entry - p * PAGE + (p === 5 ? 0x4000 : p === 2 ? 0x8000 : 0xC000)}: ${nm}`);
-      const fi = ctx.fnInfo(f.entry);
-      if (fi && (fi.title || fi.summary)) { out.push('; ' + (fi.title || nm)); if (fi.summary) for (const l of String(fi.summary).split('\n')) out.push('; ' + l); }
-      const r = prog.regs(f);
-      if (r.in.length || r.out.length) out.push(`; -- IN: ${r.in.join(' ') || '-'}  OUT: ${r.out.join(' ') || '-'}  MOD: ${r.mod.join(' ') || '-'}`);
-      out.push(';');
-      const org = f.win * PAGE, rd = a => ctx.mem[p * PAGE + (a & PM)];
-      for (const { off, d } of f.insns) {
-        // адрес перехода — логический: свой банк, ПЗУ или фиксированные банки 5 ($4000) и 2 ($8000)
-        const targetLabel = a => a >= org && a < org + PAGE ? ctx.label(p, a - org) : a < 0x4000 ? ctx.label(ctx.romBase, a)
-          : a < 0x8000 && p !== 5 ? ctx.label(5, a - 0x4000) : a < 0xC000 && p !== 2 ? ctx.label(2, a - 0x8000) : null;
-        const t = format(d, { label: targetLabel, hexStyle: '$' });
-        const lbl = ctx.label(p, off);
-        const cmt = ctx.comment(f.entry - f.off + off);
-        out.push(`c${org + off} ${lbl ? lbl + ': ' : ''}${t.mnem.s} ${t.ops.map(x => x.s).join(', ')}${cmt ? ' ; ' + cmt : ''}`);
-      }
-    }
-  }
-  return out.join('\n') + '\n';
-}
-
 // ==========================================================================================
-// импорт меток: универсальный разбор EQU-файлов, sjasmplus SLD, DeZog .list, skool
+// импорт меток: универсальный разбор EQU-файлов, sjasmplus SLD, DeZog .list
 // → { labels: [{ name, value, pages: number[]|null }], comments: [{ value, text }] }
+// (форматы SkoolKit — .skool/.ctl — разбирает js/skool.js)
 export function parseLabels(text) {
   const labels = [], comments = [];
   const seen = new Set();
@@ -264,19 +232,8 @@ export function parseLabels(text) {
       if ((type === 'L' || type === 'K') && c[i0] && name && value >= 0 && value <= 0xFFFF) { const page = +(c[i0 + 4]); add(name, value, type === 'L' && page >= 0 ? [page] : null); }
       continue;
     }
-    // skool: c24576 LABEL: LD A,1 ; comment
-    let m = /^([cbtswgui*;])\$?([0-9a-fA-F]+)\s+(.*)$/.exec(line);
-    if (m && !/^[a-z]{3,}$/i.test(m[1])) {
-      const addr = /^\d+$/.test(m[2]) ? +m[2] : parseInt(m[2], 16);
-      const body = m[3];
-      const ci = body.indexOf(';');
-      if (ci >= 0) comments.push({ value: addr, text: body.slice(ci + 1).trim() });
-      const lm = /^([A-Za-z_.@?][\w.@?$]*):\s*/.exec(body);
-      if (lm) add(lm[1], addr, null);
-      continue;
-    }
     // DeZog .list: C000.2 label: / label: bytes
-    m = /^(?:([0-9A-Fa-f]{1,4})(?:\.(\d+))?\s+)?([A-Za-z_.@?][\w.@?$]*):\s*(.*)$/.exec(line);
+    let m = /^(?:([0-9A-Fa-f]{1,4})(?:\.(\d+))?\s+)?([A-Za-z_.@?][\w.@?$]*):\s*(.*)$/.exec(line);
     if (m && m[3] && !/^(db|dw|ds|defb|defw|defs|org|if|else|endif|SKIP|CODE|WPMEM|LOGPOINT|ASSERTION)$/i.test(m[3])) {
       if (m[1]) { const v = parseInt(m[1], 16); add(m[3], v, m[2] !== undefined ? [+m[2]] : null); const ci = m[4].indexOf(';'); if (ci >= 0) comments.push({ value: v, text: m[4].slice(ci + 1).trim() }); }
       else add(m[3], NaN, null);

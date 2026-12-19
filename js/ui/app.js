@@ -8,6 +8,8 @@ import { WM, PRESETS } from './wm.js';
 import { VIEWS } from './views/index.js';
 import { AI, aiAnalyzeAll, aiAccept, aiAcceptAll, aiReject } from './ai.js';
 import { parseLabels } from '../export.js';
+import { detectFormat } from '../formats.js';
+import { parseSkool, parseCtl, skoolAnnotations, skoolLost, refToPok } from '../skool.js';
 import { Annotations } from '../annotations.js';
 import { VERSION } from '../version.js';
 
@@ -284,9 +286,10 @@ function commands() {
     { label: T('Тема: ночь'), on: () => setTheme('night') },
     { label: T('Экспорт: ассемблер (.asm)'), on: () => exportAsm(null) },
     { label: T('Экспорт: skool (SkoolKit)'), on: () => exportSkool() },
+    { label: T('Экспорт: ctl (SkoolKit, текущее окно 64K)'), on: () => exportCtl() },
     { label: T('Экспорт: метки (.sym)'), on: exportSymFile },
     { label: T('Экспорт: проект аннотаций (.zxdbg.json)'), on: exportProject },
-    { label: T('Импорт: метки / аннотации…'), on: () => pickFiles('.sym,.lst,.sld,.skool,.zxdbg.json,.json') },
+    { label: T('Импорт: метки / аннотации…'), on: () => pickFiles('.sym,.lst,.sld,.skool,.ctl,.ref,.zxdbg.json,.json') },
     { label: T('Загрузить образ ПЗУ…'), icon: 'memory-stick', on: () => pickFiles('.rom') },
     { label: T('Настройки…'), icon: 'settings', on: settingsModal },
     { label: T('Клавиши и помощь'), icon: 'info', on: helpModal },
@@ -330,13 +333,14 @@ function fileMenu() {
   return [
     { label: T('Открыть файлы…'), icon: 'folder-open', key: 'Ctrl+O', on: () => pickFiles() },
     { label: T('Загрузить образ ПЗУ…'), icon: 'memory-stick', on: () => pickFiles('.rom') },
-    { label: T('Импорт меток / аннотаций…'), icon: 'tag', on: () => pickFiles('.sym,.lst,.sld,.skool,.zxdbg.json,.json') },
+    { label: T('Импорт меток / аннотаций…'), icon: 'tag', on: () => pickFiles('.sym,.lst,.sld,.skool,.ctl,.ref,.zxdbg.json,.json') },
     { sep: true },
     { label: T('Снимок .sna'), icon: 'camera', key: 'Ctrl+S', on: () => saveSna().catch(e => toast(e.message, 'err')) },
     { label: T('Снимок .z80 (все банки)'), icon: 'camera', key: 'Ctrl+⇧S', on: () => saveZ80(true).catch(e => toast(e.message, 'err')) },
     { sep: true },
     { label: T('Экспорт ассемблера (.asm)…'), icon: 'file-code', on: () => exportAsm(null) },
     { label: T('Экспорт skool (SkoolKit)…'), icon: 'file-text', on: () => exportSkool() },
+    { label: T('Экспорт ctl (SkoolKit)…'), icon: 'file-text', on: () => exportCtl() },
     { label: T('Экспорт меток (.sym)'), icon: 'tag', on: exportSymFile },
     { label: T('Экспорт проекта аннотаций (.zxdbg.json)'), icon: 'file-pen', on: exportProject },
     { sep: true },
@@ -403,8 +407,38 @@ async function exportSkool() {
   try {
     const r = await send('export', { kind: 'skool', name: baseName() });
     download(baseName() + '.skool', r.text, 'text/plain');
-    toast(T('экспортировано: ') + baseName() + '.skool', 'ok');
+    toast(T("экспортировано: {0}.skool · записей {1} (код {2}), строк {3}", (baseName()), (r.stats.blocks), (r.stats.code), (r.stats.lines)), 'ok');
   } catch (e) { toast(T('экспорт: ') + e.message, 'err'); }
+}
+// файл управления SkoolKit для текущего окна 64K (sna2skool применяет ctl к одной странице)
+async function exportCtl() {
+  try {
+    const r = await send('export', { kind: 'ctl', name: baseName(), bank: S.map[3] });
+    download(baseName() + '.ctl', r.text, 'text/plain');
+    toast(T("экспортировано: {0}.ctl · блоков {1}", (baseName()), (r.stats.blocks)), 'ok');
+  } catch (e) { toast(T('экспорт: ') + e.message, 'err'); }
+}
+// .skool / .ctl → аннотации: метки, комментарии, пометки код/данные, описания процедур (с регистрами)
+function importSkool(doc, name) {
+  const A = skoolAnnotations(doc, { map: S.map, rd: la => S.memAt(S.map[la >> PAGE_SHIFT], la & (PAGE - 1)) });
+  let n = 0, nc = 0, nf = 0;
+  for (const [phys, nm] of A.labels) { try { P.ann.setLabel(phys, nm); n++; } catch { /* негодное имя */ } }
+  for (const [phys, tx] of A.comments) { try { P.ann.setComment(phys, tx); nc++; } catch { /* пустой */ } }
+  for (const ph of A.code) P.ann.code.add(ph);
+  for (const ph of A.data) { P.ann.data.add(ph); P.ann.code.delete(ph); }
+  for (const f of A.functions) {
+    const prev = P.ann.fnInfo(f.phys);
+    if (prev && prev.source !== 'skool' && prev.source !== 'heur') {            // описание ИИ или пользователя не затираем — дополняем пустое
+      for (const k of ['title', 'summary']) if (!prev[k] && f[k]) prev[k] = f[k];
+      for (const k of ['inputs', 'outputs']) if (!prev[k] || !Object.keys(prev[k]).length) prev[k] = f[k];
+    } else P.ann.setFunction(f.phys, f);
+    nf++;
+  }
+  P.ann.touch();
+  annChanged(); emit('ann', P.ann.rev);
+  const lost = skoolLost(doc);
+  toast(T("{0}: записей {1} (код {2}, данные {3}), меток {4}, комментариев {5}, описаний процедур {6}{7}", (name), (A.stats.entries), (A.stats.code), (A.stats.data), (n), (nc), (nf),
+    (lost ? T("; директив SkoolKit без соответствия: {0}", (lost)) : '')), 'ok');
 }
 function exportSymFile() {
   const L = [];
@@ -427,6 +461,15 @@ function importAnnotations(text, name = '') {
       emit('ann', P.ann.rev);
       toast(T("проект объединён: меток {0}, комментариев {1}, функций {2}", (other.labels.size), (other.comments.size), (other.functions.size)), 'ok');
     } catch (e) { toast(T('не удалось разобрать проект: ') + e.message, 'err'); }
+    return;
+  }
+  // SkoolKit: skool и ctl — модель записей; ref (настройки skool2html) — только поки
+  if (!kind || kind === 'unknown') kind = detectFormat('', new TextEncoder().encode(t)) || '';
+  if (kind === 'skool' || kind === 'ctl') return importSkool(kind === 'skool' ? parseSkool(t) : parseCtl(t, { rd: la => S.memAt(S.map[la >> PAGE_SHIFT], la & (PAGE - 1)) }), name);
+  if (kind === 'ref') {
+    const pok = refToPok(t);
+    if (!pok) return toast(T("{0}: в .ref нет поков (это настройки skool2html)", (name)), 'warn');
+    emit('pok-file', { name, buf: new TextEncoder().encode(pok) });
     return;
   }
   const r = parseLabels(t);
@@ -589,7 +632,7 @@ function wireEvents() {
   on('ai-reject', phys => { aiReject(phys); toast(T('предложение ИИ отклонено')); });
   on('open-ai', () => WM.open('ai'));
   on('ann-import', ({ text, buf, kind, name }) => importAnnotations(text !== undefined ? text : new TextDecoder().decode(buf), name));
-  on('ann-file', ({ buf, text, name }) => importAnnotations(text !== undefined ? text : new TextDecoder().decode(buf), name));
+  on('ann-file', ({ buf, text, name, kind }) => importAnnotations(text !== undefined ? text : new TextDecoder().decode(buf), name, kind));
   on('export-asm', ({ pages }) => exportAsm(pages));
   on('export-sym', exportSymFile);
   on('export-project', exportProject);
