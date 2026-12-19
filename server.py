@@ -246,6 +246,8 @@ def main():
 
         def inside(self, rel):
             """Реальный путь rel внутри root или None."""
+            if '\x00' in rel:                           # нулевой байт в параметре: realpath() в Python >= 3.12 бросает ValueError — соединение обрывалось
+                return None
             full = os.path.realpath(os.path.join(root, rel))
             if full == root or not full.startswith(root + os.sep):
                 return None

@@ -10,6 +10,16 @@
 Версия хранится в трёх местах, и `bash test/run.sh` сверяет их: файл `VERSION`, `js/version.js` (показывается
 на панели инструментов и в справке) и заголовок `## [X.Y.Z]` ниже.
 
+## [1.1.1] — 2026-12-20
+
+### Исправлено
+
+- Сервер: нулевой байт в параметре `path` у `/api/tree` на Python 3.12 и новее обрывал соединение вместо JSON-ошибки
+  (`os.path.realpath` там бросает `ValueError`). Из-за этого CI был красным у последних выпусков; тест сервера
+  снова зелёный на Python раннера.
+- Тест SkoolKit запускает инструменты тем интерпретатором, где установлен `skoolkit` (при нескольких Python
+  в системе в `python3` по умолчанию его может не быть).
+
 ## [1.1.0] — 2026-12-20
 
 Интеграция со [SkoolKit](https://skoolkid.github.io/skoolkit/) — его файловые форматы, а не GPL-код, — новые
@@ -297,6 +307,7 @@
   `mksna.py` исправлен, снимок пересобран, тест ленты теперь проверяет, что пример действительно работает
   и с ленты, и из снимка.
 
+[1.1.1]: https://github.com/LazyInvestor/zxdbg/releases/tag/v1.1.1
 [1.1.0]: https://github.com/LazyInvestor/zxdbg/releases/tag/v1.1.0
 [1.0.3]: https://github.com/LazyInvestor/zxdbg/releases/tag/v1.0.3
 [1.0.2]: https://github.com/LazyInvestor/zxdbg/releases/tag/v1.0.2

@@ -10,6 +10,16 @@ versions follow [Semantic Versioning](https://semver.org/). The Russian version 
 The version is stored in three places and checked by `bash test/run.sh`:
 the `VERSION` file, `js/version.js` (shown in the toolbar and the Help window) and the `## [X.Y.Z]` heading below.
 
+## [1.1.1] — 2026-12-20
+
+### Fixed
+
+- The server: a NUL byte in the `path` parameter of `/api/tree` closed the connection instead of answering a JSON
+  error on Python 3.12 and newer (`os.path.realpath` raises `ValueError` there). This was the red CI of the last
+  releases; the server test is green again on the Python of the runner.
+- The SkoolKit test runs the tools with the interpreter where `skoolkit` is installed (with several Pythons in the
+  system the default `python3` may not have it).
+
 ## [1.1.0] — 2026-12-20
 
 Integration with [SkoolKit](https://skoolkid.github.io/skoolkit/) — its file formats, not its GPL code — plus new
@@ -305,6 +315,7 @@ First public release. Before it the whole code base went through a review; the f
   `mksna.py` is fixed, the snapshot is rebuilt, and the tape test now checks that the example really runs
   both from the tape and from the snapshot.
 
+[1.1.1]: https://github.com/LazyInvestor/zxdbg/releases/tag/v1.1.1
 [1.1.0]: https://github.com/LazyInvestor/zxdbg/releases/tag/v1.1.0
 [1.0.3]: https://github.com/LazyInvestor/zxdbg/releases/tag/v1.0.3
 [1.0.2]: https://github.com/LazyInvestor/zxdbg/releases/tag/v1.0.2
