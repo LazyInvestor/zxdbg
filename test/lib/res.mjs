@@ -5,6 +5,7 @@
 // пропускаются с пометкой «skip».
 import fs from 'node:fs';
 import path from 'node:path';
+import { spawnSync } from 'node:child_process';
 import { fileURLToPath } from 'node:url';
 
 export const ROOT = fileURLToPath(new URL('../../', import.meta.url));              // корень репозитория (URL.pathname даёт «/C:/…» на Windows)
@@ -45,6 +46,57 @@ export const SNA = () => new Uint8Array(fs.readFileSync(fixture('zxtest.sna')));
 export const SNA48 = () => new Uint8Array(fs.readFileSync(EXAMPLE('rainbow/build/rainbow.sna')));
 export const SYM = () => fs.readFileSync(fixture('zxtest.sym'), 'utf8');
 export const LST = () => fs.readFileSync(fixture('zxtest.lst'), 'utf8');
+// SkoolKit (GPL, в репозиторий не входит): интерпретатор, где импортируется модуль skoolkit, и папка его скриптов.
+// Нужен для сверки с настоящими skool2asm/skool2html/write_pzx/tap2sna; не найден — такие проверки пропускаются.
+// Интерпретатор можно задать: $ZXDBG_SKPY
+let sk = null;
+export function skoolKit() {
+  if (sk === null) {
+    sk = false;
+    for (const py of [process.env.ZXDBG_SKPY, 'python3', '/usr/bin/python3', '/opt/homebrew/bin/python3', 'python3.9', 'python'].filter(Boolean)) {
+      const r = spawnSync(py, ['-c', 'import skoolkit, sys, os; print(os.path.dirname(skoolkit.__file__)); print(sys.executable)'], { encoding: 'utf8' });
+      if (r.status !== 0) continue;
+      const [pkg, exe] = r.stdout.trim().split('\n');
+      // сценарии-обёртки SkoolKit лежат в <префикс Python>/bin (для user-site — ~/Library/Python/X.Y/bin); модуль в папке
+  // пакета сам по себе ничего не запускает — он последний кандидат
+      for (const d of [path.resolve(pkg, '..', '..', '..', '..', 'bin'), path.join(path.dirname(exe), 'Scripts'), path.dirname(exe), pkg]) {
+        if (fs.existsSync(path.join(d, 'skool2asm.py'))) { sk = { py, dir: d }; break; }
+      }
+      if (sk) break;
+    }
+  }
+  return sk || null;
+}
+
+// тестовые файлы libspectrum (Fuse; GPL, в репозиторий не входят) — эталоны, записанные самой библиотекой: снапшоты,
+// блоки SZX, ленты PZX/TAP/TZX. Каталог задаётся аргументом теста или $ZXDBG_LIBSPECTRUM_TESTS (в CI — свежий clone)
+export const LIBSPECTRUM_TESTS = String(process.argv[2] || process.env.ZXDBG_LIBSPECTRUM_TESTS || '').replace(/[/\\]+$/, '');
+export const libspectrumFile = name => { const p = LIBSPECTRUM_TESTS && path.join(LIBSPECTRUM_TESTS, name); return p && fs.existsSync(p) ? p : null; };
+
+// синтетическая запись «как с кассеты» (так пишет Fuse): только импульсы одним блоком PULS — нулевой импульс, длинная
+// пауза, затем для каждого блока TAP пилот, синхроимпульсы 667/740, биты с джиттером ±2,5 %, терминатор 945 и пауза;
+// в конце PAUS 1 с. Блоков DATA нет — блоки штатного ПЗУ в такой записи узнаёт decodeRomBlocks (formats.js)
+// → { u8: файл .pzx, pulses: длительности импульсов }
+export function recordingPzx(tape, { jitter = 0.025, seed = 7 } = {}) {
+  let s = seed;
+  const jit = t => { const d1 = ((s = s * 1103515245 + 12345 & 0x7FFFFFFF) >> 8 & 0x7FFF) / 0x7FFF - 0.5, d2 = ((s = s * 1103515245 + 12345 & 0x7FFFFFFF) >> 8 & 0x7FFF) / 0x7FFF - 0.5; return [Math.round(t * (1 + d1 * jitter * 2)), Math.round(t * (1 + d2 * jitter * 2))]; };
+  const pulses = [0, 5748230];
+  for (const b of tape.blocks) {
+    if (b.type !== 'header' && b.type !== 'data') continue;
+    let n = b.startPulse;
+    while (n < tape.pulses.length && tape.pulses[n] === 2168) n++;     // пилот как в TAP
+    pulses.push(...tape.pulses.subarray(b.startPulse, n), 667, 740);
+    for (let i = 0; i < b.wire.length * 8; i++) pulses.push(...jit((b.wire[i >> 3] >> (7 - (i & 7))) & 1 ? 1710 : 855));
+    pulses.push(945, 3433953);
+  }
+  pulses.pop();                                                        // после последнего блока — терминатор и общий PAUS
+  const u16 = v => [v & 255, v >> 8 & 255], u32 = v => [v & 255, v >> 8 & 255, v >> 16 & 255, v >>> 24 & 255];
+  const words = [];
+  for (const d of pulses) { if (d < 0x8000) words.push(...u16(d)); else words.push(...u16(0x8001), ...u16(0x8000 | (d >> 16)), ...u16(d)); }   // длинный: счётчик 1 + расширенная длительность
+  const pb = (tag, d) => [...[...tag].map(c => c.charCodeAt(0)), ...u32(d.length), ...d];
+  return { u8: new Uint8Array([...pb('PZXT', [1, 0]), ...pb('PULS', words), ...pb('PAUS', u32(3500000))]), pulses };
+}
+
 // адреса фикстуры по меткам (закреплены ASSERT'ами в zxtest.asm)
 export function sym() {
   const m = {};

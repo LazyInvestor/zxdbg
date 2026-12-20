@@ -189,12 +189,12 @@ export function parseTZX(u8) {
       case 0x2B: bytes(b32()); blk.level = b8() & 1; break;            // установить уровень сигнала
       case 0x30: blk.label = txt(b8()); break;                         // описание
       case 0x31: b8(); blk.label = txt(b8()); break;                   // сообщение
-      case 0x32: {                                                     // архивная информация
+      case 0x32:                                                     // архивная информация
         bytes(2);
         const c = b8(); blk.items = [];
         for (let i = 0; i < c; i++) blk.items.push([b8(), txt(b8())]);
+        blk.label = archiveLabel(blk.items);
         break;
-      }
       case 0x33: {                                                     // аппаратные типы
         const c = b8(); blk.items = [];
         for (let i = 0; i < c; i++) blk.items.push([b8(), b8(), b8()]);
@@ -231,10 +231,27 @@ function _blockText(b) {
     case 'pure': return T("чистые данные: {0} байт", (b.length));
     case 'direct': return T("прямая запись: {0} сэмплов", (b.length));
     case 'csw': return T("CSW: до {0} импульсов, {1} Гц", (b.pulses), (b.rate));
-    case 'pause': return T("пауза {0} мс{1}", (b.pauseMs), (b.pauseMs === 0 ? T(' (стоп ленты)') : ''));
+    case 'pause': return T("пауза {0} мс{1}", (Number(b.pauseMs.toPrecision(4))), (b.pauseMs === 0 ? T(' (стоп ленты)') : ''));   // 1642.351429 → 1642, 0.000285714 → 0.0002857
+    case 'stop': return T('стоп ленты') + (b.flags & 1 ? T(' (только 48K)') : '');
     case 'group': return T("группа «{0}»", (b.name));
     default: return b.label ? `«${b.label}»` : b.name ? `«${b.name}»` : T("блок TZX 0x{0}", (b.id?.toString(16)));
   }
+}
+
+// архивная информация (TZX 0x32, строки PZXT): [id | тег, текст]… → название и «тег: значение» через « · ».
+// В TZX id от $10 — своё описание для следующего пункта; 0 — название
+const ARCHIVE_TAGS = { 1: () => T('издатель'), 2: () => T('автор'), 3: () => T('год'), 4: () => T('язык'), 5: () => T('тип'), 6: () => T('цена'), 7: () => T('загрузчик'),
+  8: () => T('происхождение'), 9: () => T('комментарий'), 0xff: () => T('комментарий') };
+export function archiveLabel(items) {
+  const out = [];
+  let own = '';
+  for (const [id, text] of items) {
+    if (typeof id === 'number' && id >= 0x10) { own = text; continue; }
+    const tag = own || (typeof id === 'number' ? (ARCHIVE_TAGS[id] || (() => id ? '#' + id : ''))() : id);
+    out.push(tag ? `${tag}: ${text}` : text);
+    own = '';
+  }
+  return out.join(' · ');
 }
 
 // ---------- класс Tape ----------
@@ -516,8 +533,58 @@ function _buildTapeTZX(summaries, meta) {
 //   длительность (с битом 15 — длинная: (мл. 15 бит << 16) | следующее слово). Уровень переключается в конце каждого
 //   импульса, в PULS начинается с 0;
 //   DATA — [биты: dword, бит 31 — начальный уровень][хвост: word][p0][p1][p0 слов][p1 слов][байты, ст. бит первым]:
-//   бит кодируется p0 или p1 импульсами, после последнего бита — ещё один («хвост»).
-// Блок ROM (пилот, два разных синхроимпульса, DATA с двумя одинаковыми импульсами на бит) показываем как заголовок/данные.
+//   бит кодируется p0 или p1 импульсами, после последнего бита — ещё один («хвост»);
+//   STOP — стоп-лента (флаги: бит 0 — «только 48K»): дальше лента не играется, как у 0x2A в TZX.
+// Нечётное число нулевых импульсов в начале PULS — смена полярности (у нас получается само: импульс нулевой
+// длительности переключает уровень, не тратя времени). Блок ROM (пилот, два разных синхроимпульса, DATA с двумя
+// одинаковыми импульсами на бит) показываем как заголовок/данные; запись «как с кассеты» — только импульсами —
+// разбирается по форме сигнала (decodeRomBlocks), один очень длинный импульс — это пауза.
+const PAUSE_PULSE = 50000;                       // импульс длиннее (≈14 мс) — не сигнал, а промежуток: пауза
+
+// Запись «как с кассеты» (PULS без DATA): блоки штатного ПЗУ узнаются по форме сигнала — пилот (не короче 16
+// одинаковых импульсов), два синхроимпульса заметно короче, биты — по паре одинаковых импульсов: короткая — 0,
+// длинная — 1. Длительности берутся из самих данных, как у реальной записи с джиттером: первая встреченная и
+// вторая; если вторая не встретилась — все биты одинаковы (единичные импульсы длиннее половины пилота).
+// Блок принимается, только если флаг — $00 или $FF и XOR всех байт, включая последний, равен 0 (сошлась сумма).
+// → [{ from, to, wire }]: from — первый импульс пилота, to — за последним импульсом принятых байт
+export function decodeRomBlocks(durs, from = 0, to = durs.length) {
+  const out = [];
+  let i = from;
+  while (i + 50 <= to) {                                     // пилот 16 + синхроимпульсы 2 + флаг с контрольной суммой 32
+    const d0 = durs[i];
+    let j = i + 1;
+    while (j < to && Math.abs(durs[j] - d0) <= d0 * 0.2) j++;
+    const n = j - i;
+    i = j;
+    if (d0 < 200 || d0 > 10000 || n < 16 || durs[j] >= d0 * 0.7 || durs[j + 1] >= d0 * 0.7) continue;
+    const k = j + 2, bits = [];                              // bits: 0 — длительность a, 1 — длительность b
+    let a = 0, b = 0, p = k;
+    for (; p + 1 < to; p += 2) {
+      const x = durs[p], y = durs[p + 1];
+      if (x < y * 0.85 || x > y * 1.15) break;               // в бите всегда два одинаковых импульса
+      if (!a) { a = x; bits.push(0); }
+      else if (Math.abs(x - a) <= a * 0.15) bits.push(0);
+      else if (!b) { b = x; bits.push(1); }
+      else if (Math.abs(x - b) <= b * 0.15) bits.push(1);
+      else break;                                            // третья длительность — данные кончились
+    }
+    const val = q => b ? +((bits[q] ? b : a) === Math.max(a, b)) : +(a > d0 * 0.55);   // короче — ноль
+    const bytes = [];
+    let cur = 0, nb = 0, xor = 0, ok = 0;
+    bits.forEach((_, q) => {
+      const v = val(q);
+      cur = cur << 1 | v;
+      xor ^= v << (7 - nb);
+      if (++nb === 8) { bytes.push(cur); cur = 0; nb = 0; if (!xor) ok = bytes.length; }
+    });
+    if (ok >= 2 && (bytes[0] === 0 || bytes[0] === 0xFF)) {   // самый длинный из вариантов, где сумма сошлась
+      out.push({ from: k - 2 - n, to: k + ok * 16, wire: Uint8Array.from(bytes.slice(0, ok)) });
+      i = k + ok * 16;
+    }
+  }
+  return out;
+}
+
 export function tapeFromPZX(u8) {
   if (u8.length < 8 || str(u8, 0, 4) !== 'PZXT') throw new Error(T('не PZX: нет блока PZXT'));
   const segs = [];
@@ -561,7 +628,7 @@ export function tapeFromPZX(u8) {
   let estimate = 0;
   const guard = n => { estimate += n; if (estimate > MAX_PULSES) throw new Error(T('лента слишком длинная: больше {0} млн импульсов', (MAX_PULSES / 1e6))); };
   const durs = [], lvls = [], marks = [], out = [];
-  let lvl = 0, tAcc = 0, idx = 0, lastHeader = -1, info = '';
+  let lvl = 0, tAcc = 0, idx = 0, lastHeader = -1, info = '', stopped = false;
   const pulse = (t, forced) => { durs.push(t); lvls.push(forced != null ? forced : lvl); lvl = (forced != null ? forced : lvl) ^ 1; tAcc += t; };
   const open = () => ({ index: idx++, startPulse: durs.length, _t0: tAcc });
   const close = b => {
@@ -578,6 +645,40 @@ export function tapeFromPZX(u8) {
     }
     if (d.tail) pulse(d.tail);
   };
+  // байты блока (флаг, тело, контрольная сумма) — запись заголовка или данных, как у TAP
+  const romBlock = (wire, offset) => {
+    const flag = wire[0], body = wire.subarray(1, wire.length - 1), crc = wire[wire.length - 1];
+    const b = { type: flag === 0 && body.length === 17 ? 'header' : 'data', flag, name: '', typeCode: -1, start: 0, length: body.length, param1: 0, param2: 0,
+      crc, wire, parityOk: _parity(flag, body, crc), data: body };
+    if (offset !== undefined) b.offset = offset;
+    if (b.type === 'header') Object.assign(b, _hdrInfo(body), { typeCode: body[0] });
+    return b;
+  };
+  // импульсы [from, конец) уже в потоке: очень длинный — пауза, узнанный блок — заголовок/данные, остальное — как есть
+  const split = from => {
+    const end = durs.length;
+    const emit = (a, b, props) => {
+      const o = { index: idx++, startPulse: a, ...props };
+      let t = 0;
+      for (let q = a; q < b; q++) t += durs[q];
+      o.ms = t / T_MS; o.text = _blockText(o);
+      marks.push({ t: a, block: o.index, kind: 'start' }, { t: Math.max(b - 1, a), block: o.index, kind: 'end' });
+      out.push(o);
+      return o;
+    };
+    let a = from;
+    for (const r of [...decodeRomBlocks(durs, from, end), { from: end, to: end }]) {
+      for (; a < r.from;) {                                   // перед блоком: длинный импульс — пауза, короткие — одним куском
+        if (durs[a] >= PAUSE_PULSE) { emit(a, a + 1, { type: 'pause', pauseMs: Math.round(durs[a] / T_MS * 1e6) / 1e6 }); a++; }
+        else { let q = a + 1; while (q < r.from && durs[q] < PAUSE_PULSE) q++; emit(a, q, { type: 'pulses', count: q - a }); a = q; }
+      }
+      if (r.to > r.from) {
+        const b = emit(r.from, r.to, romBlock(r.wire));
+        if (b.type === 'header') lastHeader = b.index; else if (lastHeader >= 0) b.headerIndex = lastHeader;
+      }
+      a = r.to;
+    }
+  };
   for (let i = 0; i < segs.length; i++) {
     const g = segs[i];
     if (g.tag === 'PULS') {
@@ -590,19 +691,15 @@ export function tapeFromPZX(u8) {
         emitRuns(rs);
         emitData(d);
         i++;                                                  // DATA вошёл в этот же блок
-        const wire = d.data, flag = wire[0], body = wire.subarray(1, wire.length - 1), crc = wire[wire.length - 1];
-        Object.assign(b, { type: flag === 0 && body.length === 17 ? 'header' : 'data', flag, name: '', typeCode: -1, start: 0, length: body.length, param1: 0, param2: 0,
-          crc, wire, parityOk: _parity(flag, body, crc), data: body, offset: g.s });
-        if (b.type === 'header') { Object.assign(b, _hdrInfo(body), { typeCode: body[0] }); lastHeader = b.index; }
-        else if (lastHeader >= 0) b.headerIndex = lastHeader;
+        Object.assign(b, romBlock(d.data, g.s));
+        if (b.type === 'header') lastHeader = b.index; else if (lastHeader >= 0) b.headerIndex = lastHeader;
         close(b);
         continue;
       }
-      const b = open();
+      const from = durs.length;
       lvl = 0;
       emitRuns(rs);
-      Object.assign(b, { type: 'pulses', count: total(rs) });
-      close(b);
+      split(from);                                            // запись «как с кассеты»: паузы и блоки штатного ПЗУ
     } else if (g.tag === 'DATA') {
       const d = dataOf(g);
       guard(d.bits * Math.max(d.p0.length, d.p1.length, 1) + 1);
@@ -615,15 +712,31 @@ export function tapeFromPZX(u8) {
       const v = dw(g.s), level = v >>> 31, dur = v & 0x7FFFFFFF;
       const b = open();
       if (dur > 0) pulse(dur, level);
-      Object.assign(b, { type: 'pause', pauseMs: dur / T_MS });
+      Object.assign(b, { type: 'pause', pauseMs: Math.round(dur / T_MS * 1e6) / 1e6 });
       close(b);
-    } else if (g.tag === 'BRWS' && g.len) {
-      const b = open();
-      Object.assign(b, { type: 'group', name: clean(str(u8, g.s, g.len)) });
+    } else if (g.tag === 'BRWS') {
+      const name = clean(str(u8, g.s, g.len).split('\x00')[0]);
+      if (name) { const b = open(); Object.assign(b, { type: 'group', name }); close(b); }   // пустое описание блока не создаёт
+    } else if (g.tag === 'STOP') {
+      need(g, 0);
+      const b = open();                                   // времени не занимает; что за ним — не играется
+      Object.assign(b, { type: 'stop', flags: g.len >= 2 ? w(g.s) : 0 });
       close(b);
-    } else if (g.tag === 'PZXT') info = clean(str(u8, g.s + 2, Math.max(0, g.len - 2)));
+      stopped = true;
+      break;
+    } else if (g.tag === 'PZXT') {                        // за версией: название и пары «тег» «значение» через $00
+      const ss = str(u8, g.s + 2, Math.max(0, g.len - 2)).split('\x00').map(clean).filter(Boolean);
+      const items = [];
+      for (let k = 0; k < ss.length; k++) {
+        if (!k) items.push([0, ss[k]]);
+        else if (k + 1 < ss.length) items.push([ss[k], ss[++k]]);
+        else items.push(['', ss[k]]);
+      }
+      info = archiveLabel(items);
+      if (info) { const b = open(); b.label = info; close(b); }
+    }
   }
-  return new Tape(Int32Array.from(durs), marks, out, { source: 'pzx', version: segs[0].len >= 2 ? `${u8[segs[0].s]}.${u8[segs[0].s + 1]}` : '', info }, Uint8Array.from(lvls));
+  return new Tape(Int32Array.from(durs), marks, out, { source: 'pzx', stopped, version: segs[0].len >= 2 ? `${u8[segs[0].s]}.${u8[segs[0].s + 1]}` : '', info }, Uint8Array.from(lvls));
 }
 
 export function describeTapeBlocks(tape) {

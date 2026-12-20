@@ -14,7 +14,7 @@ import { detectFormat, parsePOK } from '../js/formats.js';
 import { PAGE } from '../js/consts.js';
 import { parseSkool, parseCtl, skoolAnnotations, cleanComment, skoolLost, refToPok, skInt, buildBlocks, writeSkool, writeCtl, skoolInstr } from '../js/skool.js';
 import { exportHtml } from '../js/htmlexport.js';
-import { ROM128, SNA, sym, skip, fixture } from './lib/res.mjs';
+import { ROM128, SNA, sym, skip, fixture, skoolKit } from './lib/res.mjs';
 let fails = 0;
 const ok = (c, msg) => { console.log((c ? '  ok   ' : '  FAIL ') + msg); if (!c) fails++; };
 const PM = PAGE - 1;
@@ -216,18 +216,8 @@ const skool = writeSkool(blocks, {});
   ok(doc.entries.length === mine.length && doc.entries.every((e, i) => e.type === mine[i].type && e.addr === mine[i].addr) && doc.entries.some(e => e.title === 'frame tick'), `ctl обратно: записей ${doc.entries.length} из ${mine.length}, типы и адреса совпали`);
 }
 // настоящий SkoolKit: каждая страница отдельно собирается бит-в-бит; skool2asm и skool2html принимают весь файл; sna2skool применяет ctl
-let SK = null, SKPY = 'python3';                        // папка скриптов и интерпретатор, в котором есть skoolkit
-{
-  // скрипты SkoolKit лежат в <префикс Python>/bin (для user-site — ~/Library/Python/X.Y/bin) либо рядом с интерпретатором
-  for (const py of ['python3', '/usr/bin/python3', '/opt/homebrew/bin/python3', 'python3.9', 'python']) {
-    const r = spawnSync(py, ['-c', 'import skoolkit, sys, os; print(os.path.dirname(skoolkit.__file__)); print(sys.executable)'], { encoding: 'utf8' });
-    if (r.status !== 0) continue;
-    const [pkg, exe] = r.stdout.trim().split('\n');
-    for (const d of [path.resolve(pkg, '..', '..', '..', '..', 'bin'), path.join(path.dirname(exe), 'Scripts'), path.dirname(exe)]) if (fs.existsSync(path.join(d, 'skool2asm.py'))) { SK = d; break; }
-    if (SK) { SKPY = py; break; }
-  }
-}
-if (!SK) skip('настоящий SkoolKit не найден (python3 -m "import skoolkit")');
+const SKK = skoolKit(), SK = SKK && SKK.dir, SKPY = SKK ? SKK.py : 'python3';   // папка скриптов SkoolKit и интерпретатор
+if (!SKK) skip('настоящий SkoolKit не найден (python3 -c "import skoolkit")');
 else {
   const dir = fs.mkdtempSync(path.join(os.tmpdir(), 'zxdbg-skool-'));
   const run = (tool, args) => spawnSync(SKPY, [path.join(SK, tool), ...args], { encoding: 'utf8', cwd: dir, maxBuffer: 64 << 20 });

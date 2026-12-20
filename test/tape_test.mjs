@@ -3,9 +3,12 @@
 //   node test/tape_test.mjs [file.tap]
 //   node test/tape_test.mjs [file.tap]   — по умолчанию лента примера examples/rainbow; нужно настоящее ПЗУ 48K
 import fs from 'node:fs';
+import path from 'node:path';
+import os from 'node:os';
+import { spawnSync } from 'node:child_process';
 import { Spectrum } from '../js/machine.js';
 import { tapeFromTAP, tapeFromPZX } from '../js/formats.js';
-import { REAL_ROM_PATH, EXAMPLE } from './lib/res.mjs';
+import { REAL_ROM_PATH, EXAMPLE, skoolKit, skip, recordingPzx } from './lib/res.mjs';
 
 let ok = 0, bad = 0;
 const check = (c, msg) => { if (c) ok++; else { bad++; console.log('  FAIL', msg); } };
@@ -37,7 +40,7 @@ function loadFlow(t, what) {
   tap([[7, 1], [5, 0]]); tap([[7, 1], [5, 0]]);           // SS+P, SS+P → ""
   check(line(23).startsWith('LOAD ""'), `${what}: набрано: «${line(23)}»`);
   const hs = t.blocks.filter(b => b.type === 'header');
-  check(hs.length >= 2 && t.blocks[0].type === 'header', `${what}: блоков в ленте ${t.blocks.length}, заголовков ${hs.length}`);
+  check(hs.length >= 2, `${what}: блоков в ленте ${t.blocks.length}, заголовков ${hs.length}`);
   s.tape = t; t.play();
   tap([[6, 0]]);                                          // Enter — ПЗУ ищет пилот-тон
   const name = hs[0] ? hs[0].name : '';
@@ -77,6 +80,38 @@ loadFlow(tapTape, 'TAP');
   });
   check(same, `PZX: блоки распознаны как у TAP (заголовки «${tapTape.blocks[0].name}», «${tapTape.blocks[2].name}» и данные), всего блоков ${pz.blocks.length}`);
   loadFlow(pz, 'PZX');
+}
+// запись «как с кассеты» (импульсы с джиттером одним блоком PULS, без DATA — так пишет Fuse): блоки штатного ПЗУ
+// узнаны по форме сигнала, и ПЗУ грузит её так же, как TAP
+loadFlow(tapeFromPZX(recordingPzx(tapTape).u8), 'PZX (запись)');
+// настоящий SkoolKit (если установлен): блоки rainbow.tap записывает его собственный write_pzx — читатель zxdbg должен
+// получить те же блоки, что из TAP, и ПЗУ должно загрузить файл; без SkoolKit проверка пропускается
+{
+  const SKK = skoolKit(), py = SKK && SKK.py;
+  if (!SKK) skip('PZX от настоящего SkoolKit (нет модуля skoolkit)');
+  else {
+    const dir = fs.mkdtempSync(path.join(os.tmpdir(), 'zxdbg-pzx-')), file = path.join(dir, 'sk.pzx');
+    const r = spawnSync(py, ['-c', [
+      "import sys",
+      "from skoolkit.tape import write_pzx",
+      "u8 = open(sys.argv[1], 'rb').read()",
+      "blocks, p = [], 0",
+      "while p + 2 <= len(u8):",
+      "    n = u8[p] | u8[p + 1] << 8",
+      "    blocks.append(u8[p + 2:p + 2 + n])",
+      "    p += 2 + n",
+      "write_pzx(sys.argv[2], blocks)",
+    ].join('\n'), tapFile, file], { encoding: 'utf8' });
+    check(r.status === 0, `SkoolKit write_pzx: ${r.status === 0 ? 'файл записан' : String(r.stderr).slice(0, 200)}`);
+    if (r.status === 0) {
+      const pz = tapeFromPZX(new Uint8Array(fs.readFileSync(file)));
+      const mine = pz.blocks.filter(b => b.type === 'header' || b.type === 'data');
+      const same = mine.length === tapTape.blocks.length && mine.every((b, i) => { const t = tapTape.blocks[i]; return b.type === t.type && b.name === t.name && b.length === t.length && b.typeCode === t.typeCode && b.parityOk === t.parityOk && Array.from(b.wire).join() === Array.from(t.wire).join(); });
+      check(same && pz.meta.version === '1.0', `PZX от SkoolKit: блоки ${pz.blocks.map(b => b.type).join(',')}, совпали с TAP: ${same}`);
+      loadFlow(pz, 'PZX (SkoolKit)');
+    }
+    fs.rmSync(dir, { recursive: true, force: true });
+  }
 }
 // снимок примера (examples/rainbow/build/rainbow.sna): в .sna 48K нет PC — он лежит на стеке (mksna.py); регресс:
 // снимок собирался без PC на стеке, и «Run» в примере начинал с $0000 — с ПЗУ
