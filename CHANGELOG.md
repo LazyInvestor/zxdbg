@@ -10,6 +10,30 @@ versions follow [Semantic Versioning](https://semver.org/). The Russian version 
 The version is stored in three places and checked by `bash test/run.sh`:
 the `VERSION` file, `js/version.js` (shown in the toolbar and the Help window) and the `## [X.Y.Z]` heading below.
 
+## [1.1.3] — 2026-12-20
+
+Opening a real `.trd` in the browser surfaced three old bugs at once: the media window did not open, and files were read
+from the wrong place on the disk.
+
+### Fixed
+
+- **TR-DOS: every file's data was read one sector early.** The first sector number in the catalogue counts from zero,
+  but the reader assumed it counted from one, so any file not stored in sector 0 came out shifted by 256 bytes: BASIC
+  listings were empty and "to memory" wrote someone else's bytes. Checked against real TR-DOS disks.
+- **BASIC listing** (the BASIC window, disk files, tape blocks):
+  - "protected" loaders whose line length is `$FFFF` or whose header is broken are read up to the first `$0D` and
+    marked with an asterisk (the declared length is in the tooltip); such a program used to show no lines;
+  - after a `REM` that holds only printable characters, keywords are expanded — `REM: LOAD "x" CODE 25000` — as the
+  ROM's `LIST` does; once a control byte appears, the rest is shown as machine code, as before;
+  - a `$0D` inside a line is shown as the statement separator `:` — that is how the ROM reads it;
+  - the first line may have any number (some files are patched by tools); the rest are as typed.
+  The number format after `$0E` is pinned by a test: the number is typed on the real ROM and read back.
+- **The "Files and media" window**: after a tape or disk is chosen in the dialog, dropped or opened from the console,
+  the window opens on the "Tape"/"Disk" tab — before there was only a short toast, and it looked as if nothing
+  happened. In the disk table the file buttons are labelled ("listing" / "to memory"; it was `undefined`), a BASIC
+  file shows its autostart line in decimal in the "start" column, and if a file starts under the ROM the toast says how
+  many bytes were not written.
+
 ## [1.1.2] — 2026-12-20
 
 A check of the new readers against the files written by other tools — Fuse itself and SkoolKit — found a bug in
@@ -343,6 +367,7 @@ First public release. Before it the whole code base went through a review; the f
   `mksna.py` is fixed, the snapshot is rebuilt, and the tape test now checks that the example really runs
   both from the tape and from the snapshot.
 
+[1.1.3]: https://github.com/LazyInvestor/zxdbg/releases/tag/v1.1.3
 [1.1.2]: https://github.com/LazyInvestor/zxdbg/releases/tag/v1.1.2
 [1.1.1]: https://github.com/LazyInvestor/zxdbg/releases/tag/v1.1.1
 [1.1.0]: https://github.com/LazyInvestor/zxdbg/releases/tag/v1.1.0

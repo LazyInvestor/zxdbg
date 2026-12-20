@@ -498,8 +498,9 @@ export async function loadFiles(files, opts = {}) {
     for (const x of items) {
       const f = list[items.indexOf(x)];
       if (x === snap || x === symF || x === lstF) continue;
-      if (x.kind === 'tap' || x.kind === 'tzx' || x.kind === 'pzx') { const r = await send('load', { name: f.name, data: x.buf }, true); toast(T("лента: {0}, блоков {1}", (f.name), (r.tapeInfo.blocks.length))); }
-      else if (x.kind === 'trd' || x.kind === 'scl') { const r = await send('load', { name: f.name, data: x.buf }, true); toast(T("диск: {0}, файлов {1}", (f.name), (r.disk.files.length))); }
+      // лента/диск: окно «Файлы и носители» открывается на соответствующей вкладке — иначе виден только короткий тост
+      if (x.kind === 'tap' || x.kind === 'tzx' || x.kind === 'pzx') { const r = await send('load', { name: f.name, data: x.buf }, true); if (r.tapeInfo) S.tapeInfo = r.tapeInfo; toast(T("лента: {0}, блоков {1}", (f.name), (r.tapeInfo.blocks.length))); emit('media-inserted', { tab: 'tape' }); }
+      else if (x.kind === 'trd' || x.kind === 'scl') { const r = await send('load', { name: f.name, data: x.buf }, true); if (r.disk) S.disk = r.disk; toast(T("диск: {0}, файлов {1}", (f.name), (r.disk.files.length))); emit('media-inserted', { tab: 'disk' }); }
       else if (x.kind === 'rom') { const id = romIdFor(f.name, x.buf); await send('rom', { id, data: x.buf }); toast(T("ПЗУ: {0} → {1}", (f.name), (id))); }
       else if (x.kind === 'map') emit('ann-file', { name: f.name, kind: 'map', buf: x.buf });
       else if (x.kind === 'pok') emit('pok-file', { name: f.name, buf: x.buf });

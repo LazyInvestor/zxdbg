@@ -627,11 +627,12 @@ export class Session {
     if (msg.op === 'load') {                               // код-файл → в память по его стартовому адресу
       if (f.type === 'B') throw new Error(T('BASIC-файл нельзя просто положить в память: загрузите через TR-DOS'));
       const m = this.m, data = f.data, start = f.start;
-      for (let i = 0; i < data.length; i++) { const a = (start + i) & 0xFFFF; const pg = m.map[a >> 14]; if (pg < m.ramPages) m.mem[(pg << 14) | (a & 0x3FFF)] = data[i]; }
+      let skipped = 0;                                      // байты, ушедшие под ПЗУ (старт < $4000), — как на машине: их не записать
+      for (let i = 0; i < data.length; i++) { const a = (start + i) & 0xFFFF; const pg = m.map[a >> 14]; if (pg < m.ramPages) m.mem[(pg << 14) | (a & 0x3FFF)] = data[i]; else skipped++; }
       for (let w = start >> 14; w <= ((start + data.length - 1) >> 14) && w < 4; w++) if (m.map[w] < m.ramPages) m.touchPage(m.map[w]);
       this.invalidate(); this.m.needRender = true;
       this.postState(true);
-      return { name: f.name, start, length: data.length };
+      return { name: f.name, start, length: data.length, skipped };
     }
     if (msg.op === 'read') return { name: f.name, start: f.start, length: f.length, type: f.type, data: f.data.buffer.slice(0) };
     return this.diskState();

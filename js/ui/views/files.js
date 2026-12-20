@@ -28,6 +28,8 @@ export class FilesView extends View {
   }
   destroy() { for (const f of this._offs || []) f(); }
   show() { this.visible = true; this.buildTabs(); this.render(); }
+  // показать вкладку — например, «Диск»/«Ленту» сразу после вставки перетаскиванием или через диалог ( WM.open('files', {tab}) )
+  navigate(params) { this.params = { ...this.params, ...params }; this.buildTabs(); this.render(); WM.tabTitle(this); }
   // ---------- панель вкладок ----------
   buildTabs() {
     const tabs = [['tree', T('Обозреватель')], ['tape', T('Лента') + (S.tapeInfo ? ` (${S.tapeInfo.blocks.length})` : '')], ['disk', T('Диск') + (S.disk ? ` (${S.disk.files.length})` : '')], ['slots', T('Савстейты')], ['pok', 'POK' + (this.pokes.length ? ` (${this.pokes.length})` : '')], ['rom', T('ПЗУ')]];
@@ -92,8 +94,8 @@ export class FilesView extends View {
       }
       const buf = await (await fetch(furl(path), { cache: 'no-store' })).arrayBuffer();
       const u8 = new Uint8Array(buf), kind = detectFormat(name, u8);
-      if (kind === 'tap' || kind === 'tzx' || kind === 'pzx') { const r = await send('load', { name, data: buf }, true); this.params.tab = 'tape'; this.buildTabs(); this.render(); toast(T("лента: {0}, блоков {1}", (name), (r.tapeInfo.blocks.length))); }
-      else if (kind === 'trd' || kind === 'scl') { const r = await send('load', { name, data: buf }, true); this.params.tab = 'disk'; this.buildTabs(); this.render(); toast(T("диск: {0}, файлов {1}", (name), (r.disk.files.length))); }
+      if (kind === 'tap' || kind === 'tzx' || kind === 'pzx') { const r = await send('load', { name, data: buf }, true); this.navigate({ tab: 'tape' }); toast(T("лента: {0}, блоков {1}", (name), (r.tapeInfo.blocks.length))); }
+      else if (kind === 'trd' || kind === 'scl') { const r = await send('load', { name, data: buf }, true); this.navigate({ tab: 'disk' }); toast(T("диск: {0}, файлов {1}", (name), (r.disk.files.length))); }
       else if (kind === 'rom') { const id = romIdFor(name, buf); await send('rom', { id, data: buf }); toast(T("ПЗУ: {0} → {1}", (name), (id))); }
       else if (kind === 'map') emit('ann-file', { name, kind: 'map', buf });
       else if (kind === 'pok') this.loadPok(buf);
@@ -138,13 +140,20 @@ export class FilesView extends View {
     const d = S.disk;
     if (!d) { R.append(h('div.empty', { text: T('диск не вставлен — откройте .trd/.scl') })); return; }
     let html = T('<thead><tr><th>#</th><th>имя</th><th>тип</th><th>старт</th><th>длина</th><th></th></tr></thead>');
-    d.files.forEach(f => { html += T("<tr><td class=\"dim\">{0}</td><td>{1}</td><td>{2}</td><td>{3}</td><td>{4}</td><td><button data-i=\"{5}\" {6}>{7}</button></td></tr>", (f.index), (escH(f.name)), (f.type === 'B' ? 'BASIC' : f.type === 'C' ? 'CODE' : f.type === '#' ? T('массив') : f.type === 'M' ? T('экран') : f.type === 'D' ? T('каталог') : f.type), (f.start !== undefined ? hex(f.start) : ''), (f.length), (f.index), (f.type === 'B' ? T('disabled title="BASIC-файл — загрузите через TR-DOS"') : T('title="Записать байты файла в память по стартовому адресу"'))); });
+    // кнопка: BASIC-файл открывается листингом, прочие байты — в память по старту (до 1.1.3 подписи не было — «undefined»)
+    d.files.forEach(f => {
+      const basic = f.type === 'B';
+      const type = f.type === 'B' ? 'BASIC' : f.type === 'C' ? 'CODE' : f.type === '#' ? T('массив') : f.type === 'M' ? T('экран') : f.type === 'D' ? T('каталог') : escH(String(f.type));
+      const start = f.start === undefined ? '' : basic && f.param1 <= 9999 ? String(f.param1) : hex(f.start);   // у BASIC старт — номер строки автостарта (десятичный)
+      html += T("<tr><td class=\"dim\">{0}</td><td>{1}</td><td>{2}</td><td>{3}</td><td>{4}</td><td><button data-i=\"{5}\" title=\"{6}\">{7}</button></td></tr>", (f.index), (escH(f.name)), (type),
+        (start), (f.length), (f.index), (basic ? T('показать BASIC-файл листингом') : T('Записать байты файла в память по стартовому адресу')), (basic ? T('листинг') : T('в память')));
+    });
     tbl.innerHTML = html;
     tbl.addEventListener('click', e => {
       const b = e.target.closest('button[data-i]'); if (!b) return;
       const f = d.files[+b.dataset.i];
       if (f && f.type === 'B') { WM.open('basic', { source: { disk: f.index, name: f.name } }); return; }
-      send('disk', { op: 'load', i: +b.dataset.i }).then(() => toast(T('файл записан в память'))).catch(err => toast(err.message, 'err'));
+      send('disk', { op: 'load', i: +b.dataset.i }).then(r => toast(r.skipped ? T('записано в память; {0} байт под ПЗУ не записаны', (r.skipped)) : T('файл записан в память'))).catch(err => toast(err.message, 'err'));
     });
     R.append(tbl);
     const i = d.info;

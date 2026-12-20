@@ -676,6 +676,7 @@ function wireEvents() {
   on('functions-show', phys => { const v = WM.open('functions', { phys }); if (v && v.select) v.select(phys); });
   on('focus-goto', focusGoto);
   on('pick-files', () => pickFiles());
+  on('media-inserted', ({ tab }) => WM.open('files', { tab }));     // вставленная лента/диск показаны, а не только объявлены тостом
   on('pick-rom', () => pickFiles('.rom'));
   on('bin-file', ({ name, buf }) => loadBinToMem(name, new Uint8Array(buf)));
   on('file-menu', ({ path, name, x, y }) => showMenu([
