@@ -169,6 +169,12 @@ export function checkSyntax(src) {
 }
 
 // форматирование чисел
+// адрес с префиксом страницы — «2:$9500», «R0:$0D6B», «T:3D2F», «trdos:10» → { prefix, rest }; без префикса prefix = null
+export function splitAddr(q) {
+  const s = String(q ?? '').trim();
+  const m = /^(?:(\d+|rom\d*|r\d*|trdos|t):)(.+)$/i.exec(s);
+  return m ? { prefix: m[1], rest: m[2] } : { prefix: null, rest: s };
+}
 export function fmtHex(v, style = '$') {
   v = Number(v);
   if (!Number.isFinite(v)) return '—';

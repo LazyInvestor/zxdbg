@@ -2,7 +2,7 @@
 // короткое замыкание && / ||, ошибки.
 // Регрессы: «5 % 2» разбиралось как двоичный литерал %10; 0FFh не разбиралось; правая часть && / ||
 // вычислялась даже при известном результате (лишние «неизвестное имя»).
-import { evaluate, tokenize, fmtHex } from '../js/expr.js';
+import { evaluate, tokenize, fmtHex, splitAddr } from '../js/expr.js';
 let fails = 0;
 const ok = (c, msg) => { console.log((c ? '  ok   ' : '  FAIL ') + msg); if (!c) fails++; };
 const ev = (src, ctx = {}) => evaluate(src, ctx);
@@ -40,5 +40,13 @@ ok(/неизвестный символ/.test(throws('1 ? 2')) && /неизве�
 ok(/неизвестное имя/.test(throws('$zz')) && /неизвестное имя/.test(throws('$_x')) && /лишнее/.test(throws('$$')), '«$zz» — один идентификатор, «$$» — два текущих адреса');
 ok(ev('$main + 1', { get: n => n === '$main' ? 0x8000 : undefined }) === 0x8001, 'метка вида $main');
 ok(/нужен аргумент/.test(throws(undefined)) && /нужен аргумент/.test(throws('')), 'без выражения — «нужен аргумент»');
+// адрес с префиксом страницы — так разбираются строки «перейти» (главная панель и панель дизасемблера)
+{
+  const sp = splitAddr('2:$9500'), r = splitAddr('R0:$0d6b'), t = splitAddr('T:3D2F'), d = splitAddr(' trdos:10 '), rom = splitAddr('ROM:$0000');
+  ok(sp.prefix === '2' && sp.rest === '$9500' && r.prefix === 'R0' && t.prefix === 'T' && t.rest === '3D2F' && d.prefix === 'trdos' && d.rest === '10' && rom.prefix === 'ROM',
+    `префикс страницы: «2:$9500» → ${sp.prefix}:${sp.rest}, «R0:$0d6b» → ${r.prefix}, «T:3D2F» → ${t.prefix}:${t.rest}, «trdos:10» → ${d.prefix}:${d.rest}, «ROM:$0000» → ${rom.prefix}`);
+  const a = splitAddr('$8000'), n = splitAddr('32768'), l = splitAddr('MAIN_LOOP');
+  ok(a.prefix === null && a.rest === '$8000' && n.prefix === null && n.rest === '32768' && l.prefix === null && splitAddr('').rest === '', `без префикса: «$8000», «32768», «MAIN_LOOP», пустая строка → prefix null`);
+}
 console.log(fails ? `expr: ${fails} FAIL` : 'expr: ok');
 process.exit(fails ? 1 : 0);

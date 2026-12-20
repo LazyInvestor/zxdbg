@@ -3,7 +3,8 @@ import { T, LANGS, getLang, setLang, translateDom } from '../i18n.js';
 // перетаскивание файлов, связывание событий между окнами. Отладчик — в worker (session.js), окна — wm.js.
 import { S, P, settings, saveSettings, $, h, on, emit, send, hex, clamp, toast, modal, prompt2, download, loadFiles, loadSnapshot, config, importLabels, annChanged,
   physName, logicalAddr, pageShort, pageName, saveSna, saveZ80, boot, PAGE, PAGE_SHIFT, hideMenu, showMenu, closeModal, scheduleAnalysis, fpath, siblingCandidates,
-  resolveAddr, loadBinToMem, setVolume, padN, icon, esc, hideTip } from './core.js';
+  resolveAddr, loadBinToMem, setVolume, padN, icon, esc, hideTip, refreshState } from './core.js';
+import { makeGoto } from './goto.js';
 import { WM, PRESETS } from './wm.js';
 import { VIEWS } from './views/index.js';
 import { AI, aiAnalyzeAll, aiAccept, aiAcceptAll, aiReject } from './ai.js';
@@ -24,11 +25,6 @@ const activeDisasm = () => {
 };
 const cursorPhys = () => { const d = activeDisasm(); return d && d.d && d.d.sel ? d.d.sel.phys : S.pcPhys; };
 const baseName = () => (S.snapName || 'snapshot').replace(/\.(sna|z80|szx)$/i, '');
-const pageFromPrefix = p => {
-  if (/^r/i.test(p)) return S.romBase + (+p.replace(/\D/g, '') || 0);
-  if (/^t/i.test(p)) return S.profile && S.profile.hasTrdos ? S.romBase + (S.profile.romCount || 2) : S.romBase;
-  return +p;
-};
 
 // ==========================================================================================
 // панель инструментов
@@ -50,8 +46,17 @@ function buildToolbar() {
   ui.speed = h('input', { type: 'range', min: 10, max: 110, step: 5, value: 100, title: T('Скорость эмуляции (правый край — без ограничения)'), style: { width: '84px' }, 'data-tb': 'speed',
     on: { input: () => setSpeed(+ui.speed.value), change: () => { settings.speed = +ui.speed.value; saveSettings(); } } });
   ui.speedVal = h('span.dim', { 'data-tb': 'speed', style: { fontSize: '11px', minWidth: '30px', textAlign: 'center' } });
-  ui.goto = h('input', { type: 'text', id: 'goto', placeholder: T('перейти: адрес / метка / 2:$9500'), spellcheck: 'false', autocomplete: 'off', title: T('Переход в дизасемблере — Ctrl+G') });
-  ui.gotoList = h('div', { id: 'goto-list', class: 'menu hidden' });
+  // строка «перейти»: адрес без префикса открывается в том окне дизасемблера, где он показан сейчас
+  ui.gotoBox = makeGoto({ attrs: { id: 'goto', placeholder: T('перейти: адрес / метка / 2:$9500'), title: T('Переход в дизасемблере — Ctrl+G') },
+    map: () => { const d = activeDisasm(); return d && d.d ? d.d.map : S.map; },
+    go: it => {
+      const d = activeDisasm() || WM.open('disasm');
+      if (!d || !d.gotoAddr) return;
+      if (it.text === undefined) { ui.gotoBox.input.value = it.name; setTimeout(() => d.gotoAddr(it.page, it.addr), d.inited ? 0 : 120); }   // подсказка: список уже выбран
+      else d.gotoQuery(it.text);
+      hideMenu();
+    } });
+  ui.goto = ui.gotoBox.input;
   ui.op = h('input', { type: 'range', min: 30, max: 100, step: 5, value: 100, title: T('Прозрачность всех окон'), style: { width: '130px' },
     on: { input: () => { settings.opacity = +ui.op.value / 100; WM.globalOpacity(settings.opacity); }, change: () => saveSettings() } });
   const opPop = ev => {                                 // маленькая всплавшка под кнопкой ◐
@@ -66,7 +71,7 @@ function buildToolbar() {
     ui.machine, h('span.sep'),
     ui.bRun, ui.bInto, ui.bOver, ui.bOut, ui.bFrame, ui.bInt, ui.bBack, ui.bBOver, ui.bBRun, h('span.sep'),
     ui.speed, ui.speedVal, h('span.sep', { 'data-tb': 'speed' }),
-    h('span', { style: { position: 'relative', display: 'inline-flex', flex: '1 1 120px', minWidth: '90px' } }, ui.goto, ui.gotoList), h('span.grow'),
+    h('span', { style: { position: 'relative', display: 'inline-flex', flex: '1 1 120px', minWidth: '90px' } }, ui.goto), h('span.grow'),
     btn('', T('Прозрачность всех окон'), opPop, 'icon op', 'contrast'),
     btn(T('Файл'), T('Файлы, снимки, экспорт, настройки'), ev => menuAt(ev, fileMenu()), 'tbl', 'folder-open'),
     btn(T('Раскладка'), T('Готовые наборы окон'), ev => menuAt(ev, layoutMenu()), 'tbl', 'layout-template'),
@@ -78,7 +83,6 @@ function buildToolbar() {
     btn('', T('Настройки'), settingsModal, 'icon', 'settings'),
   );
   fitToolbar();
-  wireGoto();
 }
 function menuAt(ev, items) {
   const r = ev && ev.currentTarget ? ev.currentTarget.getBoundingClientRect() : null;
@@ -109,53 +113,6 @@ function toggleBpCursor() {
 }
 function focusGoto() { ui.goto.focus(); ui.goto.select(); }
 
-// ==========================================================================================
-// строка «перейти»: подсказки по меткам, функциям, символам, адресам
-// ==========================================================================================
-let gotoItems = [], gotoSel = 0;
-function wireGoto() {
-  ui.goto.addEventListener('input', () => gotoSuggest());
-  ui.goto.addEventListener('keydown', e => {
-    e.stopPropagation();
-    if (e.key === 'ArrowDown') { e.preventDefault(); gotoSel = Math.min(gotoItems.length - 1, gotoSel + 1); renderGoto(); }
-    else if (e.key === 'ArrowUp') { e.preventDefault(); gotoSel = Math.max(0, gotoSel - 1); renderGoto(); }
-    else if (e.key === 'Enter') {
-      e.preventDefault();
-      const it = gotoItems[gotoSel];
-      if (it) gotoPick(it); else { const d = activeDisasm(); if (d) d.gotoQuery(ui.goto.value); }
-      ui.goto.blur();
-    } else if (e.key === 'Escape') { ui.goto.value = ''; ui.gotoList.classList.add('hidden'); ui.goto.blur(); }
-  });
-  ui.goto.addEventListener('blur', () => setTimeout(() => ui.gotoList.classList.add('hidden'), 150));
-}
-function gotoSuggest() {
-  const q = ui.goto.value.trim().toLowerCase();
-  gotoItems = []; gotoSel = 0;
-  const pm = /^(?:(r\d*|rom\d*|t|trdos|\d+):)?(.*)$/.exec(q);
-  const prefix = pm[1] ? pageFromPrefix(pm[1]) : null, rest = pm[2];
-  if (q.length >= 1) {
-    const has = new Set();
-    const push = (name, page, off, sub) => {
-      if (gotoItems.length >= 14 || has.has(name) || !(page >= 0)) return;
-      if (prefix !== null && page !== prefix) return;
-      has.add(name); gotoItems.push({ name, page, addr: logicalAddr(page, off), sub });
-    };
-    for (const [phys, name] of P.ann.labels) if (name.toLowerCase().startsWith(rest)) push(name, phys >> PAGE_SHIFT, phys & (PAGE - 1), pageName(phys >> PAGE_SHIFT));
-    for (const [phys, f] of P.ann.functions) if (f.name && f.name.toLowerCase().includes(rest) && !P.ann.labels.has(phys)) push(f.name, phys >> PAGE_SHIFT, phys & (PAGE - 1), (f.source === 'ai' ? T('ИИ') : T('функция')) + ' · ' + pageName(phys >> PAGE_SHIFT));
-    for (const s of S.symbols.list) {
-      if (!s.name || s.sys || !s.name.toLowerCase().startsWith(rest)) continue;
-      const page = s.pages && s.pages.length === 1 ? s.pages[0] : s.value < 0x4000 ? S.map[0] : s.value < 0x8000 ? 5 : S.map[s.value >> PAGE_SHIFT];
-      push(s.name, page, s.value & (PAGE - 1), s.value >= 0x5C00 && s.value <= 0x5CB5 ? T('системная переменная') : T('символ'));
-    }
-    for (const [phys, name] of S.autoLabels) if (name.startsWith(rest)) push(name, phys >> PAGE_SHIFT, phys & (PAGE - 1), T('авто'));
-    if (/^\$?[0-9a-f]{1,4}$/.test(rest)) {
-      const a = parseInt(rest.replace(/^\$/, ''), 16), w = a >> PAGE_SHIFT;
-      const page = prefix !== null ? prefix : S.map[w];
-      if (page !== undefined && page !== null) push('$' + a.toString(16).padStart(4, '0'), page, a, pageName(page) + T(' · окно $') + (w << PAGE_SHIFT).toString(16).toUpperCase().padStart(4, '0'));
-    }
-  }
-  renderGoto();
-}
 // панель инструментов: если не помещается по ширине окна — по очереди прячем наименее важное (скорость эмуляции,
 // подписи кнопок шагов, подписи меню, версию); в совсем узком окне панель прокручивается сама.
 // Регресс: колонка сетки страницы растягивалась по содержимому панели, и на экранах уже ~1700 px рабочая область
@@ -172,20 +129,6 @@ function fitToolbar() {
     for (const el of g) el.classList.add('tb-hide');
   }
   if (tb.scrollWidth > tb.clientWidth + 1) tb.classList.add('tb-scroll');
-}
-function renderGoto() {
-  const L = ui.gotoList;
-  const gi = ui.goto.getBoundingClientRect();                    // список — под полем, поверх панелей
-  Object.assign(L.style, { left: Math.max(4, Math.min(gi.left, innerWidth - 364)) + 'px', top: (gi.bottom + 3) + 'px' });
-  L.innerHTML = '';
-  for (const [i, it] of gotoItems.entries()) L.append(h('div.sugg' + (i === gotoSel ? ' sel' : ''), { on: { mousedown: e => { e.preventDefault(); gotoPick(it); ui.goto.blur(); } } }, h('span', { text: it.name + '  ' + (it.addr !== undefined ? '$' + it.addr.toString(16).padStart(4, '0') : '') }), h('span', { text: it.sub || '' })));
-  L.classList.toggle('hidden', !gotoItems.length);
-}
-function gotoPick(it) {
-  const d = activeDisasm() || WM.open('disasm');
-  ui.goto.value = it.name;
-  if (d && d.gotoAddr) setTimeout(() => d.gotoAddr(it.page, it.addr), d.inited ? 0 : 120);
-  hideMenu();
 }
 // ==========================================================================================
 // строка состояния
@@ -774,6 +717,7 @@ async function main() {
   fillMachines();
   updateStatus(true);
   WM.load();
+  if (booted) refreshState().catch(e => console.error(e));     // свежий старт без снимка: ПЗУ с метками и регистры — сразу, а не после первой остановки
   setInterval(() => WM.tickTitles(), 1500);
   if (booted) await autoLoad();
 }

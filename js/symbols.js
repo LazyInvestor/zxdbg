@@ -105,7 +105,16 @@ export class Symbols {
     this.reindex();
   }
   // встроенные метки страниц ПЗУ: Map(страница → {адрес: имя}) из romLabelPages()
-  setRomPages(pages) { this.rom.clear(); if (pages) for (const [p, labels] of pages) this.rom.set(+p, labels); }
+  setRomPages(pages) { this.rom.clear(); this.romByName = null; if (pages) for (const [p, labels] of pages) this.rom.set(+p, labels); }
+  // имя → { page, addr } среди встроенных меток ПЗУ: точное совпадение без учёта регистра (так строки «перейти» понимают CLS,
+  // KEY-SCAN…); индекс имён строится по первому запросу и пересобирается при смене страниц. Нет такого — undefined
+  romFind(name) {
+    if (!this.romByName) {
+      this.romByName = new Map();
+      for (const [page, labels] of this.rom) for (const [addr, n] of Object.entries(labels || {})) { const k = String(n).toLowerCase(); if (!this.romByName.has(k)) this.romByName.set(k, { page, addr: +addr }); }
+    }
+    return this.romByName.get(String(name).toLowerCase());
+  }
   // дополнительные системные переменные модели: [[адрес, имя], …] в банке 5
   setExtraSysvars(list) {
     this.list = this.list.filter(s => !s.extra);

@@ -6,7 +6,7 @@ export { atomPairs, romFxHint };
 import { Annotations } from '../annotations.js';
 import { PAGE, PAGE_SHIFT, W, H, SR } from '../consts.js';
 import { decode, format, text as disText, hx } from '../disasm.js';
-import { evaluate } from '../expr.js';
+import { evaluate, splitAddr } from '../expr.js';
 import { detectFormat } from '../formats.js';
 import { icon } from './icons.js';
 export { icon };
@@ -246,17 +246,23 @@ export function decodeAt(addr, map = S.map) {
 }
 export function textAt(addr, map = S.map) { return disText(decodeAt(addr, map), { label: labelFor(map), hexStyle: settings.hexStyle }); }
 export function fmtTokens(d, map = S.map) { return format(d, { label: labelFor(map), hexStyle: settings.hexStyle }); }
-// метка/адрес из выражения: «2:$8000», «R0:$0d6b», «$be80», имя символа/метки
+// страница по префиксу адреса: «2» → страница 2, «R»/«R0»/«ROM» → слот ПЗУ, «T»/«TR-DOS» → ПЗУ TR-DOS (нет его — ПЗУ 0)
+export const pageFromPrefix = p => {
+  if (/^r/i.test(p)) return S.romBase + (+p.replace(/\D/g, '') || 0);
+  if (/^t/i.test(p)) return S.profile && S.profile.hasTrdos ? S.romBase + (S.profile.romCount || 2) : S.romBase;
+  return +p;
+};
+// метка/адрес из выражения: «$8000», «2:$8000», «R0:$0d6b», «T:3d2f», имя метки проекта, символа или процедуры ПЗУ (CLS)
 export function resolveAddr(q, map = S.map) {
-  q = String(q || '').trim();
-  if (!q) return null;
-  const pm = /^(?:(\d+|rom\d+|r\d+|trdos):)?(.+)$/i.exec(q);
-  let page = null, rest = q;
-  if (pm && pm[1] !== undefined) { page = /r|t/i.test(pm[1]) ? (/t/i.test(pm[1]) && S.profile && S.profile.hasTrdos ? S.romBase + (S.profile.romCount || 2) : S.romBase + +pm[1].replace(/\D/g, '')) : +pm[1]; rest = pm[2]; }
+  const { prefix, rest } = splitAddr(q);
+  if (!rest) return null;
+  let page = prefix === null ? null : pageFromPrefix(prefix);
   let addr = null;
   const s = S.symbols.resolve(rest);
   if (s) { addr = s.value; page = page ?? (s.pages && s.pages.length === 1 ? s.pages[0] : s.value < 0x4000 ? map[0] : s.value < 0x8000 ? 5 : map[s.value >> PAGE_SHIFT]); }
   for (const [phys, name] of P.ann.labels) if (name.toLowerCase() === rest.toLowerCase()) { addr = logicalAddr(phys >> PAGE_SHIFT, phys & (PAGE - 1)); page = phys >> PAGE_SHIFT; break; }
+  const rom = addr === null ? S.symbols.romFind(rest) : null;   // имя процедуры ПЗУ: CLS, KEY-SCAN, PRINT-A…
+  if (rom) { addr = rom.addr; page = rom.page; }
   if (addr === null && /^\$?[0-9a-f]{1,4}$/i.test(rest)) addr = parseInt(rest.replace(/^\$/, ''), 16);
   if (addr === null) { try { addr = evaluate(rest, { pc: 0, get: n => { const r = resolveAddr(n, map); if (r) return r.addr; throw new Error(T('неизвестно: ') + n); } }); } catch { addr = null; } }
   if (addr === null) return null;
@@ -604,6 +610,9 @@ export function pushAudio(buf) {
 }
 
 // ---------- запуск ----------
+// состояние по требованию: сами страницы ПЗУ и их метки, регистры, ОЗУ. После init ядро само его не присылает —
+// состояние приходит с загрузкой снимка, запуском, остановом; без снимка в дизасемблере оставались нули вместо ПЗУ
+export async function refreshState() { applyState(await send('state', { all: true })); }
 export async function boot() {
   worker = new Worker(new URL('../worker.js', import.meta.url), { type: 'module' });
   worker.onmessage = e => handleMsg(e.data);

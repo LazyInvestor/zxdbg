@@ -3,6 +3,7 @@ import { T } from '../../i18n.js';
 // миникарта, тултипы, контекстное меню, редактирование (метка, комментарий, байты, ассемблер), режим декомпиляции.
 import { S, P, settings, saveSettings, h, on, emit, send, label, labelPhys, decodeAt, pageName, pageShort, physName, hex, clamp, PAGE, PAGE_SHIFT,
   showTip, hideTip, cancelTip, showMenu, prompt2, toast, requestAnalysis, scheduleAnalysis, annChanged, resolveAddr, romFxHint, icon } from '../core.js';
+import { makeGoto } from '../goto.js';
 import { decode, format, isCall, assemble, MNEMONICS, DIRECTIVES, REGS, text as disText } from '../../disasm.js';
 import { View } from '../view.js';
 import { WM } from '../wm.js';
@@ -36,6 +37,10 @@ export class DisasmView extends View {
     const d = this.d, self = this;
     this.chips = h('div.view-toolbar');
     this.body.append(this.chips);
+    // поле адреса в панели: пока в него не смотрят — показывает адрес выделенной строки; набрал адрес или имя — переход в этом окне
+    this.goto = makeGoto({ map: () => this.d.map, attrs: { placeholder: T('адрес / метка'), title: T('Переход по адресу: $8000, 2:$9500, R0:$0D6B, T:3D2F или имя метки — Ctrl+G') },
+      go: it => { if (it.text !== undefined) this.gotoQuery(it.text); else this.gotoAddr(it.page, it.addr); },
+      blur: () => { this.chipsStale = false; this.updateChips(); } });
     const head = h('div.disasm-head');
     for (const [cls, t] of [['c-gut', ''], ['c-addr', 'address'], ['c-src', 'src'], ['c-bytes', 'bytes'], ['c-label', T('метка')], ['c-code', 'disassembly'], ['c-xref', 'xrefs'], ['c-prof', 'heat']]) head.append(h('div.cell.' + cls, { text: t }));
     this.head = head;
@@ -571,6 +576,7 @@ export class DisasmView extends View {
     if (opts.center && row) { const idx = d.rows.indexOf(row); this.list.scrollTop = Math.max(0, (idx - Math.floor(this.list.clientHeight / this.ROW() / 3)) * this.ROW()); }
     this.render();
     if (this.mode === 'graph') WM.tickTitles();                 // в графе строки листинга не перерисовываются — подпись вкладки обновим сами
+    if (this.goto && document.activeElement !== this.goto.input) this.goto.input.value = this.subtitle;
   }
   syncMap() {
     const d = this.d; let changed = false;
@@ -798,6 +804,7 @@ export class DisasmView extends View {
   // ---------- режимы / панели ----------
   buildChips() {
     if (!this.chips) return;
+    if (this.goto && document.activeElement === this.goto.input) { this.chipsStale = true; return; }   // в поле адреса идёт набор: панель соберётся заново, когда оно потеряет фокус
     const d = this.d, bar = this.chips;
     bar.innerHTML = '';
     const modes = [['disasm', T('Асм')], ['source', T('Исходник')], ['graph', T('Граф')], ['decompile', T('Псевдокод')]];
@@ -819,6 +826,8 @@ export class DisasmView extends View {
       bar.append(chip);
     }
     if (d.pin.some(Boolean) && !graph) bar.append(h('button', { type: 'button', html: icon('refresh-cw', 13) + T('<span>машина</span>'), title: T('Показывать банки как в машине'), on: { click: () => this.syncToMachine() } }));
+    bar.append(this.goto.input);                               // за селекторами окон: адрес или имя — Enter — переход
+    if (document.activeElement !== this.goto.input) this.goto.input.value = this.subtitle;
     bar.append(h('span.grow'));
     if (this.mode === 'graph') bar.append(...this.graph.controls());
     bar.append(h('button', { type: 'button', html: icon('settings', 13), title: T('Колонки и опции'), on: { click: e => showMenu([
@@ -929,7 +938,7 @@ export class DisasmView extends View {
     else if (code === 'End') { e.preventDefault(); move(1e9); }
     else if (code === 'F9' || (!c && code === 'KeyB')) { e.preventDefault(); this.toggleBp(sel().phys); }
     else if (!c && e.shiftKey && code === 'KeyG') { e.preventDefault(); this.setMode(this.mode === 'graph' ? 'disasm' : 'graph'); }
-    else if (!c && code === 'KeyG') { e.preventDefault(); emit('focus-goto'); }
+    else if (code === 'KeyG' && !e.shiftKey) { e.preventDefault(); e.stopPropagation(); this.goto.focus(); }   // G и Ctrl+G — поле адреса этого окна, а не общая строка на главной панели
     else if (c && code === 'KeyI') { e.preventDefault(); emit('ai-analyze', sel().phys); }
     else if (c && code === 'KeyP') { e.preventDefault(); this.setMode(this.mode === 'decompile' ? 'disasm' : 'decompile'); }
     else if (code === 'Enter') { e.preventDefault(); if (sel().kind === 'fill') this.toggleFill(sel()); else this.followJump(sel()); }

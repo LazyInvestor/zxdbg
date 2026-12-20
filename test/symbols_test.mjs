@@ -44,5 +44,15 @@ m.mem[ph] = save;
 // v1.0.2: разворот макро/DUP помечен «>» в начале колонки текста (sjasmplus) — macro = true, маркер не попадает в текст
 { const L = parseLst('196   9000 00 40       >        dw $4000\n1970+ 9002 20 40                ld a,1\n10    8000 3E 01                ld a,1\n');
   ok(L.length === 3 && L[0].macro === true && L[0].text === '        dw $4000' && L[0].bytes.join() === '0,64' && L[1].macro === true && L[1].text === '         ld a,1' && L[2].macro === false, `parseLst: маркер макро «>»: ${JSON.stringify(L.map(l => [l.macro, l.text]))}`); }
+// имя процедуры ПЗУ → страница и адрес (строки «перейти»); индекс пересобирается при смене страниц
+{
+  const R = new Symbols();
+  R.setRomPages(new Map([[8, { 0x0D6B: 'CLS', 0x0D4D: 'CLS-LOWER' }], [11, { 0x3D2F: 'PAD' }]]));
+  const a = R.romFind('cls'), b = R.romFind('CLS-lower'), c = R.romFind('pad');
+  ok(a && a.page === 8 && a.addr === 0x0D6B && b && b.addr === 0x0D4D && c && c.page === 11 && c.addr === 0x3D2F && R.romFind('нет-такой') === undefined,
+    `имя процедуры ПЗУ: CLS → ${a && a.page}:${a && a.addr.toString(16)}, CLS-lower → ${b && b.addr.toString(16)}, pad → ${c && c.page}:${c && c.addr.toString(16)}`);
+  R.setRomPages(new Map());
+  ok(R.romFind('cls') === undefined, 'страницы ПЗУ сменились — старых имён больше нет');
+}
 console.log(fails ? `symbols: ${fails} FAIL` : 'symbols: ok');
 process.exit(fails ? 1 : 0);
