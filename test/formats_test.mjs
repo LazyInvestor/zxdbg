@@ -10,6 +10,7 @@ import {
   parseTAP, parseTZX, Tape, tapeFromTAP, tapeFromTZX, describeTapeBlocks,
   parseTRD, parseSCL, parsePOK, detectFormat, makeZ80, zxChar, tapeFromPZX, decodeRomBlocks,
 } from '../js/formats.js';
+import { listBlock } from '../js/basic.js';
 
 let pass = 0, fail = 0;
 const ok = (cond, name) => {
@@ -198,11 +199,11 @@ trd[I + 225] = 15; trd[I + 226] = 0; trd[I + 227] = 0x16;   // первый св
 trd[I + 228] = 2;
 trd[I + 229] = 2544 & 255; trd[I + 230] = 2544 >> 8;
 trd[I + 231] = 0x10; trd[I + 244] = 0;
-// данные: boot → сектор 10 дорожки 0 = смещение 9*256; code → сектор 12 = смещение 11*256
+// данные: boot → сектор 10 дорожки 0 = смещение 10*256; code → сектор 12 = смещение 12*256 (секторы в каталоге с 0)
 const bootData = new Uint8Array(512).map((_, i) => (i * 7 + 3) & 255);
 const codeData = new Uint8Array(768).map((_, i) => (i * 13 + 11) & 255);
-wr(9 * 256, bootData);
-wr(11 * 256, codeData);
+wr(10 * 256, bootData);
+wr(12 * 256, codeData);
 
 const disk = parseTRD(trd);
 eq(disk.files.length, 2, 'файлов в TRD');
@@ -421,10 +422,18 @@ ok(tapeFromTZX(new Uint8Array([...zhdr, 0x12, 0xE8, 0x03, 1, 0, 0x23, 0x01, 0x00
   const t = tapeFromTZX(csw([0xFF, 0xFF, 0xFF], [0, 0x00, 0x00, 0x00, 0x80, 5]));      // rate $FFFFFF (scale ≈ 0.209), экранированная длина $80000000
   const exp = Math.round(0x80000000 * 3500000 / 16777215);
   ok(t.pulses.length === 2 && t.pulses[0] === exp, `TZX 0x18: экранированная длина ≥ 2^31 читается как беззнаковая (${t.pulses[0]}, ожидалось ${exp})`); }
-// TR-DOS: файл с сектором 0 в каталоге не даёт отрицательного смещения
-{ const trd = new Uint8Array(655360); trd.set([...Buffer.from('TEST    ')], 0); trd[8] = 0x43; trd[13] = 1; trd[14] = 0; trd[15] = 0; trd[0x8e7] = 0x10;
-  const dsk = parseTRD(trd);
-  ok(dsk.files.length === 1 && dsk.files[0].offset === 0 && dsk.files[0].length === 256, `TRD: сектор 0 → смещение ${dsk.files[0] && dsk.files[0].offset}`); }
+// TR-DOS: смещение = дорожка × 16 + сектор, секторы считаются с 0 (до 1.1.3 читали на сектор раньше — проверено на настоящих образах)
+{ const trd = new Uint8Array(655360); trd.set([...Buffer.from('TEST    ')], 0); trd[8] = 0x43; trd[13] = 1; trd[0x8e7] = 0x10;
+  for (const [sec, trk, off] of [[0, 0, 0], [1, 0, 256], [15, 0, 15 * 256], [16, 0, 16 * 256], [0, 1, 16 * 256], [3, 28, 28 * 16 * 256 + 3 * 256], [200, 90, 90 * 16 * 256 + 16 * 256]]) {
+    trd[14] = sec; trd[15] = trk;
+    const dsk = parseTRD(trd), f = dsk.files[0];
+    ok(dsk.files.length === 1 && f.offset === off && f.length === 256, `TRD: дорожка ${trk}, сектор ${sec} → смещение ${f && f.offset} (ожидалось ${off})`);
+  } }
+{ // загрузчик лежит в секторе 3 дорожки 1: данные файла — с этого сектора, и листинг читается
+  const t = new Uint8Array(40 * 16 * 256); t.set([...Buffer.from('boot    ')], 0); t.set([0x42, 1, 0, 13, 0, 1, 3, 1], 8); t[0x8e7] = 0x10;
+  t.set([0x00, 0x01, 0x08, 0x00, 0xEA, 0x3A, 0xF7, 0x22, 0x78, 0x22, 0x0D, 0x80], (16 + 3) * 256);
+  const lb = listBlock(parseTRD(t).files[0].data, 0);
+  ok(lb.lines.length === 1 && lb.lines[0].text === 'REM:RUN "x"' && lb.vars.length === 0, `TRD: BASIC-файл из сектора 3 → ${lb.lines.map(l => l.text).join(' | ')}`); }
 
 // ---------- (i) PZX: PZXT/PAUS/PULS/DATA/BRWS; блок ROM → заголовок/данные; запись «как с кассеты»; импульсы как у TAP ----------
 console.log('(i) PZX');
