@@ -1,7 +1,7 @@
 # zxdbg — ZX Spectrum disassembler and debugger in the browser
 
 [![CI](https://github.com/LazyInvestor/zxdbg/actions/workflows/ci.yml/badge.svg)](https://github.com/LazyInvestor/zxdbg/actions/workflows/ci.yml)
-[![Version](https://img.shields.io/badge/version-1.2.0-blue)](CHANGELOG.md)
+[![Version](https://img.shields.io/badge/version-1.3.0-blue)](CHANGELOG.md)
 [![License: MIT](https://img.shields.io/badge/license-MIT-green)](LICENSE)
 
 **[Русская версия этого файла](README.ru.md)**
@@ -137,6 +137,12 @@ Functions, Pseudocode, Source, AI assistant, BASIC.
 
 ## Disassembler
 
+* Go to an address — the field to the right of the window selectors in the disassembler toolbar (and the shared
+  «go to» box on the main toolbar): `$8000`, `2:$9500`, `R0:$0D6B`, `T:3D2F` (the TR-DOS ROM), the name of a project
+  label, a symbol or a ROM routine (`CLS`, `KEY-SCAN`), an expression (`CLS+3`). While you type, suggestions come
+  as a list: `↑`/`↓`, `Enter`. An address without a prefix opens in the bank this window shows now. When not being
+  edited, the field shows the address of the selected line. `G` or `Ctrl+G` in the listing go to this field,
+  `Ctrl+G` outside the disassembler — to the shared box.
 * Labels are a separate column before the instruction (its width is the longest label; can be turned off in ⚙,
   then the label stands before the instruction).
 * Labels from sjasmplus `.sym`, automatic labels `sub_XXXX`/`loc_XXXX`, user labels (`:`), comments (`;`),
@@ -346,7 +352,7 @@ TR-DOS: every model except the +2A/+3 has the Beta 128 controller — the ROM `t
 ## Tests
 
 ```sh
-bash test/run.sh                 # everything: 22 Node test files (incl. fuzzing of the parsers), the server test, i18n check, syntax, version
+bash test/run.sh                 # everything: 23 Node test files (incl. fuzzing of the parsers), the server test, i18n check, syntax, version
 bash test/run.sh debug z80       # selected test files
 ```
 

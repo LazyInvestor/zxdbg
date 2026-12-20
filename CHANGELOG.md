@@ -10,6 +10,29 @@ versions follow [Semantic Versioning](https://semver.org/). The Russian version 
 The version is stored in three places and checked by `bash test/run.sh`:
 the `VERSION` file, `js/version.js` (shown in the toolbar and the Help window) and the `## [X.Y.Z]` heading below.
 
+## [1.3.0] — 2026-12-20
+
+The disassembler toolbar got a «go to address» field — next to the window selectors, right where the memory map is
+already visible.
+
+### Added
+
+- **The address field in the disassembler toolbar** (to the right of `$0000/$4000/$8000/$C000`): `$8000`,
+  `2:$9500`, `R0:$0D6B`, `T:3D2F`, a label name, an expression — `Enter`, and the window goes there. While you
+  type, suggestions come as a list (`↑`/`↓`, `Enter`); an address without a prefix opens in the bank this window
+  shows now. When not being edited, the field shows the address of the selected line. `G` and `Ctrl+G` in the
+  listing go to this field; the shared «go to» box on the main toolbar stays (`Ctrl+G` outside the disassembler)
+  and runs on the same code.
+- **Names of ROM routines** are understood as addresses — in both boxes: `CLS`, `KEY-SCAN`, `PRINT-A`… and
+  expressions with them (`CLS+3`); in the suggestions they come together with the project labels.
+
+### Fixed
+
+- **A fresh start without a snapshot**: after the page loaded, the core never sent a state — the disassembler
+  showed zeros instead of the ROM, and there were no built-in ROM labels or registers until a snapshot was loaded
+  or the machine was run. Now the first state is requested right after the start.
+- The `T:` prefix (the TR-DOS ROM) was not resolved in the «go to» box, although the suggestion offered it.
+
 ## [1.2.0] — 2026-12-20
 
 Demos on a disk can be run now: the Beta 128 disk controller is emulated, and the machine can boot from a
@@ -399,6 +422,7 @@ First public release. Before it the whole code base went through a review; the f
   `mksna.py` is fixed, the snapshot is rebuilt, and the tape test now checks that the example really runs
   both from the tape and from the snapshot.
 
+[1.3.0]: https://github.com/LazyInvestor/zxdbg/releases/tag/v1.3.0
 [1.2.0]: https://github.com/LazyInvestor/zxdbg/releases/tag/v1.2.0
 [1.1.3]: https://github.com/LazyInvestor/zxdbg/releases/tag/v1.1.3
 [1.1.2]: https://github.com/LazyInvestor/zxdbg/releases/tag/v1.1.2
