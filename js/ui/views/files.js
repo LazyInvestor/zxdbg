@@ -1,6 +1,6 @@
 import { T } from '../../i18n.js';
 // Файлы: обозреватель папки проекта, лента (TAP/TZX/PZX), диск (TRD/SCL), савстейты-слоты, POK-читы, ПЗУ.
-import { S, P, settings, h, on, emit, send, hex, clamp, PAGE, toast, prompt2, loadSnapshot, siblingCandidates, download, saveSna, saveZ80, romIdFor, loadBinToMem, scheduleAnalysis , icon } from '../core.js';
+import { S, P, settings, h, on, emit, send, hex, clamp, PAGE, toast, prompt2, loadSnapshot, siblingCandidates, download, saveSna, saveZ80, romIdFor, loadBinToMem, scheduleAnalysis , icon, diskToast } from '../core.js';
 import { detectFormat, parsePOK } from '../../formats.js';
 import { View } from '../view.js';
 import { WM } from '../wm.js';
@@ -95,7 +95,7 @@ export class FilesView extends View {
       const buf = await (await fetch(furl(path), { cache: 'no-store' })).arrayBuffer();
       const u8 = new Uint8Array(buf), kind = detectFormat(name, u8);
       if (kind === 'tap' || kind === 'tzx' || kind === 'pzx') { const r = await send('load', { name, data: buf }, true); this.navigate({ tab: 'tape' }); toast(T("лента: {0}, блоков {1}", (name), (r.tapeInfo.blocks.length))); }
-      else if (kind === 'trd' || kind === 'scl') { const r = await send('load', { name, data: buf }, true); this.navigate({ tab: 'disk' }); toast(T("диск: {0}, файлов {1}", (name), (r.disk.files.length))); }
+      else if (kind === 'trd' || kind === 'scl') { const r = await send('load', { name, data: buf }, true); this.navigate({ tab: 'disk' }); diskToast(r, name); }
       else if (kind === 'rom') { const id = romIdFor(name, buf); await send('rom', { id, data: buf }); toast(T("ПЗУ: {0} → {1}", (name), (id))); }
       else if (kind === 'map') emit('ann-file', { name, kind: 'map', buf });
       else if (kind === 'pok') this.loadPok(buf);
@@ -133,9 +133,17 @@ export class FilesView extends View {
     this.tstate.innerHTML = t && info ? T("<b>{0}</b> · {1} · блок <b>{2}</b>/{3} · <b>{4}</b> / {5} с", (escH(info.name || '')), (t.playing ? T('играет') : T('пауза')), (t.block + 1), (t.blocks), ((t.ms / 1000).toFixed(1)), ((t.totalMs / 1000).toFixed(1))) : '';
   }
   // ---------- диск ----------
+  // загрузиться с дискеты: сброс с ПЗУ TR-DOS и ход. Окна обновит полное состояние, которое пришлёт worker
+  async bootDisk() {
+    try { await send('disk', { op: 'boot' }, true); toast(T('TR-DOS запущен: загрузка с диска')); }
+    catch (e) { toast(e.message, 'err'); }
+  }
   renderDisk() {
     const R = this.right; R.innerHTML = '';
-    R.append(h('div.view-toolbar', {}, h('span.hint', { text: T('образ TR-DOS: код-файлы кладутся в память по их адресу, BASIC-файлы показываются листингом') }), h('span.grow'), S.disk ? h('button', { type: 'button', html: icon('arrow-up-from-line', 13) + T('<span>Извлечь</span>'), on: { click: () => send('disk', { op: 'eject' }) } }) : null));
+    const d0 = S.disk, why = d0 && d0.bootWhy;            // почему нельзя загрузиться с дискеты (null — можно)
+    R.append(h('div.view-toolbar', {}, h('span.hint', { text: T('образ TR-DOS: код-файлы кладутся в память по их адресу, BASIC-файлы показываются листингом') }), h('span.grow'),
+      d0 ? h('button', { type: 'button', html: icon('play', 13) + T('<span>Загрузиться с дискеты</span>'), disabled: !!why, title: why || T('сброс с подключённым ПЗУ TR-DOS и ход: файл boot запустится сам, иначе TR-DOS покажет каталог'), on: { click: () => this.bootDisk() } }) : null,
+      d0 ? h('button', { type: 'button', html: icon('arrow-up-from-line', 13) + T('<span>Извлечь</span>'), on: { click: () => send('disk', { op: 'eject' }) } }) : null));
     const tbl = h('table.list');
     const d = S.disk;
     if (!d) { R.append(h('div.empty', { text: T('диск не вставлен — откройте .trd/.scl') })); return; }

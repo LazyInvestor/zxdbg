@@ -167,7 +167,7 @@ dbg.command('machine s48');
 ok(m.prof.id === 's48' && !m.has7ffd && m.frameT === 69888 && m.romBase === 8 && dbg.needSlow(), `machine s48: has7ffd=${m.has7ffd} frameT=${m.frameT}`);
 ok(/нет порта 7FFD/.test(dbg.command('bank 3')[0]), 's48: команда bank отказывает');
 dbg.command('machine s128');
-ok(m.prof.id === 's128' && m.mem.length === 10 * 16384, 'machine s128: обратно');
+ok(m.prof.id === 's128' && m.mem.length === (m.totalPages + 1) * 16384, `machine s128: обратно (страниц ${m.mem.length / 16384}, из них одна — под ПЗУ TR-DOS)`);
 dbg.clearBps();
 dbg.command('help');
 ok(dbg.consoleOut.length > 0, 'консоль: help');

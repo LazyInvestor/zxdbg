@@ -818,6 +818,30 @@ export function parseSCL(u8) {
   return { files, checksum: stored, checksumOk: stored != null && stored === sum };
 }
 
+// .scl → образ TR-DOS 640K для контроллера: сектора 0–7 — каталог (записи по 16 байт, добавляются дорожка и сектор),
+// сектор 8 — информационный, данные файлов подряд с дорожки 0, сектора 8 (нумерация с 0, по 16 секторов на дорожку)
+export function sclToTrd(u8, info = parseSCL(u8)) {
+  if (info.files.length > 128) throw new Error(T('SCL: больше 128 файлов'));
+  const img = new Uint8Array(80 * 2 * 16 * 256);
+  let p = 8 * 256, sec = 8, trk = 0;
+  info.files.forEach((f, i) => {
+    const o = i * 16;
+    img.set(u8.subarray(9 + i * 14, 9 + i * 14 + 14), o);
+    img[o + 14] = sec; img[o + 15] = trk;
+    if (p + f.sectors * 256 > img.length) throw new Error(T('SCL: данные не помещаются на диск 640K'));
+    img.set(f.data, p);
+    for (let k = 0; k < f.sectors; k++) { p += 256; if (++sec >= 16) { sec = 0; trk++; } }
+  });
+  const s = 8 * 256;
+  img[s + 225] = sec; img[s + 226] = trk;                   // первый свободный сектор, дорожка
+  img[s + 227] = 0x16;                                      // тип: 80 дорожек, двусторонний
+  img[s + 228] = info.files.length;
+  const free = 2544 - (trk * 16 + sec - 8);                 // на стандартном диске 2544 сектора данных
+  img[s + 229] = free & 255; img[s + 230] = free >> 8;
+  img[s + 231] = 0x10;                                      // признак TR-DOS
+  return img;
+}
+
 // ---------- POK ----------
 
 const _num = s => {

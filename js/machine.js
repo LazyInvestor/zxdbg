@@ -6,6 +6,7 @@ import { Z80 } from './z80.js';
 import { AY } from './ay.js';
 import { PAGE, PAGE_SHIFT, LINE_T, W, H, DISP_X, DISP_Y, SR } from './consts.js';
 import { profileOf } from './profiles.js';
+import { BetaFdc } from './fdc.js';
 
 const PM = PAGE - 1;
 const LINE = 224;
@@ -131,6 +132,7 @@ export class Spectrum {
   }
   setupProfile() {
     const P = this.prof;
+    if (P.trdos && !this.fdc) this.fdc = new BetaFdc();   // контроллер диска — у машин с Beta 128; образ в нём переживает смену модели
     this.mem = new Uint8Array((this.totalPages + (P.trdos ? 1 : 0)) * PAGE);
     this.dirty = new Uint8Array(P.ramPages);
     this.fillRoms();
@@ -171,11 +173,13 @@ export class Spectrum {
   makeBus() {
     const self = this, M = this.mem, map = this.map, cont = this.cont, D = this.D, keys = this.keys, RP = this.ramPages;
     return {
+      m1(a) {                                         // окно TR-DOS — только по выборке команды: код в окне ($3D00-$3DFF, на 48K $3C00-$3DFF) → ПЗУ TR-DOS; код из ОЗУ ($4000 и выше) → под ним снова та ПЗУ, что выбрана портом #7FFD
+        if (self.trdosPage < 0) return;               // чтение данных ПЗУ TR-DOS ничего не переключает: его программы читают переменные в ОЗУ, не выключая себя
+        const T = self.prof.trdos;
+        if (!self.trdosOn) { if ((a & T.mask) === T.window) self.trdosMap(true); }
+        else if (a >= 0x4000) self.trdosMap(false);
+      },
       rd(a) {
-        if (self.trdosPage >= 0) {                   // окно TR-DOS: код в $3D00-$3FFF (или $3C00) при выбранной ROM1 → ПЗУ TR-DOS; PC ≥ $4000 → обратно
-          if (a < 0x4000) { const T = self.prof.trdos; if (!self.trdosOn && (a & T.mask) === T.window && (!T.needRom1 || (self.port7ffd >> 4) & 1)) self.trdosMap(true); }
-          else if (self.trdosOn) self.trdosMap(false);
-        }
         const pg = map[a >> PAGE_SHIFT];
         const v = M[(pg << PAGE_SHIFT) | (a & PM)];
         const h = self.hook; if (h) h.mem(a, pg, v, false);
@@ -203,7 +207,7 @@ export class Spectrum {
         // не подключено (плавающая шина), у +2A/+3 порт данных тоже читается
         else if (self.hasAy && (p & 0xC002) === 0xC000) v = self.ayRead();
         else if (self.hasAy && (p & 0xC002) === 0x8000) v = self.prof.paging === 'plus3' ? self.ayRead() : (self.prof.noFloatingBus ? 0xFF : self.floating(p));
-        else if (self.fdc && self.fdc.handles(p)) v = self.fdc.read(p);
+        else if (self.fdc && self.prof.trdos && self.fdc.handles(p)) v = self.fdc.read(p, self.absT(), self.frameT);   // порты Beta128 — на любой ПЗУ: так работают копии драйвера в ОЗУ
         else v = self.prof.noFloatingBus ? 0xFF : self.floating(p);
         const h = self.hook; if (h) h.port(p, v, true);
         if (self.prof.quirk7ffd && self.is7ffd(p)) self.set7ffd(v);              // квирк 128K/+2: чтение #7FFD-порта записывает значение
@@ -214,7 +218,7 @@ export class Spectrum {
         if (self.isUla(p)) self.ulaWrite(v);
         if (self.has7ffd && self.is7ffd(p)) self.set7ffd(v);
         else if (self.has1ffd && (p & 0xF002) === 0x1000) self.set1ffd(v);
-        else if (self.fdc && self.fdc.handles(p)) self.fdc.write(p, v);
+        else if (self.fdc && self.prof.trdos && self.fdc.handles(p)) self.fdc.write(p, v, self.absT(), self.frameT);
         if (self.hasAy) {
           if ((p & 0xC002) === 0xC000) self.ay.sel = v & 15;
           else if ((p & 0xC002) === 0x8000) self.ayWrite(v);
@@ -228,12 +232,25 @@ export class Spectrum {
     this.cpu.reset(true);
     this.port7ffd = 0; this.port1ffd = 0;
     this.nmiPending = false;
+    this.trdosOn = false;                           // обычный сброс — со стандартной ПЗУ; ПЗУ TR-DOS подключает bootDisk или окно
     this.applyMap();
     this.ulaLast = 0; this.border = 0;
     this.bipLevel = 0; this.bipChanges.length = 0;
     this.bL.fill(0); this.bR.fill(0); this.pBL.fill(0); this.pBR.fill(0);
     this.imgLast.fill(PALETTE[0]); this.imgCur.fill(PALETTE[0]); this.drawnRow = 0; this.drawnFrame = undefined;
     if (hard) this.ay.reset();
+    if (this.fdc) this.fdc.reset();               // диск остаётся в дисководе
+  }
+  // загрузиться с дискеты (fuse: beta_from_128k): сброс, с $0000 — ПЗУ TR-DOS, под ним — слот с 48K BASIC (TR-DOS ходит
+  // в его процедуры через RST $20/DW), PC = 0. false — ПЗУ TR-DOS не загружено. Запуск — дело вызывающего
+  bootDisk() {
+    if (this.trdosPage < 0) return false;
+    this.reset(true);
+    const b48 = this.romSrc.findIndex(s => s && s.role === 'b48');
+    if (this.has7ffd && b48 === 1) { this.port7ffd = 0x10; this.applyMap(); }
+    this.trdosMap(true);
+    this.cpu.pc = 0;
+    return true;
   }
   updateCont() {
     const P = this.prof, RP = P.ramPages;

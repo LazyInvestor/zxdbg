@@ -66,6 +66,7 @@ export class Z80 {
     this.tick(4 + d);
     if (first && this.m1even && (this.t & 1)) this.tick(1);
     this.rInc();
+    if (this.bus.m1) this.bus.m1(a);                        // окно TR-DOS: подключение ПЗУ решается по выборке команды, а не по чтению данных
     return this.bus.rd(a);
   }
   fetch16() { const l = this.fetch(); return l | this.fetch() << 8; }

@@ -14,7 +14,7 @@ import { exportHtml } from './htmlexport.js';
 import { listProgram, listVars, basicAreas, listBlock } from './basic.js';
 import { VERSION } from './version.js';
 import { PROFILES, PROFILE_ORDER, defaultProfileForSnapshot } from './profiles.js';
-import { tapeFromTAP, tapeFromTZX, tapeFromPZX, parseTRD, parseSCL, detectFormat, describeTapeBlocks } from './formats.js';
+import { tapeFromTAP, tapeFromTZX, tapeFromPZX, parseTRD, parseSCL, sclToTrd, detectFormat, describeTapeBlocks } from './formats.js';
 import { parseSZX } from './szx.js';
 import { writeCodeMap } from './codemap.js';
 
@@ -366,6 +366,7 @@ export class Session {
         dbg.setMachine(msg.model);                         // неизвестная модель бросит исключение — авто-выбор остаётся
         this.autoModel = false;                            // выбрал пользователь — снимки модель больше не меняют
         for (const [id, d] of this.romImgs) m.setRomImage(id, d);
+        if (this.disk && m.fdc) m.fdc.attach(this.disk.img);   // у новой модели свой контроллер — диск вставляется в него
         dbg.syncRomLabels();
         this.romDirty = true; this.invalidate(); this.lastAnalysis = null;
         return { profile: this.profileInfo(), __fx: 'stopped' };
@@ -603,17 +604,38 @@ export class Session {
     // «играть» не запускает машину сама: отладчик остаётся на паузе, пока пользователь не нажмёт F5
     return { ...this.tapeState(), __fx: 'light' };
   }
-  // ---------- диск (TR-DOS): разбор образа; файлы можно загрузить в память напрямую ----------
+  // ---------- диск (TR-DOS): разбор образа; файлы можно загрузить в память напрямую или загрузиться с дискеты ----------
+  // контроллеру — образ как у дисковода: .trd как есть, .scl разворачивается в диск TR-DOS с каталогом
   insertDisk(name, u8, kind) {
     const d = kind === 'trd' ? parseTRD(u8) : parseSCL(u8);
-    this.disk = { name, kind, u8, info: d }; this.mediaRev++;
-    if (this.m.fdc && this.m.fdc.attach) this.m.fdc.attach(u8);
+    this.disk = { name, kind, u8, img: kind === 'trd' ? u8 : sclToTrd(u8, d), info: d }; this.mediaRev++;
+    if (this.m.fdc) this.m.fdc.attach(this.disk.img);
     return { kind, name, ...this.diskState() };
+  }
+  // можно ли загрузиться с дискеты: контроллер у модели, ПЗУ TR-DOS и 48K BASIC (в него TR-DOS ходит из своего окна)
+  bootBlock() {
+    const m = this.m;
+    if (!m.prof.trdos) return T('у модели «{0}» нет контроллера диска — выберите 48K, 128K, +2, Pentagon или Scorpion', (m.prof.name));
+    if (m.trdosPage < 0) return T('нет ПЗУ TR-DOS: положите trdos.rom к остальным ПЗУ (в ZEsarUX он лежит в Resources) и перезагрузите страницу');
+    if (!m.romSrc.some(s => s && s.role === 'b48')) return T('нет ПЗУ 48K BASIC: TR-DOS вызывает его процедуры');
+    return null;
+  }
+  // загрузиться с дискеты: сброс с подключённым ПЗУ TR-DOS и ход — TR-DOS сам найдёт файл boot (или покажет каталог)
+  bootDisk() {
+    const why = this.bootBlock(), m = this.m, dbg = this.dbg;
+    if (why) throw new Error(why);
+    if (!this.disk) throw new Error(T('диск не вставлен'));
+    if (m.fdc) m.fdc.attach(this.disk.img);
+    m.bootDisk();
+    dbg.afterLoad(); this.romDirty = true; this.invalidate(); this.lastAnalysis = null;
+    dbg.resume();
+    m.needRender = true; this.postFrame(true); this.postState(true);
+    return { ...this.diskState(), __fx: 'run' };
   }
   diskState() {
     const d = this.disk;
     if (!d) return { disk: null };
-    return { disk: { name: d.name, kind: d.kind, bootLine: d.info.bootLine || '', info: d.info.info || null, checksumOk: d.info.checksumOk, attached: !!(this.m.fdc && this.m.fdc.image),
+    return { disk: { name: d.name, kind: d.kind, bootLine: d.info.bootLine || '', info: d.info.info || null, checksumOk: d.info.checksumOk, attached: !!(this.m.fdc && this.m.fdc.image), bootWhy: this.bootBlock(),   // bootWhy — почему нельзя загрузиться с дискеты (null — можно)
       files: d.info.files.map(f => ({ index: f.index, name: f.name, type: f.type, param1: f.param1, param2: f.param2, start: f.start, length: f.length, sectors: f.sectors, deleted: !!f.deleted })) } };
   }
   diskOp(msg) {
@@ -622,6 +644,7 @@ export class Session {
     const d = this.disk;
     if (!d) throw new Error(T('диск не вставлен'));
     if (msg.op === 'insert') return this.insertDisk(msg.name, u8of(msg.data), msg.kind || this.kindOf(msg.name, u8of(msg.data)));
+    if (msg.op === 'boot') return this.bootDisk();
     const f = d.info.files[msg.i];
     if (!f) throw new Error(T('нет файла'));
     if (msg.op === 'load') {                               // код-файл → в память по его стартовому адресу

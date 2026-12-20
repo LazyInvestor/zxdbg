@@ -39,6 +39,11 @@ export const REAL_ROM_PATH = real;                       // путь к наст
 export const EXAMPLE = name => path.join(ROOT, 'examples', name);
 export const ROM48 = () => real[48] ? new Uint8Array(fs.readFileSync(real[48])) : synthRom(16384);
 export const ROM128 = () => real[128] ? new Uint8Array(fs.readFileSync(real[128])) : synthRom(32768);
+// ПЗУ TR-DOS 5.03 (Beta 128, Technology Research, 1986): $ZXDBG_ROMTRDOS или trdos.rom рядом с 48.rom.
+// Нет — сквозная проверка «загрузиться с дискеты» пропускается (сам контроллер и развёртка .scl проверяются и так)
+const trdosPath = process.env.ZXDBG_NO_ROM ? null : (process.env.ZXDBG_ROMTRDOS || (real[48] ? path.join(path.dirname(real[48]), 'trdos.rom') : null));
+export const HAS_TRDOS = !!trdosPath && fs.existsSync(trdosPath);
+export const TRDOS = () => HAS_TRDOS ? new Uint8Array(fs.readFileSync(trdosPath)) : null;
 
 // снапшот тестовой программы (test/fixtures/zxtest.asm): карта [rom0, 5, 2, 3], PC = $8000
 export const SNA = () => new Uint8Array(fs.readFileSync(fixture('zxtest.sna')));

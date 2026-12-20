@@ -2,6 +2,8 @@
 // ZEsarUX и UnrealSpeccy. Для 128K/+2/+2A/+3 — классическое время кадра 69888 (ZEsarUX/US по
 // умолчанию); у Fuse для 7C-ULA 70908 тактов (311 строк × 228) — см. frameTFuse.
 // ПЗУ: слоты roms[i]; id — образ (48 = 16K, 128 = 32K двумя половинами, trdos = 16K);
+// trdos — контроллер Beta 128: окно ПЗУ TR-DOS (выборка команды из него подключает ПЗУ, выборка из $4000+ отключает —
+// под ним TR-DOS вызывает процедуры 48K BASIC: RST $20/DW, возврат через $3D2F); rom — необязательный образ.
 // part — взять половину 32K-образа; alt — образ-замена, если основной не загружен (optional).
 // from — [образ, роль]: целый образ машины (ZEsarUX p2a40.rom, pentagon.rom), если загружен, точнее отдельных файлов
 // (банки в нём раскладывает Spectrum.wholeRomParts). В 128.rom первая половина — редактор 128K (страница 0, с него
@@ -11,6 +13,7 @@ export const PROFILES = {
     id: 's48', name: 'Spectrum 48K', short: '48K', cpuHz: 3500000, ramPages: 8, ramKb: 48,
     roms: [{ id: '48', name: '48K BASIC' }],
     paging: 'none', contention: true, portContention: true, contPages: [5],
+    trdos: { rom: 'trdos', window: 0x3C00, mask: 0xFE00 },   // Beta 128 на 48K: окно шире ($3C00-$3DFF), под ПЗУ TR-DOS — единственная ПЗУ
     ay: 'none', ayHz: 1773400,
     frameT: 69888, lines: 312, screenLine: 64, screenOff: 48, intLen: 32,
   },
@@ -18,40 +21,42 @@ export const PROFILES = {
     id: 's128', name: 'Spectrum 128K', short: '128K', cpuHz: 3500000, ramPages: 8, ramKb: 128,
     roms: [{ id: '128', part: 0, name: 'ROM0 128K editor' }, { id: '128', part: 1, name: 'ROM1 48K BASIC' }],
     paging: '7ffd', contention: true, portContention: true, quirk7ffd: true,
+    trdos: { rom: 'trdos', window: 0x3D00, mask: 0xFF00 },
     ay: '128', ayHz: 1773400, frameT: 69888, frameTFuse: 70908, lines: 312, screenLine: 64, screenOff: 48, intLen: 32,
   },
   plus2: {
     id: 'plus2', name: 'Spectrum +2', short: '+2', cpuHz: 3500000, ramPages: 8, ramKb: 128,
     roms: [{ id: '128', part: 0, name: 'ROM0 128K editor' }, { id: '128', part: 1, name: 'ROM1 48K BASIC' }],
     paging: '7ffd', contention: true, portContention: true, quirk7ffd: true,
+    trdos: { rom: 'trdos', window: 0x3D00, mask: 0xFF00 },
     ay: '128', ayHz: 1773400, frameT: 69888, frameTFuse: 70908, lines: 312, screenLine: 64, screenOff: 48, intLen: 32,
   },
   pentagon: {
     id: 'pentagon', name: 'Pentagon 128K', short: 'P128', cpuHz: 3584000, ramPages: 8, ramKb: 128,
     roms: [{ id: '48', name: 'ROM0 48K BASIC', from: ['pentagon', 'b48'] }, { id: '128', part: 0, name: 'ROM1 128K editor', optional: true, from: ['pentagon', 'ed'] }],
     paging: '7ffd', contention: false, portContention: false, ulaDecode: 'full', noFloatingBus: true,
-    trdos: { rom: 'trdos', window: 0x3D00, mask: 0xFF00, needRom1: true },
+    trdos: { rom: 'trdos', window: 0x3D00, mask: 0xFF00 },
     ay: '128', ayHz: 1792000, frameT: 71680, lines: 320, screenLine: 80, screenOff: 69, intLen: 36,
   },
   pentagon512: {
     id: 'pentagon512', name: 'Pentagon 512K', short: 'P512', cpuHz: 3584000, ramPages: 32, ramKb: 512,
     roms: [{ id: '48', name: 'ROM0 48K BASIC', from: ['pentagon', 'b48'] }, { id: '128', part: 0, name: 'ROM1 128K editor', optional: true, from: ['pentagon', 'ed'] }],
     paging: '7ffd-ext', contention: false, portContention: false, ulaDecode: 'full', noFloatingBus: true,
-    trdos: { rom: 'trdos', window: 0x3D00, mask: 0xFF00, needRom1: true },
+    trdos: { rom: 'trdos', window: 0x3D00, mask: 0xFF00 },
     ay: '128', ayHz: 1792000, frameT: 71680, lines: 320, screenLine: 80, screenOff: 69, intLen: 36,
   },
   pentagon1024: {
     id: 'pentagon1024', name: 'Pentagon 1024K', short: 'P1M', cpuHz: 3584000, ramPages: 64, ramKb: 1024,
     roms: [{ id: '48', name: 'ROM0 48K BASIC', from: ['pentagon', 'b48'] }, { id: '128', part: 0, name: 'ROM1 128K editor', optional: true, from: ['pentagon', 'ed'] }],
     paging: '7ffd-ext1m', contention: false, portContention: false, ulaDecode: 'full', noFloatingBus: true,
-    trdos: { rom: 'trdos', window: 0x3D00, mask: 0xFF00, needRom1: true },
+    trdos: { rom: 'trdos', window: 0x3D00, mask: 0xFF00 },
     ay: '128', ayHz: 1792000, frameT: 71680, lines: 320, screenLine: 80, screenOff: 69, intLen: 36,
   },
   scorpion: {
     id: 'scorpion', name: 'Scorpion ZS-256', short: 'ZS256', cpuHz: 3500000, ramPages: 16, ramKb: 256,
     roms: [{ id: '48', name: 'ROM0 48K BASIC' }, { id: '128', part: 0, name: 'ROM1 128K editor', optional: true }, { id: 'scorp-svc', name: 'ROM2 сервисная', optional: true }],
     paging: 'scorpion', contention: false, portContention: false, ulaDecode: 'full', noFloatingBus: true,
-    trdos: { rom: 'trdos', window: 0x3D00, mask: 0xFF00, needRom1: true },
+    trdos: { rom: 'trdos', window: 0x3D00, mask: 0xFF00 },
     ay: '128', ayHz: 1750000, frameT: 69888, lines: 312, screenLine: 64, screenOff: 48, intLen: 36,
   },
   plus3: {

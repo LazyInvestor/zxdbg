@@ -24,7 +24,7 @@ let r = await call({ type: 'init', roms: { 128: rom }, profile: 's128' });
 ok(r.hasRom === true && r.profile.id === 's128' && r.profile.romBase === 8, `init: hasRom, профиль ${r.profile.id}, romBase ${r.profile.romBase}`);
 r = await call({ type: 'load', name: 'zxtest.sna', data: sna, sym: symText });
 const st = last('state').msg;
-ok(st && st.memPages && st.memPages.length === 8 && st.romPages && st.romPages.length === 2 && st.profile.id === 's128' && last('frame').msg.img.byteLength === 320 * 240 * 4,
+ok(st && st.memPages && st.memPages.length === 8 && st.romPages && st.romPages.length === S.m.mem.length / 16384 - 8 && st.romPages.length >= 2 && st.profile.id === 's128' && last('frame').msg.img.byteLength === 320 * 240 * 4,   // страниц ПЗУ 2, либо 3, если найден trdos.rom
   `load: состояние с ${st.memPages.length} страницами ОЗУ, ПЗУ ${st.romPages.join(',')}, кадр ${last('frame').msg.img.byteLength} байт, меток ${st.bps.length}`);
 // ROM0 у 128K — редактор (там CLS на $21EF, а не на $0D6B), ROM1 — 48K BASIC; метки приходят в состоянии (st.romLabels)
 const romLabels = st.romLabels && st.romLabels.pages;
