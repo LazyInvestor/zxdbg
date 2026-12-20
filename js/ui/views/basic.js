@@ -87,8 +87,11 @@ export class BasicView extends View {
       else {
         const box = h('div.basic');
         if (d.kind === 'mem') box.addEventListener('click', e => { const r = e.target.closest('.bl[data-addr]'); if (r) emit('disasm-goto', { page: 5, addr: +r.dataset.addr }); });
-        for (const l of d.lines) box.append(h('div.bl' + (d.kind === 'mem' ? ' goto' : ''), d.kind === 'mem' ? { 'data-addr': l.addr, title: T('строка {0} · открыть в дизасемблере', (hex(l.addr))) } : {},
-          h('span.ln', { text: String(l.line) }), h('span.tx', { text: l.text })));
+        for (const l of d.lines) {
+          const mark = l.cut ? T('в заголовке длина {0} — строка читается до первого $0D', hex(l.declared)) : null;   // «защищённые» загрузчики
+          box.append(h('div.bl' + (d.kind === 'mem' ? ' goto' : ''), d.kind === 'mem' ? { 'data-addr': l.addr, title: T('строка {0} · открыть в дизасемблере', (hex(l.addr))) } : {},
+            h('span.ln', { text: l.cut ? `${l.line}*` : String(l.line), title: mark }), h('span.tx', { text: l.text, title: mark })));
+        }
         P.append(box);
       }
     }

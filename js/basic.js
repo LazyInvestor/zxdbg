@@ -1,7 +1,8 @@
 // Листинг BASIC: программа (PROG…VARS) и переменные снимка — аналог snapinfo --basic из SkoolKit, своим кодом.
 // Формат строки: номер (ст., мл.), длина (мл., ст.; текст вместе с $0D, без заголовка), текст, $0D.
-// Ключевые слова — токены $A5–$FF. За набранным текстом числа стоит $0E и 5 байтов значения: целое — $00, знак
-// ($00/$FF), мл., ст., $00; иначе экспонента и мантисса с неявным старшим битом (знак — бит 7 первого байта).
+// Ключевые слова — токены $A5–$FF. За набранным текстом числа стоит $0E и 5 байтов значения (порядок — как на
+// стеке калькулятора): целое — $00, знак ($00/$FF), мл., ст., $00; иначе экспонента и мантисса с неявным старшим
+// битом (знак — бит 7 первого байта).
 // Переменная начинается байтом, в котором старшие 3 бита — тип, младшие 5 — первая буква имени.
 
 export const TOKENS = [
@@ -44,18 +45,19 @@ export function formatNum(v) {
 // символ в тексте: набор ZX (formats.zxChar), управляющие — {HH}
 const ch = b => b < 0x20 ? '{' + hex(b) + '}' : zxChar(b);
 
-// текст строки; text — байты без $0D. В REM всё показывается как есть (там бывает машинный код); $0E с 5 байтами —
-// число: остаётся набранный текст, а если скрытое значение с ним расходится — оно дописывается в фигурных скобках
+// текст строки; text — байты без $0D. $0E с 5 байтами — число: остаётся набранный текст, а если скрытое значение
+// с ним расходится — оно дописывается в фигурных скобках. После REM: там только печатные символы — слова раскрываются
+// («REM: LOAD "x" CODE», как в LIST ПЗУ); встретился управляющий байт — дальше машинный код, показываем как есть
 export function lineText(text) {
-  let out = '', rem = false;
+  let out = '', raw = false;
   for (let i = 0; i < text.length; i++) {
     const b = text[i];
-    if (rem) { out += ch(b); continue; }
+    if (raw) { out += ch(b); continue; }
     if (b >= TOKEN_BASE) {
       const tok = TOKENS[b - TOKEN_BASE];
-      rem = tok === 'REM';                               // после REM — всё как есть
+      if (tok === 'REM' && text.some((x, k) => k > i && x < 0x20)) raw = true;
       if (WORD.test(tok)) {                               // слово, а не знак: читаемо и без пробелов в самом тексте — «a AND b», «LOAD "" CODE»
-        if (/[0-9A-Za-z$)"']/.test(out.slice(-1))) out += ' ';
+        if (/[0-9A-Za-z$)"'}]/.test(out.slice(-1))) out += ' ';
         out += tok;
         const nx = text[i + 1];
         if (tok !== 'REM' && !tok.endsWith(' #') && nx !== undefined && !/[\s(),;:)<>=+*/]/.test(String.fromCharCode(nx))) out += ' ';
@@ -70,6 +72,7 @@ export function lineText(text) {
       else if (formatNum(v) !== formatNum(+s)) out += ' {' + formatNum(v) + '}';
       continue;
     }
+    if (b === 0x0D) { out += ':'; continue; }             // $0D внутри строки ПЗУ читает как разделитель операторов
     if (b >= 0x10 && b <= 0x17) {                         // цвет, атрибуты, AT, TAB: параметр — следующие 1–2 байта
       const n = b <= 0x15 ? 1 : 2, args = [];
       for (let k = 1; k <= n && text[i + k] !== undefined; k++) args.push(hex(text[i + k]));
@@ -82,16 +85,27 @@ export function lineText(text) {
   return out;
 }
 
-// строки программы rd(from…to) → [{ line, addr, len, text }]; конец — первый байт ≥ $40 (переменные, $80) или обрыв
+// строки программы rd(from…to) → [{ line, addr, len, text }]; конец — первый байт ≥ $40 (переменные, $80) или обрыв.
+// Если на заявленном месте нет $0D (у загрузчиков бывает длина $FFFF или испорченный заголовок), строка с номером ≤ 9999
+// читается до первого $0D: cut: true, declared — длина из заголовка; дальше разбирается, только если там снова заголовок
 export function listProgram(rd, from, to) {
   const lines = [];
   for (let a = from; a + 4 <= to;) {
-    const num = rd(a), lo = rd(a + 1), len = rd(a + 2) | rd(a + 3) << 8;
-    if ((num & 0xC0) !== 0 || num > 0x27 || len === 0 || a + 4 + len > to || rd(a + 3 + len) !== 0x0D) break;   // номер ≤ 9999, строка кончается $0D
+    const num = rd(a), lo = rd(a + 1), len = rd(a + 2) | rd(a + 3) << 8, line = num << 8 | lo;
+    if ((num & 0xC0) !== 0 || len === 0 || (lines.length && num > 0x27)) break;   // имя переменной, обрыв; дальше первой — строки как с клавиатуры (≤ 9999)
+    let end = a + 4 + len, cut = false;                    // адрес за строкой
+    if (end > to || rd(end - 1) !== 0x0D) {
+      if (num > 0x27) break;                               // номер > 9999 набрать нельзя — это не строка
+      for (end = a + 4; end < to && rd(end) !== 0x0D; end++);
+      if (end >= to) break;
+      end++; cut = true;
+    }
     const text = [];
-    for (let i = 0; i < len - 1; i++) text.push(rd(a + 4 + i));   // без завершающего $0D
-    lines.push({ line: num << 8 | lo, addr: a, len, text: lineText(text) });
-    a += 4 + len;
+    for (let i = 0; i < end - a - 5; i++) text.push(rd(a + 4 + i));   // без завершающего $0D
+    const item = { line, addr: a, len: end - a - 4, text: lineText(text) };
+    if (cut) { item.cut = true; item.declared = len; }
+    lines.push(item);
+    a = end;
   }
   return lines;
 }
