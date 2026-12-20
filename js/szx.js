@@ -1,6 +1,7 @@
-// SZX (Fuse, ZEsarUX, UnaMKED…): подпись ZXST, версия (ст., мл.), код машины, флаги — затем блоки
-// [id:4][длина:u32][данные]. Читаются регистры (Z80R), порты и рамка (SPCR), AY (AY), страницы ОЗУ (RAMP; флаг 1 —
-// сжатие zlib) и создатель (CRTR: старые libspectrum до 0.5.0 писали AF в обратном порядке). Остальные блоки
+// SZX (zx-state: Spectaculator, Fuse/libspectrum, SkoolKit…): подпись ZXST, версия (ст., мл.), код машины, флаги —
+// затем блоки [id:4][длина:u32][данные]. Читаются регистры (Z80R: AF — слово, то есть первым байтом идёт F),
+// порты и рамка (SPCR), AY (AY), страницы ОЗУ (RAMP; флаг 1 — сжатие zlib) и создатель (CRTR: libspectrum до
+// 0.5.0 включительно писала AF в обратном порядке). Остальные блоки
 // (диски, интерфейсы, ПЗУ) пропускаются. Результат — той же формы, что Spectrum.loadZ80 (machine.js), поэтому
 // применяется Spectrum.applyZ80; дополнительно — halted/eiLock/wz (биты флагов Z80R) и такты от прерывания.
 import { T } from './i18n.js';
@@ -39,7 +40,8 @@ export function parseSZX(u8) {
     }
     if (p !== u8.length) throw new Error(T('SZX: оборванный заголовок блока'));
   };
-  // создатель: libspectrum старше 0.5.0 писал AF и AF\' как FA
+  // создатель: libspectrum до 0.5.0 включительно писала AF и AF\' в обратном порядке — A первым; распознаётся
+  // только по её тексту в CRTR (как в libspectrum: «libspectrum: 0.5.0.uname…»), иначе порядок предполагается верным
   each((id, s, len) => {
     if (id !== 'CRTR' || len < 36) return;
     const m = /libspectrum: (\d+)\.(\d+)\.(\d+)/.exec(latin1(u8.subarray(s + 36, s + len)));
@@ -48,7 +50,7 @@ export function parseSZX(u8) {
   each((id, s, len) => {
     if (id === 'Z80R') {
       if (len !== 37) throw new Error(T('SZX: неизвестная длина блока регистров ({0})', (len)));
-      const af = o => (swapAF ? [u8[s + o + 1], u8[s + o]] : [u8[s + o], u8[s + o + 1]]);   // → [A, F]
+      const af = o => (swapAF ? [u8[s + o], u8[s + o + 1]] : [u8[s + o + 1], u8[s + o]]);   // → [A, F]; AF — слово: младший байт F
       [regs.A, regs.F] = af(0);
       [regs.A2, regs.F2] = af(8);
       regs.C = u8[s + 2]; regs.B = u8[s + 3]; regs.E = u8[s + 4]; regs.D = u8[s + 5]; regs.L = u8[s + 6]; regs.H = u8[s + 7];
