@@ -10,6 +10,34 @@ versions follow [Semantic Versioning](https://semver.org/). The Russian version 
 The version is stored in three places and checked by `bash test/run.sh`:
 the `VERSION` file, `js/version.js` (shown in the toolbar and the Help window) and the `## [X.Y.Z]` heading below.
 
+## [1.1.2] — 2026-12-20
+
+A check of the new readers against the files written by other tools — Fuse itself and SkoolKit — found a bug in
+the SZX reader and a blind spot in the PZX reader. The reference files are now part of the tests.
+
+### Fixed
+
+- **SZX: `A`/`F` and `A'`/`F'` were read swapped** — in every `.szx`. In the `Z80R` block `AF` is a word, so `F`
+  goes first; only libspectrum up to 0.5.0 (recognized by the creator line) wrote them the other way round, and
+  the reader had it backwards. Checked against the real files from the Fuse test suite (`empty.szx`, `random.szx`,
+  every kind of chunk) and against a snapshot written by SkoolKit's `tap2sna.py`, which must give the same state as
+  the `.z80` written by the same run.
+- `.szx` is written by Fuse, Spectaculator and SkoolKit; ZEsarUX does not support it (the 1.1.0 notes were wrong).
+
+### Added
+
+- **A `.pzx` recorded at pulse level** (how Fuse writes a tape: everything in `PULS`, no `DATA` blocks) is decoded
+  by the shape of the signal — pilot, two sync pulses, pairs of pulses per bit — into the usual header and data
+  blocks; a block is accepted only when the flag is `$00` or `$FF` and the checksum adds up. Such a recording from
+  the Fuse test suite gives exactly the blocks of its `.tap` twin, and a recording of the example loads with the
+  stock ROM. Very long pulses are shown as pauses.
+- The archive info strings of `PZXT` (the title and «tag: value» pairs) and of the TZX block `0x32` are shown in
+  the block list as a caption instead of «блок TZX 0x32».
+- The `STOP` block of PZX stops the tape, as `0x2A` does in TZX.
+- Tests: with SkoolKit installed and `$ZXDBG_LIBSPECTRUM_TESTS` pointing to the `test/` directory of a
+  [libspectrum](https://github.com/fuse-emulator/libspectrum) clone, the readers are checked against the reference
+  files; CI installs both. Without them these checks are skipped.
+
 ## [1.1.1] — 2026-12-20
 
 ### Fixed
@@ -49,7 +77,7 @@ snapshot and tape formats, the BASIC listing and the code map.
   snapshot (numbers, strings, numeric and string arrays, `FOR` loop counters); «show listing» for a Program or
   array block of a tape and for a TR-DOS BASIC file; a click opens the line in the disassembler; the listing can
   be copied and exported.
-- **SZX snapshots** (Fuse, ZEsarUX): registers, ports, AY, RAM pages including zlib-compressed ones, `HALT`,
+- **SZX snapshots** (Fuse, Spectaculator, SkoolKit): registers, ports, AY, RAM pages including zlib-compressed ones, `HALT`,
   `EI` and `memptr` state; machines 48K, 128K, +2, +2A/+3, Pentagon 128/512/1024, Scorpion.
 - **PZX tapes**: standard blocks (pilot, two sync pulses, two equal pulses per bit) are recognised as header and
   data, so the BASIC listing works; anything else plays as is.
@@ -315,6 +343,7 @@ First public release. Before it the whole code base went through a review; the f
   `mksna.py` is fixed, the snapshot is rebuilt, and the tape test now checks that the example really runs
   both from the tape and from the snapshot.
 
+[1.1.2]: https://github.com/LazyInvestor/zxdbg/releases/tag/v1.1.2
 [1.1.1]: https://github.com/LazyInvestor/zxdbg/releases/tag/v1.1.1
 [1.1.0]: https://github.com/LazyInvestor/zxdbg/releases/tag/v1.1.0
 [1.0.3]: https://github.com/LazyInvestor/zxdbg/releases/tag/v1.0.3

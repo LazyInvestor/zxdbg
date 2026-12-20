@@ -1,7 +1,7 @@
 # zxdbg — ZX Spectrum disassembler and debugger in the browser
 
 [![CI](https://github.com/LazyInvestor/zxdbg/actions/workflows/ci.yml/badge.svg)](https://github.com/LazyInvestor/zxdbg/actions/workflows/ci.yml)
-[![Version](https://img.shields.io/badge/version-1.1.1-blue)](CHANGELOG.md)
+[![Version](https://img.shields.io/badge/version-1.1.2-blue)](CHANGELOG.md)
 [![License: MIT](https://img.shields.io/badge/license-MIT-green)](LICENSE)
 
 **[Русская версия этого файла](README.ru.md)**
@@ -218,7 +218,7 @@ ZX keyboard (hold the buttons with the mouse). This is how `LOAD ""`, `RUN` and 
 
 ## Formats
 
-Opens: `.sna` (48/128K), `.z80` (v1/v2/v3), `.szx` (Fuse, ZEsarUX; zlib-compressed RAM pages too), `.tap`, `.tzx`,
+Opens: `.sna` (48/128K), `.z80` (v1/v2/v3), `.szx` (Fuse, Spectaculator, SkoolKit; zlib-compressed RAM pages too), `.tap`, `.tzx`,
 `.pzx`, `.trd`, `.scl`, `.pok`, `.rom`, `.bin` (into memory at an address), `.sym`, `.lst` (sjasmplus, with
 banks), `.sld`, `.skool` and `.ctl` (SkoolKit), `.ref` (skool2html settings — the pokes are taken from it),
 `.map` (code map), `.zxdbg.json` — the annotation project. Everything can be dropped on the window or taken from
@@ -226,7 +226,9 @@ the file tree («Files and media»: insert a tape or a disk, play, rewind to a b
 everything or one bank), `.skool`, `.ctl`, an HTML disassembly (one self-contained file with a table of contents
 and cross-references), the code map `.map`, `.sym`, the whole project. The tape is read by the stock ROM loader
 through the EAR bit (pilot, sync pulses, pauses, `BREAK`); a `.pzx` written in the standard way is recognised as
-ordinary header and data blocks, so «show listing» works for it too.
+ordinary header and data blocks, so «show listing» works for it too. A `.pzx` recorded at pulse level (how Fuse
+writes a tape) is decoded by the shape of the signal into the same blocks, and the archive info (`PZXT`, TZX
+`0x32`) is shown in the block list.
 
 The **BASIC** window lists the program (`PROG…VARS`) and the variables of the snapshot — numbers, strings,
 numeric and string arrays, `FOR` loop counters — as `snapinfo --basic` does; «show listing» in the tape and disk
@@ -327,6 +329,13 @@ Without ROM images the suite still passes: the tests that need a real ROM (keybo
 take it from `rom/48.rom`, `rom/128.rom`, `$ZXDBG_ROM48`/`$ZXDBG_ROM128` or a ZEsarUX installation, otherwise
 they are skipped. `ZXDBG_NO_ROM=1` forces the synthetic ROM. The fixture binaries are committed, sjasmplus
 is needed only to rebuild them (`test/fixtures/build.sh`).
+
+The format readers are also checked against the files written by the tools themselves, when those are available:
+with SkoolKit installed (`pip install skoolkit`) its `skool2asm`/`skool2html` must accept the export and its
+`write_pzx` and `tap2sna.py` files must read back correctly; with `$ZXDBG_LIBSPECTRUM_TESTS=<dir>` pointing to the
+`test/` directory of a [libspectrum](https://github.com/fuse-emulator/libspectrum) clone, the reader of `.szx` is
+checked against the snapshots Fuse wrote and against every kind of SZX chunk, and the reader of `.pzx` against
+its recordings. Without them these checks are skipped; CI installs both.
 
 Optional, if you have the test vectors:
 

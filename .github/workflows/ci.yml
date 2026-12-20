@@ -18,5 +18,15 @@ jobs:
         with:
           python-version: '3.12'
       # образы ПЗУ в репозитории нет: тесты, которым он нужен, пропускаются сами
+      # эталоны для сверки читателей форматов — сторонние (GPL), в репозиторий не попадают: SkoolKit из PyPI
+      # (skool2asm/skool2html, write_pzx, tap2sna) и тестовые файлы libspectrum — снапшоты, блоки SZX, ленты
+      - name: Reference implementations for format tests (not committed)
+        run: pip install 'skoolkit>=10,<11'
+      - name: libspectrum test files
+        run: |
+          git clone --depth 1 --filter=blob:none --sparse https://github.com/fuse-emulator/libspectrum /tmp/libspectrum
+          git -C /tmp/libspectrum sparse-checkout set test
       - name: Tests (Node + server + i18n + syntax + version)
         run: bash test/run.sh
+        env:
+          ZXDBG_LIBSPECTRUM_TESTS: /tmp/libspectrum/test

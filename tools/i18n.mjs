@@ -261,4 +261,4 @@ else if (cmd === 'gen' || cmd === 'merge') {           // gen — каркас �
   console.log(`ключей ${keys.length}, с переводом ${keys.filter(k => dict[k]).length}` + (bad.length ? '\n' + bad.join('\n') : ''));
   if (bad.length) process.exit(1);
 }
-else { console.log('использование: node tools/i18n.mjs scan|wrap|gen|check'); process.exit(2); }
+else { console.log('использование: node tools/i18n.mjs scan|wrap|gen|merge f.json…|check'); process.exit(2); }
