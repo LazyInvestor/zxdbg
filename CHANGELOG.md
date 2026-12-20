@@ -10,6 +10,38 @@ versions follow [Semantic Versioning](https://semver.org/). The Russian version 
 The version is stored in three places and checked by `bash test/run.sh`:
 the `VERSION` file, `js/version.js` (shown in the toolbar and the Help window) and the `## [X.Y.Z]` heading below.
 
+## [1.2.0] — 2026-12-20
+
+Demos on a disk can be run now: the Beta 128 disk controller is emulated, and the machine can boot from a
+disk under TR-DOS — the TR-DOS ROM itself reads the catalogue and starts the `boot` file.
+
+### Added
+
+- **Booting from a disk.** In the «Files and media» window, on the «Disk» tab: the «Boot from disk» button —
+  a reset with the TR-DOS ROM paged in, then run. From there the real TR-DOS does the work: reads the
+  catalogue, loads and starts the `boot` file (or shows the catalogue and its prompt if there is none).
+  It needs `trdos.rom` and the 48K BASIC ROM; the model is Spectrum 48K, 128K, +2, Pentagon or Scorpion.
+  If something is missing, the button is disabled, and its tooltip and the toast shown after inserting the disk
+  say what exactly.
+- **The Beta 128 controller (WD1793)** — `js/fdc.js`: ports `$1F/$3F/$5F/$7F/$FF`, commands of all four types,
+  the status register with DRQ/INTRQ and the index pulse (once in 10 frames — TR-DOS waits for it), sector
+  read and write, side and drive selection. The disk image is a chain of 256-byte sectors as in `.trd`;
+  a TR-DOS logical track unfolds into a cylinder and a side.
+- **A `.scl` is expanded into a 640K TR-DOS image** — with a catalogue, an information sector and the files
+  laid out in sectors: this is what the controller reads. In the file list the names and parameters are the same.
+- The Spectrum 48K, 128K and +2 models got the controller (Pentagon and Scorpion already declared it in the
+  profile). The disk stays in the drive when the model changes.
+
+### Fixed
+
+- **The TR-DOS ROM window**: the ROM is paged in by an opcode fetch (the M1 cycle), not by any read from
+  $3D00–$3DFF — a data read by `LD A,(NN)` from that range no longer swaps the ROM. The window works with any
+  selected ROM, not only with the «128K editor» — as Fuse does it.
+- TR-DOS calls the 48K BASIC ROM through `RST $20`/DW: on a jump into RAM or the 48K ROM, TR-DOS is unpaged
+  and the call lands on an address in the 48K BASIC. Before, the TR-DOS ROM stayed paged in, and such code went
+  into a recursion with corrupted registers. The slot with the 48K BASIC ROM is selected under TR-DOS (the second
+  one on Pentagon and 128K).
+
 ## [1.1.3] — 2026-12-20
 
 Opening a real `.trd` in the browser surfaced three old bugs at once: the media window did not open, and files were read
@@ -367,6 +399,7 @@ First public release. Before it the whole code base went through a review; the f
   `mksna.py` is fixed, the snapshot is rebuilt, and the tape test now checks that the example really runs
   both from the tape and from the snapshot.
 
+[1.2.0]: https://github.com/LazyInvestor/zxdbg/releases/tag/v1.2.0
 [1.1.3]: https://github.com/LazyInvestor/zxdbg/releases/tag/v1.1.3
 [1.1.2]: https://github.com/LazyInvestor/zxdbg/releases/tag/v1.1.2
 [1.1.1]: https://github.com/LazyInvestor/zxdbg/releases/tag/v1.1.1

@@ -1,7 +1,7 @@
 # zxdbg — ZX Spectrum disassembler and debugger in the browser
 
 [![CI](https://github.com/LazyInvestor/zxdbg/actions/workflows/ci.yml/badge.svg)](https://github.com/LazyInvestor/zxdbg/actions/workflows/ci.yml)
-[![Version](https://img.shields.io/badge/version-1.1.3-blue)](CHANGELOG.md)
+[![Version](https://img.shields.io/badge/version-1.2.0-blue)](CHANGELOG.md)
 [![License: MIT](https://img.shields.io/badge/license-MIT-green)](LICENSE)
 
 **[Русская версия этого файла](README.ru.md)**
@@ -22,6 +22,7 @@ No build step and no dependencies: the only thing you need is Python 3 for the s
 * [Disassembler](#disassembler)
 * [Debugging](#debugging)
 * [Machine screen and keyboard](#machine-screen-and-keyboard)
+* [Booting from a disk](#booting-from-a-disk)
 * [Formats](#formats)
 * [Working with SkoolKit](#working-with-skoolkit)
 * [Annotation project](#annotation-project)
@@ -82,7 +83,7 @@ ROM images are not part of the repository. zxdbg looks for them in the `rom/` fo
 |-----------------|------|--------------------------------------|
 | `rom/48.rom`    | 16K  | Spectrum 48K; ROM 0 of Pentagon and Scorpion; ROM 0 and 2 of +2A/+3 |
 | `rom/128.rom`   | 32K  | Spectrum 128K and +2: two 16K halves — page 0 is the 128K editor, page 1 is 48K BASIC; ROM 1 of Pentagon and Scorpion |
-| `rom/trdos.rom` | 16K  | TR-DOS in the `$3D00` window          |
+| `rom/trdos.rom` | 16K  | TR-DOS 5.03: switched on by the `$3D00` window and by a disk boot |
 | `rom/pentagon.rom` | 32K | Pentagon: its own 128K editor and 48K BASIC (the ZEsarUX file name) |
 | `rom/p2a40.rom` (also `plus3.rom`, `p2a41.rom`, `p2f.rom`, `p2s.rom`) | 64K or 32K | Spectrum +2A/+3: +3 BASIC, +3DOS and its own 48K BASIC |
 | `rom/3dos.rom`, `rom/3basic.rom` | 16K each | Spectrum +2A/+3: separate files instead of the whole image |
@@ -216,13 +217,37 @@ Shift+letter = a keyword, digits and signs as on the PC: `+` → SS+K, `"` → S
 `Esc` = BREAK, `Alt` = Symbol Shift; Ctrl/⌘ stay with the debugger) and the key-icon button is the on-screen
 ZX keyboard (hold the buttons with the mouse). This is how `LOAD ""`, `RUN` and the 128K menu are typed.
 
+## Booting from a disk
+
+Demos and games on a disk start the way they do on a machine with the Beta 128 controller: «Files and media» →
+the **Disk** tab → **Boot from disk**. The machine is reset with the TR-DOS ROM paged in, and from there the
+real TR-DOS does the work: it reads the catalogue and runs the `boot` file, or shows the catalogue and its `R`
+prompt if there is none. The load takes a couple of seconds at full speed; the keys reach the program through
+the keyboard-icon button (see «Machine screen and keyboard»).
+
+What it needs:
+
+* `trdos.rom` next to the other ROMs (in ZEsarUX: `Contents/Resources/trdos.rom`);
+* a model with the controller: Spectrum 48K, 128K, +2, Pentagon or Scorpion — the +2A/+3 has none;
+* the 48K BASIC ROM: TR-DOS calls its routines from its window.
+
+If something is missing, the button is disabled and its tooltip (and the toast shown when the disk is inserted)
+says what exactly. A `.trd` is inserted as is, a `.scl` is expanded into a 640K TR-DOS image with a catalogue —
+the files and their parameters in the list are the same. The disk stays in the drive when the model changes.
+
+Not like the hardware yet: one drive, sector writes stay in memory (the file is not changed), formatting does
+nothing, `.fdi` is not opened. A disk is a convenient entry point for debugging: set a breakpoint on an address
+from the `boot` file and press «Boot from disk». The TR-DOS code is in the disassembler on its own ROM page
+(an address with the `trdos:` prefix, e.g. `trdos:3D8D`): the $3D00–$3DFF window switches this ROM on, and the
+first opcode fetched from RAM switches back to whatever port #7FFD has selected.
+
 ## Formats
 
 Opens: `.sna` (48/128K), `.z80` (v1/v2/v3), `.szx` (Fuse, Spectaculator, SkoolKit; zlib-compressed RAM pages too), `.tap`, `.tzx`,
 `.pzx`, `.trd`, `.scl`, `.pok`, `.rom`, `.bin` (into memory at an address), `.sym`, `.lst` (sjasmplus, with
 banks), `.sld`, `.skool` and `.ctl` (SkoolKit), `.ref` (skool2html settings — the pokes are taken from it),
 `.map` (code map), `.zxdbg.json` — the annotation project. Everything can be dropped on the window or taken from
-the file tree («Files and media»: insert a tape or a disk, play, rewind to a block). Export: assembler (`.asm`,
+the file tree («Files and media»: insert a tape or a disk, play, rewind to a block, boot from a disk). Export: assembler (`.asm`,
 everything or one bank), `.skool`, `.ctl`, an HTML disassembly (one self-contained file with a table of contents
 and cross-references), the code map `.map`, `.sym`, the whole project. The tape is read by the stock ROM loader
 through the EAR bit (pilot, sync pulses, pauses, `BREAK`); a `.pzx` written in the standard way is recognised as
@@ -304,9 +329,9 @@ The model is chosen by the snapshot, as Fuse and ZEsarUX do it: a 48K `.sna` ope
 `.sna` on a 48K model switches to 128K, `.z80` and `.szx` — by their headers. As soon as you pick a model yourself (the
 toolbar or the console command `machine`), snapshots stop changing it.
 
-TR-DOS: the ROM `trdos.rom` is picked up and switched on by the `$3D00` window, but **the disk controller
-(Beta128/FDC) is not emulated** — files from `.trd`/`.scl`/`.fdi` can be copied into memory, booting from a
-disk is not possible.
+TR-DOS: every model except the +2A/+3 has the Beta 128 controller — the ROM `trdos.rom` is switched on by the
+`$3D00` window (on the 48K the window is wider, `$3C00`), and a disk can be booted from
+(see [«Booting from a disk»](#booting-from-a-disk)). Files from `.trd`/`.scl` can also simply be copied into memory.
 
 ## Examples
 
@@ -321,13 +346,13 @@ disk is not possible.
 ## Tests
 
 ```sh
-bash test/run.sh                 # everything: 21 Node test files (incl. fuzzing of the parsers), the server test, i18n check, syntax, version
+bash test/run.sh                 # everything: 22 Node test files (incl. fuzzing of the parsers), the server test, i18n check, syntax, version
 bash test/run.sh debug z80       # selected test files
 ```
 
-Without ROM images the suite still passes: the tests that need a real ROM (keyboard, `LOAD ""`, ROM functions)
-take it from `rom/48.rom`, `rom/128.rom`, `$ZXDBG_ROM48`/`$ZXDBG_ROM128` or a ZEsarUX installation, otherwise
-they are skipped. `ZXDBG_NO_ROM=1` forces the synthetic ROM. The fixture binaries are committed, sjasmplus
+Without ROM images the suite still passes: the tests that need a real ROM (keyboard, `LOAD ""`, ROM functions,
+a disk boot) take it from `rom/48.rom`, `rom/128.rom`, `rom/trdos.rom` (or `$ZXDBG_ROM48`/`$ZXDBG_ROM128`/
+`$ZXDBG_ROMTRDOS`, a ZEsarUX installation), otherwise they are skipped. `ZXDBG_NO_ROM=1` forces the synthetic ROM. The fixture binaries are committed, sjasmplus
 is needed only to rebuild them (`test/fixtures/build.sh`).
 
 The format readers are also checked against the files written by the tools themselves, when those are available:
@@ -355,6 +380,7 @@ completely, except the frame counter, the key debounce and the stack.
 |---|---|
 | `js/z80.js` | Z80 core |
 | `js/machine.js` | the machine: memory, ports, screen, AY, tape, SNA/Z80 |
+| `js/fdc.js` | the Beta 128 disk controller (WD1793) |
 | `js/szx.js` | SZX snapshots |
 | `js/profiles.js` | machine models |
 | `js/disasm.js` | disassembler / assembler |
@@ -390,7 +416,8 @@ Each release gets a `vX.Y.Z` tag.
 
 ## Limitations
 
-* FDC/TR-DOS is not emulated (see above); +3 and Scorpion work on substitute ROMs without the native images.
+* The disk controller is a functional model: one drive, writes are not saved to the file, formatting does
+  nothing, `.fdi` is not opened. +3 and Scorpion work on substitute ROMs without the native images.
 * The AI assistant gives suggestions, not guarantees: check what you accept; batch analysis — up to 60
   functions per run.
 * Timings of Pentagon/Scorpion follow the Fuse/ZEsarUX documentation but were not verified against hardware.
