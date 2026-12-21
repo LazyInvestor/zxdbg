@@ -417,3 +417,45 @@ pre.code { margin: 0; padding: 8px 10px; font-size: var(--font-list); line-heigh
 .vkbd .k.mod { color: var(--accent); }
 .vkbd .k:hover { background: var(--panel3); }
 .vkbd .k.down { background: var(--accent); color: #04191a; border-color: var(--accent); }
+
+/* ---------- мастер открытия файла («подготовка к работе») ---------- */
+#modal-box .wz-steps { display: flex; gap: 6px; margin: 0 0 14px; }
+#modal-box .wz-steps .st { flex: 1; display: flex; align-items: center; gap: 8px; padding: 6px 10px; border-radius: 8px; background: var(--panel2); color: var(--dim); font-size: 12px; }
+#modal-box .wz-steps .st i { flex: none; width: 18px; height: 18px; border-radius: 50%; background: var(--panel3); font-style: normal; font-size: 10.5px; font-weight: 800; text-align: center; line-height: 18px; }
+#modal-box .wz-steps .st.cur { color: var(--text); background: var(--accent-bg); }
+#modal-box .wz-steps .st.cur i { background: var(--accent); color: #04191a; }
+#modal-box .wz-steps .st.done i { background: rgba(61, 220, 132, .18); color: var(--green); }
+#modal-box .wz-cols { display: grid; grid-template-columns: minmax(0, 1fr) minmax(0, 1fr); gap: 18px; align-items: start; }
+@media (max-width: 760px) { #modal-box .wz-cols { grid-template-columns: 1fr; } }
+#modal-box .wz-file { padding: 8px 10px; border: 1px solid var(--border); border-radius: 8px; background: var(--panel2); }
+#modal-box .wz-file-h { display: flex; align-items: center; gap: 8px; flex-wrap: wrap; }
+#modal-box .wz-file-h b { color: var(--text); }
+#modal-box .wz-opt { display: grid; grid-template-columns: auto 1fr; gap: 8px; align-items: start; padding: 4px 0; cursor: pointer; }
+#modal-box .wz-opt > input[type=checkbox], #modal-box .wz-opt > input[type=radio] { margin: 3px 0 0; }
+#modal-box .wz-opt > span { line-height: 24px; }
+#modal-box .wz-list { max-height: 150px; overflow: auto; font-size: 12px; line-height: 1.5; padding: 4px 8px; border-radius: 6px; background: var(--panel2); }
+#modal-box .wz-models { display: flex; flex-direction: column; gap: 6px; max-height: 440px; overflow: auto; padding-right: 2px; }
+#modal-box label.wz-model { display: grid; grid-template-columns: auto minmax(0, 1fr) auto; gap: 2px 10px; align-items: center; padding: 8px 10px; border: 1px solid var(--border); border-radius: 8px; cursor: pointer; }
+#modal-box label.wz-model:hover { background: var(--panel2); }
+#modal-box label.wz-model.sel { border-color: var(--accent); background: var(--accent-bg); }
+#modal-box label.wz-model > input { margin: 3px 0 0; }
+#modal-box .wz-badges { display: flex; flex-wrap: wrap; justify-content: flex-end; gap: 4px; }
+#modal-box .wz-badges .badge { white-space: nowrap; }
+#modal-box .wz-issues { grid-column: 1 / 4; color: var(--red); font-size: 11.5px; }
+#modal-box .wz-prev.err { color: var(--red); }
+#modal-box .wz-ai-opts { display: flex; flex-wrap: wrap; gap: 6px 16px; align-items: center; padding: 4px 0 4px 24px; cursor: pointer; }
+#modal-box .wz-ai-opts label { display: inline-flex; align-items: center; gap: 6px; }
+#modal-box .wz-views { display: flex; flex-wrap: wrap; gap: 6px 16px; }
+#modal-box .wz-views label { display: inline-flex; align-items: center; gap: 6px; cursor: pointer; }
+#modal-box ol.wz-plan { margin: 0; padding: 8px 10px 8px 30px; border-radius: 8px; background: var(--panel2); font-size: 12.5px; line-height: 1.7; }
+#modal-box .wz-run { display: flex; flex-direction: column; gap: 6px; margin: 4px 0; }
+#modal-box .wz-row { display: grid; grid-template-columns: 18px 1fr auto auto; gap: 10px; align-items: center; padding: 7px 10px; border-radius: 8px; background: var(--panel2); }
+#modal-box .wz-row > i { font-style: normal; color: var(--dim); text-align: center; }
+#modal-box .wz-row.run { border: 1px solid var(--border); }
+#modal-box .wz-row.run > i { color: var(--cyan); display: inline-block; animation: wz-spin 1s linear infinite; }
+#modal-box .wz-row.ok > i { color: var(--green); }
+#modal-box .wz-row.err > i, #modal-box .wz-row.err .dim { color: var(--red); }
+#modal-box .wz-row.skip { opacity: .55; }
+@keyframes wz-spin { to { transform: rotate(360deg); } }
+@media (prefers-reduced-motion: reduce) { #modal-box .wz-row.run > i { animation: none; } }
+#modal-box .wz-sum { display: flex; flex-wrap: wrap; gap: 8px 16px; align-items: center; margin-top: 10px; font-size: 12.5px; }

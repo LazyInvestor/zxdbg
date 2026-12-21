@@ -482,6 +482,7 @@ export class Debugger {
     this.resume();
   }
   stepFrame() { if (this.tempBp) this.clearTempBp(); this.stopDetail = null; this.stopMode = { kind: 'frame', frame: this.cpu.frame + 1 }; this.resume(true); }
+  runFrames(n) { if (this.tempBp) this.clearTempBp(); this.stopDetail = null; this.stopMode = { kind: 'frame', frame: this.cpu.frame + Math.max(1, n | 0) }; this.resume(true); }   // N кадров и стоп
   // до строки развёртки в следующем кадре (line — от начала кадра; off — такт внутри строки)
   stepRaster(line, off = 0) {
     if (this.tempBp) this.clearTempBp();

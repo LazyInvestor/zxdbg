@@ -17,6 +17,7 @@ import { PROFILES, PROFILE_ORDER, defaultProfileForSnapshot } from './profiles.j
 import { tapeFromTAP, tapeFromTZX, tapeFromPZX, parseTRD, parseSCL, sclToTrd, detectFormat, describeTapeBlocks } from './formats.js';
 import { parseSZX } from './szx.js';
 import { writeCodeMap } from './codemap.js';
+import { fileGroup, romIdFor } from './openplan.js';
 
 const PM = PAGE - 1;
 const SENT = { __sent: true }, SENT_RUN = { __sent: true, fx: 'run' };   // ответ уже отправлен; второй — машина запущена, worker будит свой квант
@@ -32,6 +33,7 @@ export class Session {
     this.m.autoRender = false;
     this.m.needRender = true;
     this.loadedName = '';
+    this.romRev = 0;                           // счётчик смены набора образов ПЗУ (для кэша доступности по моделям)
     this.autoModel = true;                     // модель выбирается по снимку, пока пользователь не выберет сам
     this.lastAnalysis = null;                 // код/данные последних 4 окон (логические карты)
     this.romDirty = true;                     // переслать страницы ПЗУ в UI
@@ -197,7 +199,49 @@ export class Session {
     try { const k = detectFormat(name, u8); if (k && k !== 'unknown' && k !== 'bin') return k; } catch { /* по расширению */ }
     return KIND_BY_EXT[ext] || null;
   }
-  loadSnapshot(name, u8) {
+  // описание файла для мастера открытия — что в нём известно до загрузки; разборщики те же, что при загрузке
+  peek(name, u8) {
+    const kind = this.kindOf(name, u8) || detectFormat(name, u8) || 'unknown';
+    const r = { name, kind, group: fileGroup(kind), size: u8.length };
+    try {
+      if (kind === 'sna') {
+        const is128 = u8.length > 49179;
+        if (is128) r.pc = u8[49179] | u8[49180] << 8;
+        else { const sp = u8[23] | u8[24] << 8, at = a => { a &= 0xFFFF; return a >= 0x4000 && 27 + a - 0x4000 < u8.length ? u8[27 + a - 0x4000] : 0; }; r.pc = at(sp) | at(sp + 1) << 8; }   // 48K: PC на вершине стека, как в loadSNA
+        r.ramKb = is128 ? 128 : 48; r.modelHint = defaultProfileForSnapshot({ is128 }, null);
+      } else if (kind === 'z80' || kind === 'szx') {
+        const s = kind === 'z80' ? Spectrum.loadZ80(u8) : parseSZX(u8);
+        r.pc = s.regs.PC; r.machine = s.machine; r.ramKb = (PROFILES[s.machine] || {}).ramKb; r.pages = s.pages.length;
+        r.modelHint = defaultProfileForSnapshot({ machine: s.machine }, null);
+      } else if (kind === 'tap' || kind === 'tzx' || kind === 'pzx') {
+        const t = kind === 'tap' ? tapeFromTAP(u8) : kind === 'pzx' ? tapeFromPZX(u8) : tapeFromTZX(u8);
+        const heads = t.blocks.filter(b => b.type === 'header');
+        r.blocks = t.blocks.length; r.totalMs = Math.round(t.blocks.reduce((a, b) => a + (b.ms || 0), 0));
+        r.programs = heads.filter(b => b.typeCode === 0).length;
+        r.headers = heads.slice(0, 16).map(b => ({ index: b.index, typeCode: b.typeCode, name: b.name || '', length: b.length, param1: b.param1, start: b.start }));
+      } else if (kind === 'trd' || kind === 'scl') {
+        const d = kind === 'trd' ? parseTRD(u8) : parseSCL(u8);
+        r.files = d.files.map(f => ({ index: f.index, name: f.name, type: f.type, start: f.start, length: f.length, param1: f.param1 }));
+        r.bootLine = d.bootLine || ''; r.checksumOk = d.checksumOk;
+      } else if (kind === 'rom') r.slot = romIdFor(name, u8);
+    } catch (e) { r.error = e.message; }
+    return r;
+  }
+  // чем заполнены слоты ПЗУ у модели id с теми же образами: чего не хватает, что заменено, есть ли TR-DOS —
+  // для списка моделей в мастере. Текущая машина — как есть; другая — временная Spectrum с теми же образами
+  // (тот же fillRoms), кэш живёт до смены набора образов
+  romStatus(id) {
+    const m = this.m;
+    if (id === m.prof.id) return { missing: m.missingRoms.slice(), standIn: m.standInRoms.slice(), trdos: m.trdosPage >= 0 };
+    if (!this._romStat || this._romStat.rev !== this.romRev) this._romStat = { rev: this.romRev, by: {} };
+    if (!this._romStat.by[id]) {
+      const sm = new Spectrum(id);
+      for (const [k, d] of this.romImgs) sm.setRomImage(k, d);
+      this._romStat.by[id] = { missing: sm.missingRoms.slice(), standIn: sm.standInRoms.slice(), trdos: sm.trdosPage >= 0 };
+    }
+    return this._romStat.by[id];
+  }
+  loadSnapshot(name, u8, model = null) {
     const m = this.m, dbg = this.dbg;
     const kind = this.kindOf(name, u8);
     // модель из снапшота (Z80): другая → переключаем до загрузки памяти
@@ -205,8 +249,10 @@ export class Session {
     // где в 48K-памяти снимка его нет. Как в Fuse/ZEsarUX, модель берётся из снимка, пока пользователь не выберет её сам
     const snap = kind === 'z80' ? Spectrum.loadZ80(u8) : kind === 'szx' ? parseSZX(u8) : null;
     const want = defaultProfileForSnapshot(snap ? { machine: snap.machine } : kind === 'sna' ? { is128: u8.length > 49179 } : null, m.prof.id);
+    // model — выбор мастера открытия: 'auto' — по файлу, только на этот раз; id — модель пользователя (автовыбор выключается)
+    const pick = model === 'auto' ? want : model && PROFILES[model] ? (this.autoModel = false, model) : this.autoModel ? want : null;
     let switched = false;
-    if (this.autoModel && want && want !== m.prof.id) { dbg.setMachine(want); switched = true; }
+    if (pick && pick !== m.prof.id) { dbg.setMachine(pick); switched = true; }
     const info = snap ? m.applyZ80(snap) : m.loadSNA(u8);
     this.loadedName = name;
     dbg.afterLoad();
@@ -356,15 +402,16 @@ export class Session {
         if (msg.lang) setLang(msg.lang);
         this.autoModel = msg.autoModel !== false;             // сохранённый выбор модели в настройках — считаем выбором пользователя
         if (msg.roms) for (const id in msg.roms) if (msg.roms[id] && msg.roms[id].byteLength) { this.romImgs.set(id, u8of(msg.roms[id])); m.setRomImage(id, this.romImgs.get(id)); }
+        this.romRev++;
         dbg.syncRomLabels();                             // метки ПЗУ зависят от того, чем реально заполнены слоты
         if (msg.profile && msg.profile !== m.prof.id) dbg.setMachine(msg.profile);
         m.reset(true); dbg.afterLoad(); dbg.stop('reset');
         this.romDirty = true; this.invalidate(); this.lastAnalysis = null;
         return { hasRom: m.hasRom, profile: this.profileInfo() };
       }
-      case 'rom': { this.romImgs.set(msg.id, u8of(msg.data)); m.setRomImage(msg.id, this.romImgs.get(msg.id)); dbg.syncRomLabels(); this.romDirty = true; this.invalidate(); this.lastAnalysis = null; return { profile: this.profileInfo() }; }
+      case 'rom': { this.romImgs.set(msg.id, u8of(msg.data)); m.setRomImage(msg.id, this.romImgs.get(msg.id)); this.romRev++; dbg.syncRomLabels(); this.romDirty = true; this.invalidate(); this.lastAnalysis = null; return { profile: this.profileInfo() }; }
       case 'machine': {
-        if (msg.model === 'list') return { models: PROFILE_ORDER.map(id => ({ id, ...PROFILES[id], needs: PROFILES[id].roms.map(r => r.id) })) };
+        if (msg.model === 'list') return { models: PROFILE_ORDER.map(id => ({ id, ...PROFILES[id], needs: PROFILES[id].roms.map(r => r.id), ...this.romStatus(id) })) };
         if (msg.model === m.prof.id) return { profile: this.profileInfo() };
         dbg.setMachine(msg.model);                         // неизвестная модель бросит исключение — авто-выбор остаётся
         this.autoModel = false;                            // выбрал пользователь — снимки модель больше не меняют
@@ -378,11 +425,16 @@ export class Session {
         if (msg.name.endsWith('.sym') || this.kindOf(msg.name, u8of(msg.data)) === 'sym') { const n = dbg.symbols.loadSym(msg.text || new TextDecoder().decode(u8of(msg.data))); this.invalidate(); return { n, __fx: 'light' }; }
         if (msg.name.endsWith('.lst') || this.kindOf(msg.name, u8of(msg.data)) === 'lst') { const n = dbg.symbols.loadLst(msg.text || new TextDecoder().decode(u8of(msg.data)), m.mem, m.ramPages); this.invalidate(); return { n, files: dbg.symbols.lstFiles, __fx: 'light' }; }
         const kind = this.kindOf(msg.name, u8of(msg.data));
-        if (kind === 'tap' || kind === 'tzx' || kind === 'pzx') { const r = this.insertTape(msg.name, u8of(msg.data), kind); this.post({ type: 'id', rid: msg.rid, result: r }); this.postState(false); return r.auto ? SENT_RUN : SENT; }
-        if (kind === 'trd' || kind === 'scl') { this.post({ type: 'id', rid: msg.rid, result: this.insertDisk(msg.name, u8of(msg.data), kind) }); this.postState(false); return SENT; }
-        const r = this.loadSnapshot(msg.name, u8of(msg.data));
+        if (kind === 'tap' || kind === 'tzx' || kind === 'pzx') { const r = this.insertTape(msg.name, u8of(msg.data), kind, msg.tapeLoad); this.post({ type: 'id', rid: msg.rid, result: r }); this.postState(false); return r.auto ? SENT_RUN : SENT; }
+        if (kind === 'trd' || kind === 'scl') {
+          const d = this.insertDisk(msg.name, u8of(msg.data), kind);
+          this.post({ type: 'id', rid: msg.rid, result: d });
+          if (msg.boot && !d.disk.bootWhy) { this.bootDisk(); return SENT_RUN; }   // мастер: вставить и сразу загрузиться
+          this.postState(false); return SENT;
+        }
+        const r = this.loadSnapshot(msg.name, u8of(msg.data), msg.model);
         this.afterSnapshot(msg);
-        this.romDirty = true;
+        this.romDirty = true; this.romRev++;
         const tr = [];
         this.post({ type: 'id', rid: msg.rid, result: r }, tr);
         this.stoppedAll();
@@ -423,6 +475,8 @@ export class Session {
       case 'runto': dbg.runTo(msg.page, msg.addr); this.postState(false); return { __fx: 'run' };
       case 'raster': dbg.stepRaster(msg.line, msg.off || 0); this.postState(false); return { __fx: 'run' };
       case 'tbreak': dbg.stepToT(msg.t); this.postState(false); return { __fx: 'run' };
+      case 'runfor': dbg.runFrames(msg.frames); this.postState(false); return { __fx: 'run' };   // прогнать N кадров и остановиться (мастер открытия)
+      case 'peek': return this.peek(msg.name, u8of(msg.data));
       case 'speed': dbg.speed = msg.v === 'max' || msg.v === 0 ? 0 : Math.max(1, +msg.v); return { speed: dbg.speed, __fx: 'light' };
       case 'state': { const { msg: sm, tr } = this.statePayload(!!msg.mem, !!msg.all); if (msg.rid !== undefined) { sm.type = 'id'; sm.rid = msg.rid; sm.result = { ...sm }; delete sm.result.type; delete sm.result.rid; } this.post(sm, tr); return SENT; }
       case 'mem': {                                       // страницы целиком (зеркало UI)
@@ -577,13 +631,19 @@ export class Session {
   // ---------- лента ----------
   // вставить ленту. На свежей машине — ничего не загружено и не запускалось после сброса — сразу грузить её:
   // тот, кто открыл .tap, ждёт программу на экране, а не пустой экран с коротким сообщением
-  insertTape(name, u8, kind) {
+  insertTape(name, u8, kind, wantLoad = undefined) {
     const t = kind === 'tap' ? tapeFromTAP(u8) : kind === 'pzx' ? tapeFromPZX(u8) : tapeFromTZX(u8);
     this.m.tape = t; this.mediaRev++; this.tapeTurbo = false;
-    const texts = describeTapeBlocks(t);
-    this.tapeInfo = { name, kind, blocks: t.blocks.map((b, i) => ({ index: b.index ?? i, type: b.type, typeCode: b.typeCode, name: b.name || '', flag: b.flag, length: b.length, param1: b.param1, param2: b.param2, start: b.start, parityOk: b.parityOk, ms: Math.round(b.ms), text: texts[i] || '' })) };
-    if (!this.loadedName && !this.dbg.running && this.m.cpu.frame === 0 && !this.tapeLoadBlock()) { const r = this.tapeLoad(); delete r.__fx; return { ...r, auto: true }; }
+    this.tapeInfo = { name, kind, blocks: this.tapeBlocks(t) };
+    // грузить сразу? wantLoad — явное решение мастера открытия; без него — только на свежей машине
+    if (wantLoad === undefined ? !this.loadedName && !this.dbg.running && this.m.cpu.frame === 0 : wantLoad) {
+      if (!this.tapeLoadBlock()) { const r = this.tapeLoad(); delete r.__fx; return { ...r, auto: true }; }
+    }
     return { kind, ...this.tapeState() };
+  }
+  tapeBlocks(t) {
+    const texts = describeTapeBlocks(t);
+    return t.blocks.map((b, i) => ({ index: b.index ?? i, type: b.type, typeCode: b.typeCode, name: b.name || '', flag: b.flag, length: b.length, param1: b.param1, param2: b.param2, start: b.start, parityOk: b.parityOk, ms: Math.round(b.ms), text: texts[i] || '' }));
   }
   // можно ли загрузиться с ленты: лента вставлена и есть ПЗУ BASIC — на нём набирается LOAD ""
   tapeLoadBlock() {

@@ -3,7 +3,7 @@
 import { Session, SENT } from '../js/session.js';
 import { T } from '../js/i18n.js';
 import { PAGE } from '../js/consts.js';
-import { ROM128, SNA, SNA48, SYM, sym, HAS_REAL_ROM, skip } from './lib/res.mjs';
+import { ROM48, ROM128, SNA, SNA48, SYM, sym, HAS_REAL_ROM, skip } from './lib/res.mjs';
 const rom = ROM128().buffer;
 const sna = SNA().buffer;
 const symText = SYM();
@@ -269,6 +269,66 @@ ok(Array.isArray(r.lines), `trace: ${r.lines.length} строк`);
   const rsv2 = await call({ type: 'save' });
   ok(rsv2.data && /банки 8–31/.test(rsv2.warning || ''), `save на Pentagon 512K: предупреждение «${rsv2.warning}»`);
   await call({ type: 'machine', model: 's128' });
+}
+// мастер открытия (1.5.0): описание файла (peek), доступность ПЗУ по моделям, явная модель снимка, явное решение
+// по загрузке ленты, прогон N кадров
+{
+  const pk = async (name, data) => { const r = await S.peek(name, data); return r; };
+  let r = await pk('zxtest.sna', SNA());
+  ok(r.kind === 'sna' && r.group === 'snapshot' && r.ramKb === 128 && r.modelHint === null && r.size === SNA().length, `peek sna-128: группа ${r.group}, ОЗУ ${r.ramKb}, модель «${r.modelHint}» (128K/+2/Pentagon по файлу не различить), PC ${hex(r.pc)}`);
+  r = await pk('rainbow.sna', SNA48());
+  ok(r.kind === 'sna' && r.ramKb === 48 && r.modelHint === 's48' && r.pc === 0x8000, `peek sna-48: модель ${r.modelHint}, PC ${hex(r.pc)}`);
+  const D = t => [...t].map(c => c.charCodeAt(0)), NUM = v => [0x0E, 0, 0, v & 255, v >> 8, 0];
+  const body = [0xF4, ...D('16384'), ...NUM(16384), 0x2C, ...D('170'), ...NUM(170)];
+  const prog = [0, 10, (body.length + 1) & 255, (body.length + 1) >> 8, ...body, 0x0D];
+  const name = [...'loadtest'].map(c => c.charCodeAt(0)).concat(Array(2).fill(32));
+  const blk = (flag, d) => { const b = [flag, ...d]; return [b.length + 1 & 255, (b.length + 1) >> 8, ...b, b.reduce((a, x) => a ^ x, 0)]; };
+  const tapU8 = new Uint8Array([...blk(0, [0, ...name, prog.length & 255, prog.length >> 8, 10, 0, prog.length & 255, prog.length >> 8]), ...blk(255, prog)]);
+  r = await pk('loadtest.tap', tapU8);
+  ok(r.kind === 'tap' && r.group === 'tape' && r.blocks === 2 && r.programs === 1 && r.headers[0].name === 'loadtest' && r.headers[0].param1 === 10 && r.headers[0].start === 0, `peek tap: ${r.blocks} блока, программ ${r.programs}, заголовок «${r.headers[0].name}» строка ${r.headers[0].param1}`);
+  const sclBody = [...D('SINCLAIR'), 2, ...[...'boot    '].map(c => c.charCodeAt(0)), 0x42, 10, 0, 5, 0, 1, ...[...'screen  '].map(c => c.charCodeAt(0)), 0x43, 0, 0x40, 0, 8, 8, ...new Uint8Array(256 + 8 * 256).fill(0)];
+  const sclSum = sclBody.reduce((a, x) => a + x, 0) >>> 0;                            // контрольная сумма: 32-битная сумма всего файла, в его конце
+  const scl = new Uint8Array([...sclBody, sclSum & 255, sclSum >> 8 & 255, sclSum >> 16 & 255, sclSum >>> 24]);
+  r = await pk('disk.scl', scl);
+  ok(r.kind === 'scl' && r.group === 'disk' && r.files.length === 2 && r.files[0].name === 'boot' && r.files[0].type === 'B' && r.files[1].start === 0x4000 && r.files[1].length === 8 * 256 && r.checksumOk === true, `peek scl: файлов ${r.files.length}, «${r.files[0].name}» (${r.files[0].type}), второй ${r.files[1].start.toString(16)}/${r.files[1].length}, КС ${r.checksumOk}`);
+  r = await pk('48.rom', ROM48());
+  ok(r.kind === 'rom' && r.group === 'rom' && r.slot === '48' && r.size === ROM48().length, `peek rom: слот «${r.slot}», ${r.size} байт`);
+  r = await pk('code.bin', new Uint8Array(300).fill(0x76));
+  ok(r.kind === 'bin' && r.group === 'bin' && r.size === 300, `peek bin: группа ${r.group}, ${r.size} байт`);
+  r = await pk('labels.sym', new TextEncoder().encode('START EQU $8000'));
+  ok(r.kind === 'sym' && r.group === null, `peek sym: группа ${r.group} — мастеру нечего спрашивать`);
+  r = await call({ type: 'machine', model: 'list' });
+  const by = Object.fromEntries(r.models.map(x => [x.id, x]));
+  ok(r.models.every(x => Array.isArray(x.missing) && Array.isArray(x.standIn) && typeof x.trdos === 'boolean'), `machine list: у каждой модели есть missing, standIn, trdos`);
+  ok(by.s128.missing.length === 0 && by.s48.missing.length === 0 && by.s48.standIn.length === 1 && by.plus3.missing.length === 0 && by.plus3.standIn.length >= 2 && r.models.every(x => !x.trdos), `доступность ПЗУ: 128K цел, 48K — 48K BASIC из заменителя (${by.s48.standIn.join(', ')}), +3 целиком на заменителях (${by.plus3.standIn.join(', ')}), TR-DOS нет ни у кого`);
+  // модель снимка — выбор мастера: 'auto' по файлу на один раз, id — модель пользователя (автовыбор выключается)
+  dbg.pause();
+  r = await call({ type: 'load', name: 'rainbow.sna', data: SNA48().buffer, model: 's48' });
+  ok(r.switched === true && r.profile.id === 's48' && S.autoModel === false, `load с моделью s48: переключилась (${r.switched}), профиль ${r.profile.id}, автовыбор выключен`);
+  r = await call({ type: 'load', name: 'rainbow.sna', data: SNA48().buffer, model: 'auto' });
+  ok(r.switched === false && r.profile.id === 's48' && S.autoModel === false, `load «по файлу» 48K-снимка на 48K: без переключения, автовыбор остаётся выключенным`);
+  r = await call({ type: 'load', name: 'zxtest.sna', data: SNA().buffer });
+  ok(r.switched === false && r.profile.id === 's48', `128K-снимок без указания модели: машина осталась ${r.profile.id} — выбор пользователя не трогается`);
+  r = await call({ type: 'load', name: 'zxtest.sna', data: SNA().buffer, model: 'auto' });
+  ok(r.switched === true && r.profile.id === 's128', `тот же снимок «по файлу»: переключилась на ${r.profile.id}`);
+  // лента: явное «только вставить» не грузит даже на свежей машине, явное «грузить» грузит и на несвежей
+  dbg.pause();
+  r = await call({ type: 'load', name: 'loadtest.tap', data: tapU8.slice().buffer, tapeLoad: false });
+  ok(r.auto === undefined && r.tape && r.tape.playing === false && r.tape.blocks === 2 && r.tape.loadWhy === null, `load ленты «только вставить»: блоков ${r.tape.blocks}, не играет`);
+  r = await call({ type: 'tape', op: 'eject' });
+  r = await call({ type: 'load', name: 'loadtest.tap', data: tapU8.slice().buffer, tapeLoad: true });
+  ok(r.auto === true && dbg.running === true && m.tape.playing === true, `load ленты «грузить»: авто (${r.auto}), машина идёт, лента играет`);
+  dbg.pause();
+  await call({ type: 'tape', op: 'eject' });
+  r = await call({ type: 'load', name: 'zxtest.sna', data: SNA().buffer, sym: symText });
+  dbg.bps.clear(); dbg.rebuildMasks();                                             // от прежних тестов остались брейкпоинты в памяти снимка
+  const f0 = m.cpu.frame;
+  r = await call({ type: 'runfor', frames: 25 });
+  const t0 = Date.now();
+  while (dbg.running && Date.now() - t0 < 3000) dbg.run(Infinity, 50);
+  ok(!dbg.running && m.cpu.frame - f0 === 25 && dbg.reason === 'frame', `runfor 25: ${m.cpu.frame - f0} кадров, остановка «${dbg.reason}»`);
+  await call({ type: 'machine', model: 's128' });
+  r = await call({ type: 'load', name: 'zxtest.sna', data: SNA().buffer, sym: symText });
 }
 // неизвестное сообщение → ошибка
 let threw = false;

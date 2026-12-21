@@ -376,6 +376,7 @@ eq(detectFormat('', enc('|label|L|24576|main|')), 'sld', 'SLD');
 eq(detectFormat('', enc('c 24576 LD A,(HL)\nb 24576 loop\n')), 'ctl', 'ctl');
 eq(detectFormat('', enc('start EQU 0x8000\nmain EQU 0x8010\n')), 'sym', 'SYM');
 eq(detectFormat('', enc('  12  8000  3E 2F    LD A,2F\n')), 'lst', 'LST');
+eq(detectFormat('rainbow.lst', enc(' 1    0000              ; комментарий\n 2    8000  3E 01     ld a,1\n')), 'lst', 'LST по расширению: листинг sjasmplus со строками-комментариями похож на skool');
 eq(detectFormat('', enc('{"format":"zxdbg-annotations/1","items":[]}')), 'zxdbg', 'ZXDBG');
 eq(detectFormat('', new Uint8Array([0x1f, 0x8b, 0, 0])), 'unknown', 'gzip → unknown');
 eq(detectFormat('', new Uint8Array(64).fill(0x55)), 'unknown', 'мусор → unknown');

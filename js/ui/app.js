@@ -13,6 +13,7 @@ import { detectFormat } from '../formats.js';
 import { parseSkool, parseCtl, skoolAnnotations, skoolLost, refToPok } from '../skool.js';
 import { parseCodeMap, codeMapPhys, CODE_MAP_DIALECTS } from '../codemap.js';
 import { Annotations } from '../annotations.js';
+import { groupGen } from '../openplan.js';
 import { VERSION } from '../version.js';
 
 const go = (type, payload = {}) => send(type, payload).catch(e => toast(e.message, 'err'));
@@ -212,6 +213,7 @@ function commands() {
     { label: T('Сброс машины'), key: 'Ctrl+⇧R', on: resetMachine },
     { label: T('NMI (кнопка MAGIC)'), key: 'Ctrl+⇧M', on: () => go('nmi') },
     { label: T('Открыть файлы…'), icon: 'folder-open', key: 'Ctrl+O', on: () => pickFiles() },
+    { label: T('Открыть с параметрами…'), icon: 'wand-sparkles', on: openWithWizard },
     { label: T('Сохранить снимок .sna'), key: 'Ctrl+S', on: () => saveSna().catch(e => toast(e.message, 'err')) },
     { label: T('Сохранить .z80 (все банки)'), key: 'Ctrl+⇧S', on: () => saveZ80(true).catch(e => toast(e.message, 'err')) },
     { label: T('Перейти к адресу…'), key: 'Ctrl+G', on: focusGoto },
@@ -278,6 +280,7 @@ function palette() {
 function fileMenu() {
   return [
     { label: T('Открыть файлы…'), icon: 'folder-open', key: 'Ctrl+O', on: () => pickFiles() },
+    { label: T('Открыть с параметрами…'), icon: 'wand-sparkles', on: openWithWizard },
     { label: T('Загрузить образ ПЗУ…'), icon: 'memory-stick', on: () => pickFiles('.rom') },
     { label: T('Импорт меток / аннотаций…'), icon: 'tag', on: () => pickFiles('.sym,.lst,.sld,.skool,.ctl,.ref,.zxdbg.json,.json') },
     { sep: true },
@@ -335,12 +338,13 @@ function setLayout(name) {
   WM.preset(name);
   toast(T('раскладка: ') + T(PRESETS[name].name) + T(' · перетаскивайте вкладки и разделяйте панели'));
 }
-function pickFiles(accept) {
+function pickFiles(accept, opts = {}) {
   const inp = $('#file-input');
   if (accept) inp.accept = accept; else inp.removeAttribute('accept');
-  inp.onchange = () => { const fs = inp.files; inp.value = ''; if (fs && fs.length) loadFiles(fs, { loadBin: true }); };
+  inp.onchange = () => { const fs = inp.files; inp.value = ''; if (fs && fs.length) loadFiles(fs, { loadBin: true, ...opts }); };   // wizard: true — мастер даже для «больше не спрашивать»
   inp.click();
 }
+const openWithWizard = () => pickFiles(undefined, { wizard: true });
 
 // ==========================================================================================
 // экспорт / импорт
@@ -427,7 +431,7 @@ function exportProject() {
   download(baseName() + '.zxdbg.json', P.ann.toJSON(), 'application/json');
   toast(T('проект экспортирован'), 'ok');
 }
-function importAnnotations(text, name = '') {
+function importAnnotations(text, name = '', kind = '') {
   const t = String(text).trim();
   if (!t) return toast(T('файл пуст'), 'err');
   if (t.startsWith('{')) {
@@ -505,6 +509,10 @@ function settingsModal() {
     row(T('Формат чисел'), hx, T('во всех окнах и при экспорте'));
     chk('showAuto', T('Автоматические метки sub_XXXX / loc_XXXX'), T('для целей call/jp без имени'));
     chk('beam', T('Луч развёртки на экране'), '');
+    chk('openWizard', T('Мастер при открытии файла'), T('снимок, лента, диск, ПЗУ, бинарник: машина, параметры, подготовка к работе; «Открыть с параметрами…» спрашивает всегда'));
+    const skipped = () => Object.keys(settings.openWizardSkip || {}).filter(g => settings.openWizardSkip[g]);
+    if (skipped().length) row(T('«Больше не спрашивать»'), h('button', { type: 'button', text: T('Сбросить ({0})', (skipped().length)), on: { click: e => { settings.openWizardSkip = {}; saveSettings(); e.target.closest('.row2').querySelector('.dim').textContent = T('сброшено — мастер снова спрашивает для всех файлов'); e.target.disabled = true; } } }),
+      T('запомнено для: {0}', (skipped().map(groupGen).join(', '))));
     box.append(h('div.btns', {}, h('button', { type: 'button', text: T('Готово'), on: { click: () => api.close() } })));
   }, true);
 }
@@ -608,8 +616,9 @@ function wireEvents() {
   on('ai-accept', phys => { aiAccept(phys); toast(T('предложение ИИ принято — имя стало меткой')); });
   on('ai-reject', phys => { aiReject(phys); toast(T('предложение ИИ отклонено')); });
   on('open-ai', () => WM.open('ai'));
-  on('ann-import', ({ text, buf, kind, name }) => importAnnotations(text !== undefined ? text : new TextDecoder().decode(buf), name));
+  on('ann-import', ({ text, buf, kind, name }) => importAnnotations(text !== undefined ? text : new TextDecoder().decode(buf), name, kind));
   on('ann-file', ({ buf, text, name, kind }) => { if (kind === 'map') return importCodeMap(buf, name); importAnnotations(text !== undefined ? text : new TextDecoder().decode(buf), name, kind); });
+  on('pok-file', ({ buf }) => { if (WM.ofType('files').length) return; const v = WM.open('files'); if (v) v.loadPok(buf); });   // окно «Файлы» уже открыто — оно само слушает событие
   on('export-asm', ({ pages }) => exportAsm(pages));
   on('export-sym', exportSymFile);
   on('export-codemap', exportCodeMap);
@@ -624,6 +633,7 @@ function wireEvents() {
   on('bin-file', ({ name, buf }) => loadBinToMem(name, new Uint8Array(buf)));
   on('file-menu', ({ path, name, x, y }) => showMenu([
     { label: T('Открыть'), on: () => { const v = WM.ofType('files')[0] || WM.open('files'); if (v) v.openPath(path, name, false); } },
+    { label: T('Открыть с параметрами…'), on: () => { const v = WM.ofType('files')[0] || WM.open('files'); if (v) v.openPath(path, name, false, { wizard: true }); } },
     { label: T('Загрузить как снимок (.sna/.z80/.szx)'), on: () => loadSnapshot({ name, path }).catch(er => toast(er.message, 'err')) },
     { label: T('Импортировать метки / аннотации'), on: () => fetch(fpath(path), { cache: 'no-store' }).then(r => r.text()).then(t => importAnnotations(t, name)).catch(er => toast(er.message, 'err')) },
     { sep: true },

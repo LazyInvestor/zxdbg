@@ -8,6 +8,8 @@ import { PAGE, PAGE_SHIFT, W, H, SR } from '../consts.js';
 import { decode, format, text as disText, hx } from '../disasm.js';
 import { evaluate, splitAddr } from '../expr.js';
 import { detectFormat } from '../formats.js';
+import { fileGroup, wizardWanted, pickWizardItem, romIdFor } from '../openplan.js';
+export { romIdFor, fileGroup };
 import { icon } from './icons.js';
 export { icon };
 
@@ -73,6 +75,7 @@ export const settings = Object.assign({
   showBytes: true, showXrefs: true, showProfile: true, showSrcLine: true, showAuto: true, showLabels: true, hexStyle: '$', fontSize: 12.5, followPc: true, beam: true,
   theme: 'zx', opacity: 1, uiScale: 1, lang: 'ru',
   ai: { provider: 'ollama', model: '', baseUrl: '', key: '' },
+  openWizard: true, openWizardSkip: {},                  // мастер открытия: показывать; по каким группам «больше не спрашивать»
 }, (() => {
   try { return JSON.parse(localStorage.getItem('zxdbg.settings') || '{}'); } catch { return {}; }   // повреждены — настройки по умолчанию
 })());
@@ -427,16 +430,18 @@ export function modal(title, build, wide = false) {
   box.classList.toggle('wide', !!wide);
   box.append(h('h3', { text: title }));
   let onClose = null;
+  delete box.dataset.lock;
   const api = {
-    close: () => { $('#modal').classList.add('hidden'); if (onClose) onClose(); },
+    close: () => { delete box.dataset.lock; $('#modal').classList.add('hidden'); if (onClose) onClose(); },
     onClose: fn => { onClose = fn; },
+    lock: on => { if (on) box.dataset.lock = '1'; else delete box.dataset.lock; },   // пока идёт работа Esc и щелчок по фону окно не закрывают (закрывает сам владелец)
   };
   build(box, api);
   $('#modal').classList.remove('hidden');
-  $('#modal').onclick = e => { if (e.target.id === 'modal') api.close(); };
+  $('#modal').onclick = e => { if (e.target.id === 'modal' && box.dataset.lock !== '1') api.close(); };
   return api;
 }
-export function closeModal() { $('#modal').classList.add('hidden'); }
+export function closeModal() { if ($('#modal-box').dataset.lock === '1') return; $('#modal').classList.add('hidden'); }
 export function prompt2(title, initial, onOk, placeholder = '') {
   return modal(title, (box, api) => {
     const inp = h('input', { type: 'text', value: initial || '', placeholder, style: { width: '100%' }, spellcheck: 'false' });
@@ -460,13 +465,13 @@ export async function loadRomSet(cfg) {
   return roms;
 }
 // загрузить снапшот: data (ArrayBuffer) или path (относительно корня сервера); sym/lst — текст или путь
-export async function loadSnapshot({ name, data = null, path = null, sym = null, lst = null, symPath = null, lstPath = null }) {
+export async function loadSnapshot({ name, data = null, path = null, sym = null, lst = null, symPath = null, lstPath = null, model = null }) {
   const [s, l] = await Promise.all([
     sym !== null ? sym : symPath ? fetchText(fpath(symPath)).catch(() => null) : null,
     lst !== null ? lst : lstPath ? fetchText(fpath(lstPath)).catch(() => null) : null,
   ]);
   const d = data || await fetchBin(fpath(path));
-  const r = await send('load', { name, data: d, sym: s, lst: l }, true);
+  const r = await send('load', { name, data: d, sym: s, lst: l, model }, true);                 // model — выбор мастера: 'auto' или id
   // память и регистры приходят следующим сообщением (state) — ждём его: листинг сопоставляется с памятью
   await Promise.race([new Promise(res => { const off = on('state', () => { off(); res(); }); }), sleep(2000)]);
   await afterLoad(name, path, r, s, l);
@@ -496,68 +501,122 @@ export function siblingCandidates(path) {
   if (stem.includes('_')) add(dir + stem.slice(0, stem.indexOf('_')));
   return out;
 }
-// любые файлы: снапшоты, ленты, диски, символы, листинги, ПЗУ, проекты
-export async function loadFiles(files, opts = {}) {
-  const list = [...files];
-  const rd = f => new Promise((res, rej) => { const fr = new FileReader(); fr.onload = () => res(fr.result); fr.onerror = () => rej(new Error(T('не читается ') + f.name)); fr.readAsArrayBuffer(f); });
-  const txt = async f => new TextDecoder().decode(await rd(f));
-  const kindOf = async f => { const buf = await rd(f); try { return { kind: detectFormat(f.name, new Uint8Array(buf)), buf }; } catch { return { kind: null, buf }; } };
-  try {
-    const items = await Promise.all(list.map(kindOf));
-    const pick = k => items.filter(x => x.kind === k);
-    const snap = pick('sna')[0] || pick('z80')[0] || pick('szx')[0];
-    const symF = pick('sym')[0], lstF = pick('lst')[0];
-    if (snap) {
-      await loadSnapshot({ name: list[items.indexOf(snap)].name, data: snap.buf, sym: symF ? await txt(list[items.indexOf(symF)]) : null, lst: lstF ? await txt(list[items.indexOf(lstF)]) : null });
-    } else {
-      if (symF) { const t = await txt(list[items.indexOf(symF)]); await send('sym', { text: t }); S.symbols.loadSym(t); toast(T('метки загружены')); }
-      if (lstF) { const t = await txt(list[items.indexOf(lstF)]); await send('lst', { text: t }); S.symbols.loadLst(t, S.memFlat(), S.ramPages); toast(T('листинг загружен')); }
+// ---------- открытие файлов ----------
+// элемент выбора: { name, kind, buf | text, url, path }. Путь один для перетаскивания, «Открыть…» и дерева файлов:
+// для снимка, носителя, ПЗУ и бинарника сначала спрашивает мастер (js/ui/wizard.js), остальное открывает сразу
+export const itemText = async it => it.text !== undefined ? it.text : it.buf ? new TextDecoder().decode(it.buf) : fetchText(it.url);
+export const itemBuf = async it => it.buf || fetchBin(it.url);
+const kindOfItem = (name, buf) => { try { return detectFormat(name, new Uint8Array(buf)) || 'unknown'; } catch { return 'unknown'; } };
+
+// шаги открытия — их же по порядку исполняет мастер; quiet — без тостов и без открытия окон носителей (мастер показывает ход сам)
+export async function insertTapeFile(it, o = {}) {
+  const r = await send('load', { name: it.name, data: await itemBuf(it), tapeLoad: o.load }, true);
+  if (r.tape) { S.tape = r.tape; S.tapeInfo = r.tapeInfo; }
+  if (!o.quiet) { tapeToast(r, it.name); emit('media-inserted', { tab: 'tape' }); }
+  return r;
+}
+export async function insertDiskFile(it, o = {}) {
+  const r = await send('load', { name: it.name, data: await itemBuf(it), boot: o.boot === true }, true);
+  if (r.disk) S.disk = r.disk;
+  if (!o.quiet) { diskToast(r, it.name); emit('media-inserted', { tab: 'disk' }); }
+  return r;
+}
+export async function loadRomFile(it, o = {}) {
+  const u8 = new Uint8Array(await itemBuf(it)), slot = o.slot || romIdFor(it.name, u8);
+  await send('rom', { id: slot, data: u8 });
+  S.models = (await send('machine', { model: 'list' })).models || S.models;       // доступность ПЗУ по моделям изменилась
+  if (o.reset) await send('reset');
+  if (!o.quiet) toast(T("ПЗУ: {0} → {1}", (it.name), (slot)));
+  return slot;
+}
+// дождаться состояния, где cond() истинно (сообщения state приходят при остановке и раз в 250 мс на ходу)
+export function waitState(cond, timeoutMs = 15000) {
+  return new Promise(res => {
+    if (cond()) return res(true);
+    const t0 = performance.now(), off = on('state', check);
+    function check() {
+      if (cond() || performance.now() - t0 > timeoutMs) { off(); clearInterval(iv); res(cond()); }
     }
-    for (const x of items) {
-      const f = list[items.indexOf(x)];
-      if (x === snap || x === symF || x === lstF) continue;
-      // лента/диск: окно «Файлы и носители» открывается на соответствующей вкладке — иначе виден только короткий тост
-      if (x.kind === 'tap' || x.kind === 'tzx' || x.kind === 'pzx') { const r = await send('load', { name: f.name, data: x.buf }, true); tapeToast(r, f.name); emit('media-inserted', { tab: 'tape' }); }
-      else if (x.kind === 'trd' || x.kind === 'scl') { const r = await send('load', { name: f.name, data: x.buf }, true); if (r.disk) S.disk = r.disk; diskToast(r, f.name); emit('media-inserted', { tab: 'disk' }); }
-      else if (x.kind === 'rom') { const id = romIdFor(f.name, x.buf); await send('rom', { id, data: x.buf }); toast(T("ПЗУ: {0} → {1}", (f.name), (id))); }
-      else if (x.kind === 'map') emit('ann-file', { name: f.name, kind: 'map', buf: x.buf });
-      else if (x.kind === 'pok') emit('pok-file', { name: f.name, buf: x.buf });
-      else if (x.kind === 'zxdbg' || x.kind === 'skool' || x.kind === 'ctl' || x.kind === 'ref' || x.kind === 'sld') emit('ann-file', { name: f.name, kind: x.kind, buf: x.buf });
-      else if (x.kind === 'bin' && opts.loadBin) emit('bin-file', { name: f.name, buf: x.buf });
+    const iv = setInterval(check, 100);
+  });
+}
+
+// сырой бинарник в память по адресу/банку («$8000», «2:$c000», метка); code — отметить байты как код в проекте.
+// Пишем порциями по 4 КБ, при переходе границы банка — в следующий банк
+export async function loadBinAt(name, u8, v, { code = false, quiet = false } = {}) {
+  const r = resolveAddr(v);
+  if (!r) { toast(T('не понял адрес'), 'err'); return null; }
+  const page = r.page !== null && r.page < S.ramPages ? r.page : S.map[3];
+  let off = r.addr & (PAGE - 1), pos = 0, pg = page;
+  const jobs = [], marks = [];
+  while (pos < u8.length) {
+    const n = Math.min(4096, u8.length - pos, PAGE - off);
+    jobs.push(send('poke', { page: pg, addr: off, bytes: Array.from(u8.subarray(pos, pos + n)) }));
+    for (let j = 0; code && j < n; j++) marks.push((pg << PAGE_SHIFT) | ((off + j) & (PAGE - 1)));
+    pos += n; off = 0; pg = pg + 1 < S.ramPages ? pg + 1 : pg;
+  }
+  await Promise.all(jobs);
+  if (marks.length) { for (const phys of marks) { P.ann.data.delete(phys); P.ann.code.add(phys); } annChanged(); }
+  await refreshState();
+  if (!quiet) toast(T("{0}: {1} байт → {2}:${3}", (name), (u8.length), (pageShort(page)), ((r.addr & (PAGE - 1)).toString(16).padStart(4, '0'))));
+  return { page, addr: r.addr };
+}
+export function loadBinToMem(name, u8) {
+  prompt2(T("Загрузить «{0}» ({1} байт) в память по адресу", (name), (u8.length)), '$' + S.pc.toString(16), v => loadBinAt(name, u8, v), T('$8000, 2:$c000, имя метки'));
+}
+
+// один файл без мастера — как открывали всегда
+export async function applyFile(it, opts = {}) {
+  const k = it.kind;
+  if (k === 'tap' || k === 'tzx' || k === 'pzx') return insertTapeFile(it);
+  if (k === 'trd' || k === 'scl') return insertDiskFile(it);
+  if (k === 'rom') return loadRomFile(it);
+  if (k === 'sym' || k === 'lst') {
+    const t = await itemText(it);
+    if (k === 'sym') { await send('sym', { text: t }); S.symbols.loadSym(t); toast(T('метки загружены')); }
+    else { await send('lst', { text: t }); S.symbols.loadLst(t, S.memFlat(), S.ramPages); toast(T('листинг загружен')); }
+    emit('symbols'); scheduleAnalysis();
+    return;
+  }
+  if (k === 'map' || k === 'zxdbg' || k === 'skool' || k === 'ctl' || k === 'ref' || k === 'sld') return emit('ann-file', { name: it.name, kind: k, ...(it.text !== undefined ? { text: it.text } : { buf: await itemBuf(it) }) });
+  if (k === 'pok') return emit('pok-file', { name: it.name, buf: await itemBuf(it) });
+  if ((k === 'bin' || k === 'unknown') && opts.loadBin !== false) return loadBinToMem(it.name, new Uint8Array(await itemBuf(it)));
+  toast(T('не знаю, что делать с {0}', (it.name)));
+}
+export async function openItems(items, opts = {}) {
+  try {
+    if (!items.length) return;
+    const main = pickWizardItem(items), rest = items.filter(x => x !== main);
+    if (main && wizardWanted(main.kind, settings, opts.wizard)) {
+      const { openWizard } = await import('./wizard.js');
+      const plan = await openWizard(main, { companions: rest });
+      if (!plan) return;                                    // отменили — ничего не тронуто
+      await plan.run();
+      for (const x of rest) if (!plan.used.has(x)) await applyFile(x, opts);
+    } else if (main && main.kind !== 'rom' && main.kind !== 'bin' && main.kind !== 'unknown') {
+      // снимок, лента или диск без мастера: снимок — с попутными .sym/.lst, остальное — как раньше
+      if (fileGroup(main.kind) === 'snapshot') {
+        const symF = rest.find(x => x.kind === 'sym'), lstF = rest.find(x => x.kind === 'lst');
+        await loadSnapshot({ name: main.name, data: await itemBuf(main), path: main.path, sym: symF ? await itemText(symF).catch(() => null) : null, lst: lstF ? await itemText(lstF).catch(() => null) : null });
+        for (const x of rest) if (x !== symF && x !== lstF) await applyFile(x, opts);
+      } else {
+        for (const x of items) await applyFile(x, opts);
+      }
+    } else {
+      for (const x of items) await applyFile(x, opts);
     }
     S.version++; scheduleAnalysis();
   } catch (e) { toast(T('ошибка загрузки: ') + e.message, 'err'); console.error(e); }
 }
-export function romIdFor(name, buf) {
-  const n = name.toLowerCase();
-  if (/trdos|tr-dos|beta/.test(n)) return 'trdos';
-  if (/pentagon|pent(128|agon)?\.rom/.test(n)) return 'pentagon';                       // целый образ Pentagon: редактор 128 + 48K BASIC
-  if (/^(plus3|p2a4\d|p2[fs])\.rom$/.test(n) && buf && buf.length > 2 * PAGE) return 'plus3';   // целый образ +2A/+3 (ZEsarUX p2a40.rom, Fuse plus3.rom)
-  if (/128s|plus2|128\.rom$/.test(n)) return '128s';
-  if (/48/.test(n)) return '48';
-  if (/3dos|plus3dos/.test(n)) return '3dos';
-  if (/3basic|plus3/.test(n)) return '3basic';
-  if (/scorp/.test(n)) return 'scorp-svc';
-  if (/128/.test(n)) return '128';
-  return n.replace(/\.[^.]+$/, '');
+// любые файлы (перетаскивание, «Открыть…»): читаются целиком, тип — по содержимому и расширению
+export async function loadFiles(files, opts = {}) {
+  const rd = f => new Promise((res, rej) => { const fr = new FileReader(); fr.onload = () => res(fr.result); fr.onerror = () => rej(new Error(T('не читается ') + f.name)); fr.readAsArrayBuffer(f); });
+  try {
+    const items = [];
+    for (const f of files) { const buf = await rd(f); items.push({ name: f.name, buf, kind: kindOfItem(f.name, buf) }); }
+    return await openItems(items, opts);
+  } catch (e) { toast(T('ошибка загрузки: ') + e.message, 'err'); console.error(e); }
 }
-
-// сырой бинарник в память: куда — спрашиваем; пишем порциями по 4 КБ, при переходе границы банка — в следующий банк
-export function loadBinToMem(name, u8) {
-  prompt2(T("Загрузить «{0}» ({1} байт) в память по адресу", (name), (u8.length)), '$' + S.pc.toString(16), v => {
-    const r = resolveAddr(v);
-    if (!r) return toast(T('не понял адрес'), 'err');
-    const page = r.page !== null && r.page < S.ramPages ? r.page : S.map[3];
-    let off = r.addr & (PAGE - 1), pos = 0, pg = page;
-    while (pos < u8.length) {
-      const n = Math.min(4096, u8.length - pos, PAGE - off);
-      send('poke', { page: pg, addr: off, bytes: Array.from(u8.subarray(pos, pos + n)) }).catch(e => toast(e.message, 'err'));
-      pos += n; off = 0; pg = pg + 1 < S.ramPages ? pg + 1 : pg;
-    }
-    toast(T("{0}: {1} байт → {2}:${3}", (name), (u8.length), (pageShort(page)), ((r.addr & (PAGE - 1)).toString(16).padStart(4, '0'))));
-  }, T('$8000, 2:$c000, имя метки'));
-}
-
 // ---------- сохранение ----------
 export function download(name, data, type = 'application/octet-stream') {
   const a = document.createElement('a');

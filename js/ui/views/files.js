@@ -1,11 +1,12 @@
 import { T } from '../../i18n.js';
 // Файлы: обозреватель папки проекта, лента (TAP/TZX/PZX), диск (TRD/SCL), савстейты-слоты, POK-читы, ПЗУ.
-import { S, P, settings, h, on, emit, send, hex, clamp, PAGE, toast, prompt2, loadSnapshot, siblingCandidates, download, saveSna, saveZ80, romIdFor, loadBinToMem, scheduleAnalysis , icon, diskToast, tapeToast } from '../core.js';
+import { S, P, settings, h, on, emit, send, hex, clamp, PAGE, toast, prompt2, download, saveSna, saveZ80, scheduleAnalysis, icon, openItems, siblingCandidates, fileGroup } from '../core.js';
 import { detectFormat, parsePOK } from '../../formats.js';
 import { View } from '../view.js';
 import { WM } from '../wm.js';
 
 const furl = p => '/files/' + p.split('/').map(encodeURIComponent).join('/');
+const TEXT_KIND = { sym: 1, lst: 1, zxdbg: 1, skool: 1, ctl: 1, ref: 1, sld: 1 };   // текстовые — сервер отдаёт как есть, бинарные качаем целиком
 const fsize = n => n >= 1048576 ? (n / 1048576).toFixed(1) + T(' МБ') : n >= 1024 ? (n / 1024).toFixed(1) + T(' КБ') : n + T(' Б');
 const ICON = { sna: 'camera', z80: 'camera', szx: 'camera', map: 'route', tap: 'cassette-tape', tzx: 'cassette-tape', pzx: 'cassette-tape', trd: 'disc-3', scl: 'disc-3', sym: 'tag', lst: 'list', pok: 'star', rom: 'memory-stick', zxdbg: 'file-pen', skool: 'file-pen', sld: 'file-pen' };
 const KIND = { dir: 'папка', sna: 'снапшот', z80: 'снапшот', szx: 'снапшот', map: 'карта исполнения', tap: 'лента', tzx: 'лента', pzx: 'лента', trd: 'диск TR-DOS', scl: 'диск TR-DOS', sym: 'метки', lst: 'листинг', pok: 'читы', rom: 'ПЗУ', zxdbg: 'проект zxdbg' };
@@ -74,33 +75,21 @@ export class FilesView extends View {
     }
     this.setFoot(T("<span>папка: <b>/{0}</b></span><span>{1} записей</span>", (escH(this.params.path || '')), (this.tree.length)));
   }
-  async openPath(path, name, shift) {
-    const ext = (name.lastIndexOf('.') >= 0 ? name.slice(name.lastIndexOf('.') + 1) : '').toLowerCase();
+  // открыть из дерева — тот же путь, что у диалога и перетаскивания (core.openItems): снимок, лента, диск, ПЗУ и
+  // бинарник сначала спрашивают мастера; соседние .sym/.lst идут с ним «спутниками» (есть ли они, узнаёт HEAD)
+  async openPath(path, name, shift, opts = {}) {
     try {
-      if (ext === 'sna' || ext === 'z80' || ext === 'szx') {
-        const sib = siblingCandidates(path)[0];
-        await loadSnapshot({ name, path, symPath: sib && sib.symPath, lstPath: sib && sib.lstPath });
-        toast(T("загружен {0}{1}", (name), (sib ? T(' (с соседними .sym/.lst, если есть)') : '')));
-        return;
+      const ext = (name.lastIndexOf('.') >= 0 ? name.slice(name.lastIndexOf('.') + 1) : '').toLowerCase();
+      let item;
+      if (TEXT_KIND[ext]) item = { name, path, url: furl(path), kind: ext };
+      else { const buf = await (await fetch(furl(path), { cache: 'no-store' })).arrayBuffer(); item = { name, path, buf, kind: detectFormat(name, new Uint8Array(buf)) || 'unknown' }; }
+      const companions = [];
+      if (fileGroup(item.kind) === 'snapshot') {
+        const cands = siblingCandidates(path).flatMap(c => [['sym', c.symPath], ['lst', c.lstPath]]);
+        const have = await Promise.all(cands.map(([, p]) => fetch(furl(p), { method: 'HEAD' }).then(r => r.ok).catch(() => false)));
+        cands.forEach(([kind, p], i) => { if (have[i]) companions.push({ name: p.slice(p.lastIndexOf('/') + 1), path: p, url: furl(p), kind }); });
       }
-      if (ext === 'sym' || ext === 'lst' || ext === 'zxdbg' || ext === 'skool' || ext === 'ctl' || ext === 'ref' || ext === 'sld') {
-        const r = await fetch(furl(path), { cache: 'no-store' });
-        if (!r.ok) throw new Error('HTTP ' + r.status);
-        const t = await r.text();
-        if (ext === 'sym') { await send('sym', { text: t }); S.symbols.loadSym(t); emit('symbols'); scheduleAnalysis(); toast(T('метки загружены')); }
-        else if (ext === 'lst') { await send('lst', { text: t }); S.symbols.loadLst(t, S.memFlat(), S.ramPages); emit('symbols'); scheduleAnalysis(); toast(T('листинг загружен')); }
-        else emit('ann-import', { text: t, kind: ext, name });
-        return;
-      }
-      const buf = await (await fetch(furl(path), { cache: 'no-store' })).arrayBuffer();
-      const u8 = new Uint8Array(buf), kind = detectFormat(name, u8);
-      if (kind === 'tap' || kind === 'tzx' || kind === 'pzx') { const r = await send('load', { name, data: buf }, true); this.navigate({ tab: 'tape' }); tapeToast(r, name); }
-      else if (kind === 'trd' || kind === 'scl') { const r = await send('load', { name, data: buf }, true); this.navigate({ tab: 'disk' }); diskToast(r, name); }
-      else if (kind === 'rom') { const id = romIdFor(name, buf); await send('rom', { id, data: buf }); toast(T("ПЗУ: {0} → {1}", (name), (id))); }
-      else if (kind === 'map') emit('ann-file', { name, kind: 'map', buf });
-      else if (kind === 'pok') this.loadPok(buf);
-      else if (kind === 'bin' || kind === 'unknown') loadBinToMem(name, u8);
-      else toast(T('не знаю, что делать с ') + name, 'err');
+      await openItems([item, ...companions], opts);
     } catch (e) { toast(T('не открыл ') + name + ': ' + e.message, 'err'); }
   }
   loadPok(buf) {

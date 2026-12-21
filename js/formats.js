@@ -912,7 +912,8 @@ export function detectFormat(name = '', u8 = null) {
     case 'rom': return 'rom';
     case 'map': return !u8 ? 'map' : (looksLikeCodeMap(u8) ? 'map' : 'unknown');   // карта исполнения; прочие .map (source map, карта символов) — не наши
     case 'bin': case 'zx': return 'bin';
-    case 'sym': case 'lst': case 'skool': case 'ctl': case 'ref': case 'sld': case 'zxdbg':
+    case 'lst': return 'lst';                        // листинг ассемблера: расширение важнее содержания — строки « 5    0000   ; комментарий» похожи на skool
+    case 'sym': case 'skool': case 'ctl': case 'ref': case 'sld': case 'zxdbg':
       return !u8 ? ext : (_sniffText(u8) || ext);
   }
   if (gz) return 'unknown';                       // gzip — не наш формат
