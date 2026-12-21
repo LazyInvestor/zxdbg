@@ -10,6 +10,18 @@ versions follow [Semantic Versioning](https://semver.org/). The Russian version 
 The version is stored in three places and checked by `bash test/run.sh`:
 the `VERSION` file, `js/version.js` (shown in the toolbar and the Help window) and the `## [X.Y.Z]` heading below.
 
+## [1.5.1] — 2026-12-21
+
+A file chosen in the open dialog was thrown away before it was read.
+
+### Fixed
+
+- **Nothing happened on `Ctrl+O`, «Open files…» and «open files» on the start page.** The handler took the list
+  `input.files`, then reset the field to allow choosing the same file again — and in current Chromium that list is
+  live: after the reset it is empty, so loading never started. Drag-and-drop and the file tree were not affected,
+  which is why the 1.5.0 check missed it. Now the list is copied before the field is reset (the same for
+  drag-and-drop).
+
 ## [1.5.0] — 2026-12-21
 
 Opening a file used to work instantly and silently: the snapshot went into a model chosen automatically, the tape
@@ -478,6 +490,7 @@ First public release. Before it the whole code base went through a review; the f
   `mksna.py` is fixed, the snapshot is rebuilt, and the tape test now checks that the example really runs
   both from the tape and from the snapshot.
 
+[1.5.1]: https://github.com/LazyInvestor/zxdbg/releases/tag/v1.5.1
 [1.5.0]: https://github.com/LazyInvestor/zxdbg/releases/tag/v1.5.0
 [1.4.0]: https://github.com/LazyInvestor/zxdbg/releases/tag/v1.4.0
 [1.3.0]: https://github.com/LazyInvestor/zxdbg/releases/tag/v1.3.0

@@ -1,7 +1,7 @@
 # zxdbg — дизасемблер и отладчик ZX Spectrum в браузере
 
 [![CI](https://github.com/LazyInvestor/zxdbg/actions/workflows/ci.yml/badge.svg)](https://github.com/LazyInvestor/zxdbg/actions/workflows/ci.yml)
-[![Версия](https://img.shields.io/badge/version-1.5.0-blue)](CHANGELOG.ru.md)
+[![Версия](https://img.shields.io/badge/version-1.5.1-blue)](CHANGELOG.ru.md)
 [![Лицензия: MIT](https://img.shields.io/badge/license-MIT-green)](LICENSE)
 
 **[English version of this file](README.md)**

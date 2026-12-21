@@ -1,6 +1,6 @@
 {
   "name": "zxdbg",
-  "version": "1.5.0",
+  "version": "1.5.1",
   "description": "ZX Spectrum disassembler and debugger in the browser: Z80 core, reverse debugging, static analysis, AI assistant",
   "type": "module",
   "license": "MIT",
