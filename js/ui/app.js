@@ -341,7 +341,7 @@ function setLayout(name) {
 function pickFiles(accept, opts = {}) {
   const inp = $('#file-input');
   if (accept) inp.accept = accept; else inp.removeAttribute('accept');
-  inp.onchange = () => { const fs = inp.files; inp.value = ''; if (fs && fs.length) loadFiles(fs, { loadBin: true, ...opts }); };   // wizard: true — мастер даже для «больше не спрашивать»
+  inp.onchange = () => { const fs = [...inp.files]; inp.value = ''; if (fs.length) loadFiles(fs, { loadBin: true, ...opts }); };   // список копируем: после очистки поля живой FileList пустеет; wizard: true — мастер даже для «больше не спрашивать»
   inp.click();
 }
 const openWithWizard = () => pickFiles(undefined, { wizard: true });
@@ -580,10 +580,10 @@ function wireDnd() {
   addEventListener('dragover', e => { if (hasFiles(e)) { e.preventDefault(); e.dataTransfer.dropEffect = 'copy'; } });
   addEventListener('dragleave', () => { if (--dragDepth <= 0) { dragDepth = 0; $('#drop-file').classList.add('hidden'); } });
   const inp2 = $('#file-input2');
-  if (inp2) inp2.addEventListener('change', e => { const fs = e.target.files; e.target.value = ''; if (fs && fs.length) loadFiles(fs, { loadBin: true }); });
+  if (inp2) inp2.addEventListener('change', e => { const fs = [...e.target.files]; e.target.value = ''; if (fs.length) loadFiles(fs, { loadBin: true }); });
   addEventListener('drop', e => {
     e.preventDefault(); dragDepth = 0; $('#drop-file').classList.add('hidden');
-    const fs = e.dataTransfer && e.dataTransfer.files;
+    const fs = [...((e.dataTransfer && e.dataTransfer.files) || [])];   // копия: сам список живой и живёт только на время события
     if (fs && fs.length) loadFiles(fs, { loadBin: true });
   });
 }
