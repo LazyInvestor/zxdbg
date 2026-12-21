@@ -1,7 +1,7 @@
 # zxdbg — ZX Spectrum disassembler and debugger in the browser
 
 [![CI](https://github.com/LazyInvestor/zxdbg/actions/workflows/ci.yml/badge.svg)](https://github.com/LazyInvestor/zxdbg/actions/workflows/ci.yml)
-[![Version](https://img.shields.io/badge/version-1.4.0-blue)](CHANGELOG.md)
+[![Version](https://img.shields.io/badge/version-1.5.0-blue)](CHANGELOG.md)
 [![License: MIT](https://img.shields.io/badge/license-MIT-green)](LICENSE)
 
 **[Русская версия этого файла](README.ru.md)**
@@ -17,6 +17,7 @@ No build step and no dependencies: the only thing you need is Python 3 for the s
 ## Contents
 
 * [Quick start](#quick-start)
+* [Opening a file: the preparation wizard](#opening-a-file-the-preparation-wizard)
 * [Interface language](#interface-language)
 * [Windows and layouts](#windows-and-layouts)
 * [Disassembler](#disassembler)
@@ -61,6 +62,8 @@ Options of `run.sh`:
 * `--rom [ID:]file.rom` — add a ROM image (can be repeated), see [Machine models](#machine-models).
 * The port can also be set with `ZXDBG_PORT`. The log is `/tmp/zxdbg-<port>.log`.
 * `Ctrl+O` or drag-and-drop opens files; `?sna=path&sym=path&lst=path` in the URL loads them at start.
+  A snapshot, tape, disk, ROM image or binary first opens the [preparation wizard](#opening-a-file-the-preparation-wizard);
+  a snapshot given to `run.sh` or loaded by a link opens directly.
 * When the snapshot on disk is rebuilt, it reloads by itself.
 
 Or start the server directly:
@@ -99,6 +102,46 @@ Disassembly*, including the editor's workspace variables at `$5B00–$5BFF`. A l
 bytes of the page are the same as in the reference ROM, so no foreign names appear on TR-DOS, +3DOS or a custom
 ROM. The NMI request pages in TR-DOS on the Pentagon (its `$0066` handler shows the TR-DOS menu) and the service
 ROM on the Scorpion, where the request waits for the first opcode fetch from RAM, as on the real machine.
+
+## Opening a file: the preparation wizard
+
+A snapshot, a tape, a disk, a ROM image or a binary file have choices to make — which machine, load or only
+insert, where in memory — and work to do right after loading. Instead of deciding silently, zxdbg asks: dropping
+a file on the window, `Ctrl+O` or a click in the file tree opens the **preparation wizard** in three steps.
+Labels, listings, code maps and projects have nothing to choose, they open as before.
+
+![Preparation wizard, step 1: the file, what to do with it and the machine model](docs/img/wizard-en.png)
+
+**1. File and machine.** The file card tells what is known about the file: PC and the model for a snapshot, blocks
+and headers for a tape, the catalogue for a disk, the slot for a ROM. Next to it — what to do with it: load the
+tape (`LOAD ""` is typed for you) or only insert it; boot from the disk or put one CODE file into memory; which
+neighbouring `.sym`/`.lst` go with the snapshot; the ROM slot and whether to restart the machine; the address and
+the bank for a binary (`$8000`, `2:$c000`, a label name) and whether to treat it as code. On the right — the
+machine model as a list of cards: RAM size, the state of its ROMs («ROM ok», a stand-in, «missing: …»), the disk
+controller. The model that suits the file is selected by default; a model that can't handle the file says so
+under its name.
+
+**2. Preparation** — what to do after loading; the plan on the right is rebuilt as you tick the boxes.
+
+![Step 2: what to do after loading, and the plan](docs/img/wizard-prep-en.png)
+
+* **Disassembly** — code and data, cross-references, functions across all banks, heuristic names (on by default);
+* **Run N frames and stop** — execution gets into the code map, so the analysis sees what really runs; for a tape
+  that loads it is «wait for the end of the tape and stop the machine» instead;
+* **AI** — analyse the functions (the PC bank or all banks, with a limit on the number of requests); off by
+  default and disabled until a model is chosen in the «AI» window;
+* **Open windows** — «Functions» by default, plus the screen, BASIC, the pseudocode of the function at PC, hot spots.
+
+**3. Run.** The plan is executed step by step with the result of each step (PC after the load, the number of
+functions, AI progress); an error stops the rest, «Stop» interrupts a long step, and `Esc` doesn't close the
+window while it runs.
+
+![Step 3: the plan executed](docs/img/wizard-run-en.png)
+
+`Enter` goes to the next step, `Esc` cancels. «Don't ask again for» remembers the answer per file kind (snapshots,
+tapes, disks, ROMs, binaries) — such files then open in one go, as before; **File → Open with options…** (also in
+the command palette and in the context menu of the file tree) shows the wizard regardless, and the Settings have
+the wizard switch and the reset of the remembered answers.
 
 ## Interface language
 
@@ -229,7 +272,8 @@ Demos and games on a disk start the way they do on a machine with the Beta 128 c
 the **Disk** tab → **Boot from disk**. The machine is reset with the TR-DOS ROM paged in, and from there the
 real TR-DOS does the work: it reads the catalogue and runs the `boot` file, or shows the catalogue and its `R`
 prompt if there is none. The load takes a couple of seconds at full speed; the keys reach the program through
-the keyboard-icon button (see «Machine screen and keyboard»).
+the keyboard-icon button (see «Machine screen and keyboard»). The same choice — «boot from the disk» — is one of
+the options of the [preparation wizard](#opening-a-file-the-preparation-wizard) when the disk is opened.
 
 What it needs:
 
@@ -362,7 +406,7 @@ TR-DOS: every model except the +2A/+3 has the Beta 128 controller — the ROM `t
 ## Tests
 
 ```sh
-bash test/run.sh                 # everything: 23 Node test files (incl. fuzzing of the parsers), the server test, i18n check, syntax, version
+bash test/run.sh                 # everything: 24 Node test files (incl. fuzzing of the parsers), the server test, i18n check, syntax, version
 bash test/run.sh debug z80       # selected test files
 ```
 
@@ -409,10 +453,11 @@ completely, except the frame counter, the key debounce and the stack.
 | `js/romfx.js` | register effects of the standard ROM routines |
 | `js/expr.js` | expressions (console, assembler, breakpoint conditions) |
 | `js/debug.js` | debugger engine |
+| `js/openplan.js` | the preparation wizard without DOM: file kinds, the default model, the plan of actions |
 | `js/session.js` | all the worker logic (tested in Node) |
 | `js/worker.js` | the protocol |
 | `js/i18n.js`, `js/lang/en.js` | interface languages |
-| `js/ui/` | `wm.js` window manager, `icons.js` Lucide icons, `views/*` the views, `ai.js`, `app.js` the entry point |
+| `js/ui/` | `wm.js` window manager, `icons.js` Lucide icons, `views/*` the views, `ai.js`, `wizard.js` the preparation wizard, `app.js` the entry point |
 | `server.py` | static server + `/api/*` |
 | `tools/i18n.mjs` | the translation dictionary tool |
 | `test/` | tests and the fixture |

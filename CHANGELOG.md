@@ -10,6 +10,38 @@ versions follow [Semantic Versioning](https://semver.org/). The Russian version 
 The version is stored in three places and checked by `bash test/run.sh`:
 the `VERSION` file, `js/version.js` (shown in the toolbar and the Help window) and the `## [X.Y.Z]` heading below.
 
+## [1.5.0] — 2026-12-21
+
+Opening a file used to work instantly and silently: the snapshot went into a model chosen automatically, the tape
+was inserted and loaded at once, a binary only asked for an address. Now the machine files open through the
+**preparation wizard** — the file, the machine, what to do after loading, and the plan is executed in front of you.
+
+### Added
+
+- **Preparation wizard** (`js/ui/wizard.js`; the logic without DOM — `js/openplan.js`). A snapshot, tape, disk, ROM
+  image or binary dropped on the window, opened with `Ctrl+O` or clicked in the file tree asks three questions.
+  *File and machine*: what is known about the file (PC and the model of a snapshot, blocks and headers of a tape,
+  the catalogue of a disk, the slot of a ROM), what to do with it — load the tape or only insert it, boot from the
+  disk or put a CODE file into memory, which neighbouring `.sym`/`.lst` go with the snapshot, the address and the
+  bank for a binary and whether to treat it as code — and the machine model as a list of cards with its RAM and
+  the state of its ROMs. *Preparation*: disassembly, running N frames (or waiting for the end of the tape), the AI
+  analysis of functions with a limit on the number of requests — off by default and disabled until a model is
+  chosen — and which windows to open. *Run*: the plan step by step with the result of each step. The plan is shown
+  before it runs and is rebuilt as the boxes are ticked.
+- **«Don't ask again for»** per file kind; **File → Open with options…** (also in the command palette and in the
+  context menu of the file tree) shows the wizard regardless of the remembered answers; the Settings have the wizard
+  switch and the reset of the remembered answers.
+- The worker learned **`peek`** (what is in a file without loading it), the list of models reports **missing and
+  stand-in ROMs** for every model, `load` takes an explicit **`model`**, `tapeLoad` and `boot`, and **`runfor`** runs
+  a given number of frames and stops.
+
+### Fixed
+
+- **A `.lst` file was taken for a skool file**: listings with comment-only lines (` 5    0000   ; comment`) match
+  the skool heuristic. Now the `.lst` extension wins, and the listing goes with the snapshot as it should.
+- **Import of `.skool`/`.ctl`/`.ref` by drag-and-drop and from the file tree** failed with a `ReferenceError`: the
+  importer read an undeclared `kind`. The kind is passed again, so a `.ref` file gives its POKEs.
+
 ## [1.4.0] — 2026-12-21
 
 Opening a `.tap` used to only insert the tape — a toast, the tape view and nothing else. Now the tape loads.
@@ -446,6 +478,7 @@ First public release. Before it the whole code base went through a review; the f
   `mksna.py` is fixed, the snapshot is rebuilt, and the tape test now checks that the example really runs
   both from the tape and from the snapshot.
 
+[1.5.0]: https://github.com/LazyInvestor/zxdbg/releases/tag/v1.5.0
 [1.4.0]: https://github.com/LazyInvestor/zxdbg/releases/tag/v1.4.0
 [1.3.0]: https://github.com/LazyInvestor/zxdbg/releases/tag/v1.3.0
 [1.2.0]: https://github.com/LazyInvestor/zxdbg/releases/tag/v1.2.0
