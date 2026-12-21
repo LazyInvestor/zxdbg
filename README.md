@@ -1,7 +1,7 @@
 # zxdbg — ZX Spectrum disassembler and debugger in the browser
 
 [![CI](https://github.com/LazyInvestor/zxdbg/actions/workflows/ci.yml/badge.svg)](https://github.com/LazyInvestor/zxdbg/actions/workflows/ci.yml)
-[![Version](https://img.shields.io/badge/version-1.3.0-blue)](CHANGELOG.md)
+[![Version](https://img.shields.io/badge/version-1.4.0-blue)](CHANGELOG.md)
 [![License: MIT](https://img.shields.io/badge/license-MIT-green)](LICENSE)
 
 **[Русская версия этого файла](README.ru.md)**
@@ -253,13 +253,23 @@ Opens: `.sna` (48/128K), `.z80` (v1/v2/v3), `.szx` (Fuse, Spectaculator, SkoolKi
 `.pzx`, `.trd`, `.scl`, `.pok`, `.rom`, `.bin` (into memory at an address), `.sym`, `.lst` (sjasmplus, with
 banks), `.sld`, `.skool` and `.ctl` (SkoolKit), `.ref` (skool2html settings — the pokes are taken from it),
 `.map` (code map), `.zxdbg.json` — the annotation project. Everything can be dropped on the window or taken from
-the file tree («Files and media»: insert a tape or a disk, play, rewind to a block, boot from a disk). Export: assembler (`.asm`,
+the file tree («Files and media»: insert a tape or a disk, play, rewind to a block, load from a tape, boot from a disk). Export: assembler (`.asm`,
 everything or one bank), `.skool`, `.ctl`, an HTML disassembly (one self-contained file with a table of contents
 and cross-references), the code map `.map`, `.sym`, the whole project. The tape is read by the stock ROM loader
 through the EAR bit (pilot, sync pulses, pauses, `BREAK`); a `.pzx` written in the standard way is recognised as
 ordinary header and data blocks, so «show listing» works for it too. A `.pzx` recorded at pulse level (how Fuse
 writes a tape) is decoded by the shape of the signal into the same blocks, and the archive info (`PZXT`, TZX
 `0x32`) is shown in the block list.
+
+**Opening a tape loads it.** On a fresh machine — no snapshot yet, nothing has run — a `.tap`/`.tzx`/`.pzx` that was
+dropped on the window or opened through the menu starts loading by itself: the machine is reset, `LOAD ""` is typed on
+the emulated keyboard (`J`, `SS+P`, `SS+P`, `Enter` on 48K; on 128K the boot menu already highlights «Tape Loader»,
+so `Enter` is enough) and the tape plays from the start. A program saved with a start line runs by itself, as the ROM
+does it. While the tape plays the emulation ignores the speed setting: a 17-minute tape takes about twenty seconds;
+the status bar shows `⏩` by the tape and «MAX», the tape view counts blocks. When the tape ends or is stopped, the
+chosen speed returns. On a machine that has already run, opening a tape only inserts it — the «`LOAD ""`» button in
+the tape view does the same from any state (with a reset). Loading needs a real BASIC ROM; if the model has none, the
+button says so. To interrupt: «Stop» in the tape view or `BREAK`.
 
 The **BASIC** window lists the program (`PROG…VARS`) and the variables of the snapshot — numbers, strings,
 numeric and string arrays, `FOR` loop counters — as `snapinfo --basic` does; «show listing» in the tape and disk

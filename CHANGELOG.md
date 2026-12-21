@@ -10,6 +10,30 @@ versions follow [Semantic Versioning](https://semver.org/). The Russian version 
 The version is stored in three places and checked by `bash test/run.sh`:
 the `VERSION` file, `js/version.js` (shown in the toolbar and the Help window) and the `## [X.Y.Z]` heading below.
 
+## [1.4.0] — 2026-12-21
+
+Opening a `.tap` used to only insert the tape — a toast, the tape view and nothing else. Now the tape loads.
+
+### Added
+
+- **Opening a tape loads it.** On a fresh machine a `.tap`/`.tzx`/`.pzx` that was dropped on the window or opened
+  through the menu starts loading by itself: the machine is reset, `LOAD ""` is typed on the emulated keyboard (on
+  128K the boot menu already highlights «Tape Loader» — `Enter` is enough), the tape plays from the start. A program
+  saved with a start line runs by itself, as the ROM does it.
+- **The `LOAD ""` button** in the tape view — for a machine that has already run: the same from any state, with a
+  reset. The toast after inserting a tape says what to press, or why it can't be done (the model has no BASIC ROM).
+- **Loading at maximum speed.** While the tape plays, the emulation ignores the speed setting: a 17-minute tape
+  takes about twenty seconds. The status bar shows `⏩` by the tape and «MAX»; when the tape ends or is stopped, the
+  chosen speed returns (a line in the console). Breakpoints keep working during the load.
+
+### Fixed
+
+- **Jump arrows in the disassembler**: with PC on a `DJNZ` the arrows took a condition from a table that has no
+  `djnz` entry — an «Uncaught TypeError» toast on every such frame. Now `DJNZ` is skipped there, as in the listing
+  line itself.
+- **Tape position** in the tape view is counted from the start of the tape. It used to include the machine time at
+  which the tape was started, so after a load the position was greater than the length (1058 of 1053 s).
+
 ## [1.3.0] — 2026-12-20
 
 The disassembler toolbar got a «go to address» field — next to the window selectors, right where the memory map is
@@ -422,6 +446,7 @@ First public release. Before it the whole code base went through a review; the f
   `mksna.py` is fixed, the snapshot is rebuilt, and the tape test now checks that the example really runs
   both from the tape and from the snapshot.
 
+[1.4.0]: https://github.com/LazyInvestor/zxdbg/releases/tag/v1.4.0
 [1.3.0]: https://github.com/LazyInvestor/zxdbg/releases/tag/v1.3.0
 [1.2.0]: https://github.com/LazyInvestor/zxdbg/releases/tag/v1.2.0
 [1.1.3]: https://github.com/LazyInvestor/zxdbg/releases/tag/v1.1.3
