@@ -161,10 +161,10 @@ function updateStatus(force) {
     ui.pill.title = T('Причина остановки: ') + txt + (S.detail ? ' — ' + S.detail : '');
   }
   ui.sbPc.innerHTML = S.regs ? `PC <b>${hex(S.pc)}</b> <span class="dim">${pageName(S.page)} · ${physName(S.pcPhys)}</span>` : T('программа не загружена');
-  ui.sbT.innerHTML = T("T <b>{0}</b> · кадр <b>{1}</b>{2}", (padN(S.t, 5)), (padN(S.frame, 7)), (S.speed ? '' : ' · MAX'));
+  ui.sbT.innerHTML = T("T <b>{0}</b> · кадр <b>{1}</b>{2}", (padN(S.t, 5)), (padN(S.frame, 7)), (S.speed && !(S.tape && S.tape.fast) ? '' : ' · MAX'));   // MAX — и пока грузится лента
   ui.sbMap.innerHTML = `7FFD <b>${hex(S.port7ffd, 2)}</b>${S.profile && (S.profile.paging === 'plus3' || S.profile.paging === 'scorpion') ? ` · 1FFD <b>${hex(S.port1ffd, 2)}</b>` : ''}`;
   let media = '';
-  if (S.tape) media += T("лента <b>{0}</b>{1} {2}/{3} · ", (escH((S.tapeInfo && S.tapeInfo.name) || S.tape.name || '')), (S.tape.playing ? ' ▶' : ''), ((S.tape.block ?? 0) + 1), (S.tape.blocks ?? '?'));
+  if (S.tape) media += T("лента <b>{0}</b>{1} {2}/{3} · ", (escH((S.tapeInfo && S.tapeInfo.name) || S.tape.name || '')), (S.tape.playing ? (S.tape.fast ? ' ⏩' : ' ▶') : ''), ((S.tape.block ?? 0) + 1), (S.tape.blocks ?? '?'));
   if (S.disk) media += T("диск <b>{0}</b> {1} ф. · ", (escH(S.disk.name)), (S.disk.files.length));
   const used = (S.slots || []).filter(Boolean).length;
   if (used) media += T("слоты <b>{0}</b> · ", (used));

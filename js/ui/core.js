@@ -403,6 +403,12 @@ document.addEventListener('pointerdown', e => { if (menuEl && !menuEl.contains(e
 document.addEventListener('pointermove', () => hideTip(), { passive: true });
 addEventListener('blur', hideMenu);
 
+// вставленная лента: на свежей машине она уже грузится (LOAD "" набран); иначе — как запустить, кнопкой в окне носителей,
+// или почему нельзя (нет ПЗУ BASIC)
+export function tapeToast(r, name) {
+  if (r.tapeInfo) S.tapeInfo = r.tapeInfo;
+  toast(T("лента: {0}, блоков {1}", (name), (r.tapeInfo ? r.tapeInfo.blocks.length : '?')) + ' · ' + (r.auto ? T('LOAD "" — грузится на максимальной скорости') : (r.tape && r.tape.loadWhy) || T('запуск — кнопка «LOAD ""»')));
+}
 // вставленный диск: файлы посчитаны; как его запустить — кнопкой в окне диска, или почему нельзя (нет контроллера/ПЗУ)
 export function diskToast(r, name) {
   const d = r.disk;
@@ -511,7 +517,7 @@ export async function loadFiles(files, opts = {}) {
       const f = list[items.indexOf(x)];
       if (x === snap || x === symF || x === lstF) continue;
       // лента/диск: окно «Файлы и носители» открывается на соответствующей вкладке — иначе виден только короткий тост
-      if (x.kind === 'tap' || x.kind === 'tzx' || x.kind === 'pzx') { const r = await send('load', { name: f.name, data: x.buf }, true); if (r.tapeInfo) S.tapeInfo = r.tapeInfo; toast(T("лента: {0}, блоков {1}", (f.name), (r.tapeInfo.blocks.length))); emit('media-inserted', { tab: 'tape' }); }
+      if (x.kind === 'tap' || x.kind === 'tzx' || x.kind === 'pzx') { const r = await send('load', { name: f.name, data: x.buf }, true); tapeToast(r, f.name); emit('media-inserted', { tab: 'tape' }); }
       else if (x.kind === 'trd' || x.kind === 'scl') { const r = await send('load', { name: f.name, data: x.buf }, true); if (r.disk) S.disk = r.disk; diskToast(r, f.name); emit('media-inserted', { tab: 'disk' }); }
       else if (x.kind === 'rom') { const id = romIdFor(f.name, x.buf); await send('rom', { id, data: x.buf }); toast(T("ПЗУ: {0} → {1}", (f.name), (id))); }
       else if (x.kind === 'map') emit('ann-file', { name: f.name, kind: 'map', buf: x.buf });

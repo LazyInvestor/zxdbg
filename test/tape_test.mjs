@@ -126,5 +126,47 @@ loadFlow(tapeFromPZX(recordingPzx(tapTape).u8), 'PZX (запись)');
   check(inLoop && borders.size === 8 && attrs.size === 8, `rainbow.sna: 300 кадров — PC $${s2.cpu.pc.toString(16)}, рамок ${borders.size}, атрибутов ${attrs.size}`);
   console.log(`rainbow.sna: PC=$${info.pc.toString(16)}, за 300 кадров рамок ${borders.size}, атрибутов ${attrs.size}, PC в главном цикле: ${inLoop}`);
 }
+// ---- загрузка с ленты одной командой (session.js): на свежей машине открытие .tap само сбрасывает машину, набирает
+// LOAD "" клавиатурой и грузит без ограничения темпа; на 128K в стартовом меню хватает Enter. Программа — одна строка
+// «10 POKE 16384,170» с автозапуском: после загрузки в экранном ОЗУ остаётся 170
+if (REAL_ROM_PATH[48]) {
+  const { Session } = await import('../js/session.js');
+  const D = t => [...t].map(c => c.charCodeAt(0)), NUM = v => [0x0E, 0, 0, v & 255, v >> 8, 0];
+  const body = [0xF4, ...D('16384'), ...NUM(16384), 0x2C, ...D('170'), ...NUM(170)];
+  const prog = [0, 10, (body.length + 1) & 255, (body.length + 1) >> 8, ...body, 0x0D, 0x80];
+  const name = [...'loadtest'].map(c => c.charCodeAt(0)).concat(Array(10 - 8).fill(32));
+  const blk = (flag, d) => { const b = [flag, ...d]; return [b.length + 1 & 255, (b.length + 1) >> 8, ...b, b.reduce((a, x) => a ^ x, 0)]; };
+  const head = [0, ...name, prog.length & 255, prog.length >> 8, 10, 0, prog.length & 255, prog.length >> 8];
+  const tape = new Uint8Array([...blk(0, head), ...blk(255, prog)]);
+  const rom128 = REAL_ROM_PATH[128] ? new Uint8Array(fs.readFileSync(REAL_ROM_PATH[128])) : null;
+  for (const prof of rom128 ? ['s48', 's128'] : ['s48']) {
+    const msgs = [];
+    const S = new Session((m, tr) => msgs.push(tr && tr.length ? structuredClone(m, { transfer: tr }) : m));   // перенесённые буферы отсоединяются у отправителя — клонируем, как worker
+    await S.dispatch({ rid: 1, type: 'init', roms: { 48: rom.slice().buffer, ...(rom128 ? { 128: rom128.slice().buffer } : {}) }, profile: prof, autoModel: false });
+    msgs.length = 0;
+    const fx = await S.dispatch({ rid: 2, type: 'load', name: 'loadtest.tap', data: tape.slice().buffer });
+    const r = msgs.find(x => x && x.type === 'id')?.result;
+    check(fx === 'run' && r && r.auto === true && r.tape.fast === true && r.tape.playing && S.dbg.running && fx === 'run', `${prof}: открытие .tap на свежей машине — LOAD "" набран, лента играет, машина идёт (эффект ${fx})`);
+    const t0 = Date.now();
+    let sawFast = false;
+    while (S.tapeFast() && Date.now() - t0 < 20000) { sawFast = sawFast || S.dbg.fast; S.dbg.run(Infinity, 10); }
+    check(sawFast && !S.dbg.fast && S.dbg.snaps.length === 0, `${prof}: пока лента играла — бег без журнала и снапшотов (dbg.fast), после конца ленты журнал снова пишется`);
+    const j0 = S.dbg.jcount;
+    for (let i = 0; i < 40; i++) S.dbg.run(Infinity, 2);
+    check(S.dbg.jcount > j0, `${prof}: после ленты журнал пишется (${S.dbg.jcount} инструкций)`);
+    const poke = S.m.mem[5 * 16384], lines = S.m.cpu.bus.rd(0x5C53) | S.m.cpu.bus.rd(0x5C54) << 8;
+    check(poke === 170 && S.tapeTurbo === false && S.tapeFast() === false, `${prof}: программа загрузилась и выполнилась — POKE оставил ${poke} в $4000 (PROG $${lines.toString(16)}), темп вернулся к прежнему`);
+    // не свежая машина (после загрузки что-то уже выполнялось): вставка ленты больше не грузит сама — кнопкой
+    msgs.length = 0;
+    await S.dispatch({ rid: 3, type: 'tape', op: 'eject' });
+    await S.dispatch({ rid: 4, type: 'load', name: 'loadtest.tap', data: tape.slice().buffer });
+    const r2 = msgs.filter(x => x && x.type === 'id').pop()?.result;
+    check(r2 && r2.auto === undefined && r2.tape && r2.tape.fast === false && !r2.tape.playing && r2.tape.loadWhy === null, `${prof}: не свежая машина — лента только вставлена (loadWhy: ${r2 && r2.tape.loadWhy})`);
+    msgs.length = 0;
+    const fx2 = await S.dispatch({ rid: 5, type: 'tape', op: 'load' });
+    const r3 = msgs.find(x => x && x.type === 'id')?.result;
+    check(fx2 === 'run' && r3 && r3.tape.fast === true && S.dbg.running, `${prof}: команда «загрузиться с ленты» — снова LOAD "" и ход`);
+  }
+} else skip('настоящего 48.rom нет — загрузка с ленты одной командой не проверяется');
 console.log(`tape: ${ok} ok, ${bad} bad`);
 process.exit(bad ? 1 : 0);

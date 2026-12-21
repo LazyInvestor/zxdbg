@@ -24,14 +24,15 @@ function frameMsg(force) {
 function tick() {
   timer = null;
   if (!dbg.running) { S.stoppedAll(); lastTick = 0; credit = 0; return; }   // успели остановиться (шаг, пауза) до кванта
+  const fast = S.tapeFast();                // загрузка с ленты: пока лента играет, темп не ограничен
   const now = performance.now();
   const dt = lastTick ? Math.min(100, now - lastTick) : 0;
   lastTick = now;
-  if (dbg.speed > 0) {
+  if (dbg.speed > 0 && !fast) {
     credit += dt * dbg.speed / 2000;        // кадров за это время (кадр = 20 мс)
     if (credit < 1) { schedule(); return; }
   }
-  dbg.run(dbg.speed > 0 ? Math.floor(credit) : Infinity, SLICE_MS);
+  dbg.run(fast || dbg.speed <= 0 ? Infinity : Math.floor(credit), SLICE_MS);
   if (dbg.speed > 0) credit = Math.min(credit - Math.floor(credit), 2);
   S.flushConsole();
   frameMsg(false);
@@ -41,7 +42,7 @@ function tick() {
 }
 function schedule() {
   if (timer !== null || !dbg.running) return;
-  const wait = dbg.speed > 0 ? Math.max(0, Math.min(50, (1 - credit) * 2000 / dbg.speed)) : 0;
+  const wait = dbg.speed > 0 && !S.tapeFast() ? Math.max(0, Math.min(50, (1 - credit) * 2000 / dbg.speed)) : 0;
   timer = setTimeout(tick, wait);
 }
 function wake() {

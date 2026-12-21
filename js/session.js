@@ -19,7 +19,7 @@ import { parseSZX } from './szx.js';
 import { writeCodeMap } from './codemap.js';
 
 const PM = PAGE - 1;
-const SENT = { __sent: true };
+const SENT = { __sent: true }, SENT_RUN = { __sent: true, fx: 'run' };   // ответ уже отправлен; второй — машина запущена, worker будит свой квант
 const KIND_BY_EXT = { sna: 'sna', z80: 'z80', szx: 'szx', sym: 'sym', lst: 'lst', tap: 'tap', tzx: 'tzx', pzx: 'pzx', trd: 'trd', scl: 'scl', pok: 'pok', rom: 'rom', zxdbg: 'ann', skool: 'skool', ctl: 'ctl', ref: 'ref' };
 const u8of = d => d instanceof Uint8Array ? d : new Uint8Array(d || 0);
 
@@ -36,6 +36,7 @@ export class Session {
     this.lastAnalysis = null;                 // код/данные последних 4 окон (логические карты)
     this.romDirty = true;                     // переслать страницы ПЗУ в UI
     this.mediaRev = 1; this._mediaSent = 0;   // версия «лента/диск»: описание пересылается в UI только при изменении
+    this.tapeTurbo = false;                  // загрузка с ленты идёт без ограничения темпа, пока лента играет
     this._prog = null;
     this._code = new Map();                   // страница → карта кода (для страниц вне текущей карты)
     this._cdata = new Map();                  // страница → карта данных (для страниц вне текущей карты)
@@ -107,6 +108,7 @@ export class Session {
   flushConsole() { if (!this.dbg.consoleOut.length) return false; this.post({ type: 'console', lines: this.dbg.consoleOut.splice(0) }); return true; }
   // полное состояние после остановки; msg/result — ответ на запрос, вызвавший остановку
   stoppedAll(msg, result) {
+    this.dbg.fast = false;                            // остановились — шаги снова пишутся в журнал
     if (msg && msg.rid !== undefined) this.post({ type: 'id', rid: msg.rid, result: result || {} });
     this.m.needRender = true;
     this.postFrame(true);
@@ -328,6 +330,7 @@ export class Session {
     try {
       const r = await this.handle(msg);
       if (r === SENT) return null;
+      if (r === SENT_RUN) return 'run';
       let fx = null;
       if (r && r.__fx) { fx = r.__fx; delete r.__fx; }
       // результат с полем error — это отказ: UI получает rejected promise (единое правило для всех сообщений)
@@ -375,7 +378,7 @@ export class Session {
         if (msg.name.endsWith('.sym') || this.kindOf(msg.name, u8of(msg.data)) === 'sym') { const n = dbg.symbols.loadSym(msg.text || new TextDecoder().decode(u8of(msg.data))); this.invalidate(); return { n, __fx: 'light' }; }
         if (msg.name.endsWith('.lst') || this.kindOf(msg.name, u8of(msg.data)) === 'lst') { const n = dbg.symbols.loadLst(msg.text || new TextDecoder().decode(u8of(msg.data)), m.mem, m.ramPages); this.invalidate(); return { n, files: dbg.symbols.lstFiles, __fx: 'light' }; }
         const kind = this.kindOf(msg.name, u8of(msg.data));
-        if (kind === 'tap' || kind === 'tzx' || kind === 'pzx') { this.post({ type: 'id', rid: msg.rid, result: this.insertTape(msg.name, u8of(msg.data), kind) }); this.postState(false); return SENT; }
+        if (kind === 'tap' || kind === 'tzx' || kind === 'pzx') { const r = this.insertTape(msg.name, u8of(msg.data), kind); this.post({ type: 'id', rid: msg.rid, result: r }); this.postState(false); return r.auto ? SENT_RUN : SENT; }
         if (kind === 'trd' || kind === 'scl') { this.post({ type: 'id', rid: msg.rid, result: this.insertDisk(msg.name, u8of(msg.data), kind) }); this.postState(false); return SENT; }
         const r = this.loadSnapshot(msg.name, u8of(msg.data));
         this.afterSnapshot(msg);
@@ -572,19 +575,57 @@ export class Session {
   }
 
   // ---------- лента ----------
+  // вставить ленту. На свежей машине — ничего не загружено и не запускалось после сброса — сразу грузить её:
+  // тот, кто открыл .tap, ждёт программу на экране, а не пустой экран с коротким сообщением
   insertTape(name, u8, kind) {
     const t = kind === 'tap' ? tapeFromTAP(u8) : kind === 'pzx' ? tapeFromPZX(u8) : tapeFromTZX(u8);
-    this.m.tape = t; this.mediaRev++;
+    this.m.tape = t; this.mediaRev++; this.tapeTurbo = false;
     const texts = describeTapeBlocks(t);
     this.tapeInfo = { name, kind, blocks: t.blocks.map((b, i) => ({ index: b.index ?? i, type: b.type, typeCode: b.typeCode, name: b.name || '', flag: b.flag, length: b.length, param1: b.param1, param2: b.param2, start: b.start, parityOk: b.parityOk, ms: Math.round(b.ms), text: texts[i] || '' })) };
+    if (!this.loadedName && !this.dbg.running && this.m.cpu.frame === 0 && !this.tapeLoadBlock()) { const r = this.tapeLoad(); delete r.__fx; return { ...r, auto: true }; }
     return { kind, ...this.tapeState() };
+  }
+  // можно ли загрузиться с ленты: лента вставлена и есть ПЗУ BASIC — на нём набирается LOAD ""
+  tapeLoadBlock() {
+    if (!this.m.tape) return T('лента не вставлена');
+    if (!this.m.romSrc.some(s => s && (s.role === 'b48' || s.role === 'b3' || s.role === 'ed'))) return T('нет ПЗУ BASIC: LOAD "" набирается на нём');
+    return null;
+  }
+  // загрузиться с ленты: сброс, лента с начала на воспроизведение, LOAD "" клавиатурой и ход без ограничения темпа.
+  // На 48K (и Pentagon, Scorpion): J → LOAD, SS+P → «"», SS+P → «"», Enter. У 128K/+2 в стартовом меню ПЗУ
+  // уже выделен «Tape Loader» — хватает Enter. Клавишу держим несколько кадров: ПЗУ принимает её после двух
+  // одинаковых опросов. Полустроки keys[]: 0 = CS Z X C V, 5 = P O I U Y, 6 = Enter L K J H, 7 = Space SS M N B
+  tapeLoad() {
+    const why = this.tapeLoadBlock(), m = this.m, dbg = this.dbg, t = m.tape;
+    if (why) throw new Error(why);
+    dbg.pause(); m.reset(true);
+    const run = n => { for (let i = 0; i < n; i++) m.runFrame(); };
+    const tap = (keys, hold = 4, gap = 8) => { for (const [r, b] of keys) m.keys[r] &= ~(1 << b) & 255; run(hold); for (const [r, b] of keys) m.keys[r] |= 1 << b; run(gap); };
+    run(200);                                             // ПЗУ выходит на приглашение или меню 128K
+    t.rewind();
+    if (!(m.romSrc[0] && m.romSrc[0].role === 'ed')) { tap([[6, 3]]); tap([[7, 1], [5, 0]]); tap([[7, 1], [5, 0]]); }
+    t.play();
+    tap([[6, 0]], 4, 12);
+    dbg.afterLoad(); dbg.fast = true; this.invalidate(); this.lastAnalysis = null;
+    this.tapeTurbo = true; dbg.resume();
+    m.needRender = true; this.postFrame(true); this.postState(true);
+    return { ...this.tapeState(), __fx: 'run' };
+  }
+  // темп загрузки: пока лента играет — без ограничения (17 минут ленты — около двадцати секунд); закончилась,
+  // остановлена или извлечена — как выбрал пользователь. Вызывает worker перед каждым квантом
+  tapeFast() {
+    if (!this.tapeTurbo) { this.dbg.fast = false; return false; }
+    if (this.m.tape && this.m.tape.playing) { this.dbg.fast = true; return true; }   // без журнала: у ленты темп максимальный, журнал всё равно не влезет
+    this.tapeTurbo = false; this.dbg.fast = false;
+    this.dbg.log(this.m.tape && !this.m.tape.playing && this.m.tape.done ? T('лента дочитана до конца — темп прежний') : T('лента остановлена — темп прежний'));
+    return false;
   }
   // состояние ленты в сообщениях (frame, state, tape): с именем и полной длительностью — суммой блоков (с паузами)
   tapeNow() {
     const t = this.m.tape;
     if (!t) return null;
     if (t.totalMs === undefined) t.totalMs = Math.round(t.blocks.reduce((a, b) => a + (b.ms || 0), 0));
-    return { name: this.tapeInfo && this.tapeInfo.name, totalMs: t.totalMs, ...t.state() };
+    return { name: this.tapeInfo && this.tapeInfo.name, totalMs: t.totalMs, fast: this.tapeTurbo, loadWhy: this.tapeLoadBlock(), ...t.state() };   // fast — грузится без ограничения темпа; loadWhy — почему нельзя загрузиться
   }
   tapeState() {
     return this.m.tape ? { tape: this.tapeNow(), tapeInfo: this.tapeInfo } : { tape: null, tapeInfo: null };
@@ -592,7 +633,8 @@ export class Session {
   tapeOp(msg) {
     const t = this.m.tape;
     if (msg.op === 'state') return this.tapeState();
-    if (msg.op === 'eject') { if (t) t.pause(); this.m.tape = null; this.tapeInfo = null; this.mediaRev++; return { ...this.tapeState(), __fx: 'light' }; }
+    if (msg.op === 'eject') { if (t) t.pause(); this.m.tape = null; this.tapeInfo = null; this.mediaRev++; this.tapeTurbo = false; return { ...this.tapeState(), __fx: 'light' }; }
+    if (msg.op === 'load') return this.tapeLoad();
     if (!t) throw new Error(T('лента не вставлена'));
     if (msg.op === 'play') t.play();
     else if (msg.op === 'pause') t.pause();

@@ -481,7 +481,7 @@ export class DisasmView extends View {
       if (row.d.flow !== 'jmp' && row.d.flow !== 'jcc') continue;
       const j = this.rowOfAddr(d.map[row.d.target >> PAGE_SHIFT], row.d.target);
       if (j < 0 || j === i) continue;
-      const cond = row.d.flow === 'jcc', taken = row.phys === S.pcPhys && cond && S.regs ? condEval[row.d.cond](S.regs.f) : null;
+      const cond = row.d.flow === 'jcc', taken = row.phys === S.pcPhys && cond && row.d.cond !== 'djnz' && S.regs ? condEval[row.d.cond](S.regs.f) : null;   // djnz в таблице условий нет (как в строке листинга)
       const on = j >= vTop && j <= vBot;                           // цель за краем окна — линия уходит до края экрана
       items.push({ from: i, j, cond, taken, ...(on ? { to: j } : { to: j < i ? vTop : vBot + 1, edge: j < i ? -1 : 1 }) });
     }

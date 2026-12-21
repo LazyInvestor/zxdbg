@@ -49,6 +49,7 @@ export class Debugger {
     this.pendingRaster = null;
     // журнал
     this.history = true;
+    this.fast = false;                               // свободный бег без журнала и снапшотов (грузится лента): +30 % темпа, шаг назад за это время невозможен
     this.jbuf = new Uint32Array(J_CAP * 8);
     this.jcount = 0;
     // снапшоты
@@ -390,14 +391,14 @@ export class Debugger {
     if (this.bpMask[pcPhys]) { if (this.checkBp(pcPhys)) return 'bp'; }
     if (this.trace.on || this.traceN > 0) this.traceLine();
     const t0 = c.t, f0 = c.frame;
-    if (this.history && !this.silent) this.record();
+    if (this.history && !this.silent && !this.fast) this.record();
     if (this.cdOn && !this.silent) { const d = decode(c.pc, a => m.mem[this.physOf(a)]); for (let i = 0; i < d.len; i++) this.cd[pcPhys + i] |= 1; this.cdVersion++; }
     c.step();
     const dt = (c.frame === f0 ? c.t - t0 : c.t - t0 + m.frameT);
     this.mt += dt;
     if (this.profile && !this.silent) { this.hits[pcPhys]++; this.ts[pcPhys] += dt; this.totalTs += dt; }
     this.seq++;
-    if (this.history && !this.silent && this.seq >= this.nextSnap) { this.snapshot(); this.nextSnap = this.seq + SNAP_EVERY; }
+    if (this.history && !this.silent && !this.fast && this.seq >= this.nextSnap) { this.snapshot(); this.nextSnap = this.seq + SNAP_EVERY; }
     if (this.yielded) { this.yielded = false; return md.kind; }
     if (this.pendingStop) { const p = this.pendingStop; this.pendingStop = null; this.stopDetail = p; return p.reason === 'port' ? 'port' : 'wp'; }
     return null;

@@ -1,6 +1,6 @@
 import { T } from '../../i18n.js';
 // Файлы: обозреватель папки проекта, лента (TAP/TZX/PZX), диск (TRD/SCL), савстейты-слоты, POK-читы, ПЗУ.
-import { S, P, settings, h, on, emit, send, hex, clamp, PAGE, toast, prompt2, loadSnapshot, siblingCandidates, download, saveSna, saveZ80, romIdFor, loadBinToMem, scheduleAnalysis , icon, diskToast } from '../core.js';
+import { S, P, settings, h, on, emit, send, hex, clamp, PAGE, toast, prompt2, loadSnapshot, siblingCandidates, download, saveSna, saveZ80, romIdFor, loadBinToMem, scheduleAnalysis , icon, diskToast, tapeToast } from '../core.js';
 import { detectFormat, parsePOK } from '../../formats.js';
 import { View } from '../view.js';
 import { WM } from '../wm.js';
@@ -94,7 +94,7 @@ export class FilesView extends View {
       }
       const buf = await (await fetch(furl(path), { cache: 'no-store' })).arrayBuffer();
       const u8 = new Uint8Array(buf), kind = detectFormat(name, u8);
-      if (kind === 'tap' || kind === 'tzx' || kind === 'pzx') { const r = await send('load', { name, data: buf }, true); this.navigate({ tab: 'tape' }); toast(T("лента: {0}, блоков {1}", (name), (r.tapeInfo.blocks.length))); }
+      if (kind === 'tap' || kind === 'tzx' || kind === 'pzx') { const r = await send('load', { name, data: buf }, true); this.navigate({ tab: 'tape' }); tapeToast(r, name); }
       else if (kind === 'trd' || kind === 'scl') { const r = await send('load', { name, data: buf }, true); this.navigate({ tab: 'disk' }); diskToast(r, name); }
       else if (kind === 'rom') { const id = romIdFor(name, buf); await send('rom', { id, data: buf }); toast(T("ПЗУ: {0} → {1}", (name), (id))); }
       else if (kind === 'map') emit('ann-file', { name, kind: 'map', buf });
@@ -111,8 +111,10 @@ export class FilesView extends View {
     const R = this.right; R.innerHTML = '';
     const info = S.tapeInfo, t = S.tape;
     const bar = h('div.view-toolbar');
-    const btn = (txt, op, title, ic) => h('button', { type: 'button', html: icon(ic, 13) + `<span>${txt}</span>`, title, on: { click: () => send('tape', { op }).catch(e => toast(e.message, 'err')) } });
-    bar.append(btn(T('Играть'), 'play', null, 'play'), btn(T('Пауза'), 'pause', null, 'pause'), btn(T('Стоп'), 'stop', null, 'square'), btn(T('В начало'), 'rewind', null, 'rotate-ccw'), btn(T('Извлечь'), 'eject', null, 'arrow-up-from-line'), h('span.grow'), h('span.hint', { text: T('лента читается через порт $FE как на настоящем кассетнике; на максимуме скорости грузится быстрее') }));
+    const btn = (txt, op, title, ic, why = null) => h('button', { type: 'button', html: icon(ic, 13) + `<span>${txt}</span>`, title: why || title, disabled: !!why, on: { click: () => send('tape', { op }).catch(e => toast(e.message, 'err')) } });
+    const why = info ? S.tape && S.tape.loadWhy : T('лента не вставлена — откройте .tap/.tzx/.pzx');   // info — описание вставленной ленты; loadWhy — почему её нельзя загрузить
+    bar.append(btn(T('Играть'), 'play', null, 'play'), btn(T('Пауза'), 'pause', null, 'pause'), btn(T('Стоп'), 'stop', null, 'square'), btn(T('В начало'), 'rewind', null, 'rotate-ccw'),
+      btn('LOAD ""', 'load', T('сброс, LOAD "" клавиатурой и лента с начала; грузит без ограничения темпа, пока лента играет'), 'play', why), btn(T('Извлечь'), 'eject', null, 'arrow-up-from-line'), h('span.grow'), h('span.hint', { text: T('лента читается через порт $FE как на настоящем кассетнике; на максимуме скорости грузится быстрее') }));
     R.append(bar);
     this.tstate = h('div.hint');
     R.append(this.tstate);

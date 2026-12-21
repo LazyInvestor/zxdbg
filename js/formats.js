@@ -318,10 +318,9 @@ export class Tape {
     this._anchor = false;
   }
   state() {
-    const off = this._anchor ? this._off : 0;
     const p = Math.min(this._pos, this.pulses.length);
     return { playing: this._playing, block: this.block, pos: p, blocks: this.blocks.length,
-             ms: (off + this._starts[p]) / T_MS };
+             ms: this._starts[p] / T_MS };           // от начала ленты: якорь (_off — машинное время включения) в позицию не входит
   }
   static fromTAP(u8) { return tapeFromTAP(u8); }
   static fromTZX(u8) { return tapeFromTZX(u8); }
