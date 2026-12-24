@@ -1,9 +1,10 @@
 import { T } from '../../i18n.js';
 // Файлы: обозреватель папки проекта, лента (TAP/TZX/PZX), диск (TRD/SCL), савстейты-слоты, POK-читы, ПЗУ.
-import { S, P, settings, h, on, emit, send, hex, clamp, PAGE, toast, prompt2, download, saveSna, saveZ80, scheduleAnalysis, icon, openItems, siblingCandidates, fileGroup } from '../core.js';
+import { S, P, settings, h, on, emit, send, hex, clamp, PAGE, pageShort, physOf, toast, prompt2, download, saveSna, saveZ80, scheduleAnalysis, icon, openItems, siblingCandidates, fileGroup } from '../core.js';
 import { detectFormat, parsePOK } from '../../formats.js';
 import { View } from '../view.js';
 import { WM } from '../wm.js';
+import { gotoPhys } from './lists.js';
 
 const furl = p => '/files/' + p.split('/').map(encodeURIComponent).join('/');
 const TEXT_KIND = { sym: 1, lst: 1, zxdbg: 1, skool: 1, ctl: 1, ref: 1, sld: 1 };   // текстовые — сервер отдаёт как есть, бинарные качаем целиком
@@ -98,7 +99,7 @@ export class FilesView extends View {
   // ---------- лента ----------
   renderTape() {
     const R = this.right; R.innerHTML = '';
-    const info = S.tapeInfo, t = S.tape;
+    const info = S.tapeInfo, t = S.tape, L = (info && info.loaded) || { data: {}, headers: [], entries: [] };   // loaded — что машина уже прочитала
     const bar = h('div.view-toolbar');
     const btn = (txt, op, title, ic, why = null) => h('button', { type: 'button', html: icon(ic, 13) + `<span>${txt}</span>`, title: why || title, disabled: !!why, on: { click: () => send('tape', { op }).catch(e => toast(e.message, 'err')) } });
     const why = info ? S.tape && S.tape.loadWhy : T('лента не вставлена — откройте .tap/.tzx/.pzx');   // info — описание вставленной ленты; loadWhy — почему её нельзя загрузить
@@ -110,10 +111,17 @@ export class FilesView extends View {
     const list = h('div.list');
     if (!info) list.append(h('div.empty', { text: T('лента не вставлена — откройте .tap/.tzx/.pzx') }));
     else info.blocks.forEach((b, i) => {
-      list.append(h('div.f' + (t && t.block === i ? ' sel' : ''), { style: { display: 'flex', gap: '8px', padding: '2px 8px', cursor: 'default', whiteSpace: 'nowrap' }, on: { click: () => send('tape', { op: 'block', i }) }, oncontextmenu: e => { e.preventDefault(); send('tape', { op: 'seek', i }); }, title: T('щелчок — играть с блока; правая кнопка — перемотать к блоку') },
-        h('span.icon', { html: icon(b.type === 'header' ? 'flag' : 'list', 13) }), h('span', { text: `#${i}` }), h('span', { text: b.text || T("{0} {1} байт", (b.type), (b.length)) }),
+      list.append(h('div.f.trow' + (t && t.block === i ? ' sel' : ''), { on: { click: () => send('tape', { op: 'block', i }) }, oncontextmenu: e => { e.preventDefault(); send('tape', { op: 'seek', i }); }, title: T('щелчок — играть с блока; правая кнопка — перемотать к блоку') },
+        h('span.icon', { html: icon(b.type === 'header' ? 'flag' : 'list', 13) }), h('span', { text: `#${i}` }), h('span.ttext', { text: b.text || T("{0} {1} байт", (b.type), (b.length)) }),
         b.type === 'header' && b.typeCode >= 0 && b.typeCode <= 2 && h('button', { type: 'button', style: { height: '18px', padding: '0 6px' }, text: T('показать текст'), title: T('листинг BASIC: программа или содержимое массива'), on: { click: ev => { ev.stopPropagation(); WM.open('basic', { source: { tape: i, name: b.name || '' } }); } } }),
-        h('span.sz.dim', { text: (b.ms / 1000).toFixed(1) + T(' с') + (b.parityOk === false ? T(' · КС!') : '') })));
+        h('span.sz.dim', { text: (b.ms / 1000).toFixed(1) + T(' с') + (b.parityOk === false ? T(' · КС!') : '') }),
+        // ▶ у заголовка: сброс, LOAD "" и лента с этого блока — так грузится следующая часть многочастной демки
+        b.type === 'header' ? h('button', { type: 'button', style: { height: '18px', padding: '0 5px' }, html: icon('play', 11), disabled: !!why, title: why || T('сброс, LOAD "" и лента с этого блока — так загружается следующая часть демо'),
+          on: { click: ev => { ev.stopPropagation(); send('tape', { op: 'load', i }).catch(e => toast(e.message, 'err')); } } }) : null,
+        // что прочитано: у блока данных — куда записан (клик — перейти в дизасемблер), у заголовка — отметка
+        L.data[i] ? h('button.tloaded', { type: 'button', title: T('записано в память: {0} байт — щёлкните, чтобы показать', (L.data[i].length)), on: { click: ev => { ev.stopPropagation(); gotoPhys(physOf(L.data[i].page, L.data[i].start)); } } },
+          h('span', { text: '→ ' + pageShort(L.data[i].page) + ':' + hex(L.data[i].start) }))
+          : L.headers.includes(i) ? h('span.badge.ok', { text: T('прочитан') }) : null));
     });
     R.append(list);
     this.renderTapeState();
@@ -121,7 +129,8 @@ export class FilesView extends View {
   renderTapeState() {
     if (!this.tstate || this.params.tab !== 'tape' || !this.visible) return;
     const t = S.tape, info = S.tapeInfo;
-    this.tstate.innerHTML = t && info ? T("<b>{0}</b> · {1} · блок <b>{2}</b>/{3} · <b>{4}</b> / {5} с", (escH(info.name || '')), (t.playing ? T('играет') : T('пауза')), (t.block + 1), (t.blocks), ((t.ms / 1000).toFixed(1)), ((t.totalMs / 1000).toFixed(1))) : '';
+    const L = info && info.loaded, nl = L ? Object.keys(L.data).length : 0;
+    this.tstate.innerHTML = t && info ? T("<b>{0}</b> · {1} · блок <b>{2}</b>/{3} · <b>{4}</b> / {5} с", (escH(info.name || '')), (t.playing ? T('играет') : T('пауза')), (t.block + 1), (t.blocks), ((t.ms / 1000).toFixed(1)), ((t.totalMs / 1000).toFixed(1))) + (nl ? T(' · загружено блоков: {0}', (nl)) : '') : '';
   }
   // ---------- диск ----------
   // загрузиться с дискеты: сброс с ПЗУ TR-DOS и ход. Окна обновит полное состояние, которое пришлёт worker

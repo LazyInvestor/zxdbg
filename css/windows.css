@@ -4,7 +4,7 @@
 #dock, #floats { position: absolute; inset: 0; }
 #floats { pointer-events: none; z-index: 40; }
 #floats > * { pointer-events: auto; }
-#workspace.empty-msg::after { content: 'Перетащите сюда файл снапшота — или откройте окно через меню «Окно»'; position: absolute; inset: 0; display: flex; align-items: center; justify-content: center; color: var(--dim); font-size: 15px; pointer-events: none; }
+#workspace.empty-msg::after { content: attr(data-hint); position: absolute; inset: 0; display: flex; align-items: center; justify-content: center; color: var(--dim); font-size: 15px; pointer-events: none; }
 
 /* ---------- панель дока ---------- */
 .pane {

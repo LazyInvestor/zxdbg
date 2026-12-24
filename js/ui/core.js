@@ -512,12 +512,14 @@ const kindOfItem = (name, buf) => { try { return detectFormat(name, new Uint8Arr
 export async function insertTapeFile(it, o = {}) {
   const r = await send('load', { name: it.name, data: await itemBuf(it), tapeLoad: o.load }, true);
   if (r.tape) { S.tape = r.tape; S.tapeInfo = r.tapeInfo; }
+  S.loaded = true;                                   // на рабочем поле уже что-то есть — подсказка «перетащите снимок» не нужна
   if (!o.quiet) { tapeToast(r, it.name); emit('media-inserted', { tab: 'tape' }); }
   return r;
 }
 export async function insertDiskFile(it, o = {}) {
   const r = await send('load', { name: it.name, data: await itemBuf(it), boot: o.boot === true }, true);
   if (r.disk) S.disk = r.disk;
+  S.loaded = true;
   if (!o.quiet) { diskToast(r, it.name); emit('media-inserted', { tab: 'disk' }); }
   return r;
 }
@@ -546,6 +548,7 @@ export function waitState(cond, timeoutMs = 15000) {
 export async function loadBinAt(name, u8, v, { code = false, quiet = false } = {}) {
   const r = resolveAddr(v);
   if (!r) { toast(T('не понял адрес'), 'err'); return null; }
+  S.loaded = true;
   const page = r.page !== null && r.page < S.ramPages ? r.page : S.map[3];
   let off = r.addr & (PAGE - 1), pos = 0, pg = page;
   const jobs = [], marks = [];

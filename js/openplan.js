@@ -64,7 +64,7 @@ export function planActions(desc, o = {}) {
   if (desc.group === 'snapshot') a.push({ id: 'snapshot', title: T('загрузка снимка'), sym: !!o.sym, lst: !!o.lst });
   else if (desc.group === 'tape') {
     a.push({ id: 'insert', title: T('вставить ленту') });
-    if (o.tape === 'load') a.push({ id: 'tape-load', title: T('LOAD "" — загрузка с ленты') });
+    if (o.tape === 'load') a.push({ id: 'tape-load', title: o.tapeFrom ? T('LOAD "" — загрузка с ленты, с блока #{0}', (o.tapeFrom)) : T('LOAD "" — загрузка с ленты'), from: o.tapeFrom || 0 });   // tapeFrom — номер блока: многочастная лента, следующая часть
   } else if (desc.group === 'disk') {
     a.push({ id: 'insert', title: T('вставить дискету') });
     if (o.disk === 'boot') a.push({ id: 'disk-boot', title: T('загрузка с дискеты (TR-DOS)') });
@@ -79,6 +79,29 @@ export function planActions(desc, o = {}) {
   return a;
 }
 export const openLabel = v => ({ functions: T('функции'), screen: T('экран'), basic: 'BASIC', decompile: T('псевдокод'), hot: T('горячие точки') })[v] || v;
+
+// ---------- итог загрузки с ленты ----------
+// loaded — учёт ядра (tapeInfo.loaded): data — номер блока ленты → { name, typeCode, length, start, page, declared } (куда и сколько
+// записано), entries — входы USR { page, addr, n }. st — { pcPage, pcAddr, ramPages, errNr }: где машина теперь и код ошибки BASIC
+// (ERR_NR), когда она в ПЗУ. Возвращает блоки по порядку ленты (kind; entry — внутрь блока входил USR), точку показа в дизасемблере
+// и состояние BASIC: null — не в ПЗУ, 0 — приглашение без ошибки, иначе номер ошибки
+export const TAPE_KIND = { 0: 'program', 1: 'array', 2: 'chars', 3: 'bytes' };
+export function tapeReport(loaded, st = {}) {
+  const L = loaded || { data: {}, headers: [], entries: [] }, entries = L.entries || [], ramPages = st.ramPages || 8;
+  const items = Object.keys(L.data || {}).map(k => ({ block: k, ...L.data[k] })).sort((a, b) => (+a.block || 0) - (+b.block || 0));
+  for (const it of items) {
+    it.kind = TAPE_KIND[it.typeCode] || 'other';
+    const end = Math.min(it.start + it.length, 0x10000);
+    it.entry = entries.some(e => e.page === it.page && e.addr >= it.start && e.addr < end);
+  }
+  const inRom = st.pcPage === undefined || st.pcPage === null || st.pcPage >= ramPages;
+  let target = null, why = '';
+  if (!inRom) { target = { page: st.pcPage, addr: st.pcAddr }; why = 'pc'; }                         // выполняется код программы — он и есть точка
+  else if (entries.length) { target = { page: entries[0].page, addr: entries[0].addr }; why = 'usr'; } // BASIC вернулся в редактор — вход USR
+  else { const c = items.find(it => it.kind === 'bytes'); if (c) { target = { page: c.page, addr: c.start }; why = 'code'; } }
+  const err = st.errNr;
+  return { items, entries, target, why, basic: inRom && err !== undefined && err !== null ? (err === 0xFF ? 0 : err) : null };
+}
 
 // размер файла: 12,5 КБ / 640 КБ / 1,2 МБ
 export function sizeText(n) {

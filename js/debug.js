@@ -50,6 +50,7 @@ export class Debugger {
     // журнал
     this.history = true;
     this.fast = false;                               // свободный бег без журнала и снапшотов (грузится лента): +30 % темпа, шаг назад за это время невозможен
+    this.probes = [];                                // «зонды» — [{pc, fn(cpu, machine)}]: вызываются перед командой по адресу pc, машину не останавливают (учёт загрузки с ленты)
     this.jbuf = new Uint32Array(J_CAP * 8);
     this.jcount = 0;
     // снапшоты
@@ -389,6 +390,7 @@ export class Debugger {
     if (m.nmiPending && (c.pc >= 0x4000 || m.map[0] < m.ramPages)) m.nmiFire();   // Scorpion: запрос NMI ждёт первой выборки команды из ОЗУ
     const pcPhys = (m.map[c.pc >> 14] << PAGE_SHIFT) | (c.pc & (PAGE - 1));
     if (this.bpMask[pcPhys]) { if (this.checkBp(pcPhys)) return 'bp'; }
+    if (this.probes.length && !this.silent) { const ps = this.probes; for (let i = 0; i < ps.length; i++) if (c.pc === ps[i].pc) ps[i].fn(c, m); }
     if (this.trace.on || this.traceN > 0) this.traceLine();
     const t0 = c.t, f0 = c.frame;
     if (this.history && !this.silent && !this.fast) this.record();

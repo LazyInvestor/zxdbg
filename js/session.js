@@ -21,6 +21,10 @@ import { fileGroup, romIdFor } from './openplan.js';
 
 const PM = PAGE - 1;
 const SENT = { __sent: true }, SENT_RUN = { __sent: true, fx: 'run' };   // ответ уже отправлен; второй — машина запущена, worker будит свой квант
+// учёт загрузки с ленты: вход LD-BYTES стандартного ПЗУ (inc d / ex af,af' / dec d / di) и переход на машинный код из USR
+// (ld hl,$2d2b / push hl / push bc / ret — зонд на последнем ret). Подписи отделяют ПЗУ BASIC от редактора 128K и TR-DOS в $0000
+const LD_BYTES = 0x0556, LD_BYTES_SIG = [0x14, 0x08, 0x15, 0xF3], USR_CODE = 0x34B6, USR_JUMP = 0x34BB, USR_SIG = [0x21, 0x2B, 0x2D, 0xE5];
+const TAPE_LOADED = () => ({ data: {}, headers: [], entries: [] });     // data — номер блока → { name, typeCode, length, start, page, declared }; headers — прочитанные заголовки (номера); entries — входы USR { page, addr, n }
 const KIND_BY_EXT = { sna: 'sna', z80: 'z80', szx: 'szx', sym: 'sym', lst: 'lst', tap: 'tap', tzx: 'tzx', pzx: 'pzx', trd: 'trd', scl: 'scl', pok: 'pok', rom: 'rom', zxdbg: 'ann', skool: 'skool', ctl: 'ctl', ref: 'ref' };
 const u8of = d => d instanceof Uint8Array ? d : new Uint8Array(d || 0);
 
@@ -219,6 +223,7 @@ export class Session {
         r.blocks = t.blocks.length; r.totalMs = Math.round(t.blocks.reduce((a, b) => a + (b.ms || 0), 0));
         r.programs = heads.filter(b => b.typeCode === 0).length;
         r.headers = heads.slice(0, 16).map(b => ({ index: b.index, typeCode: b.typeCode, name: b.name || '', length: b.length, param1: b.param1, start: b.start }));
+        r.from = heads.map(b => ({ index: b.index, typeCode: b.typeCode, name: b.name || '' }));   // все заголовки: с какого блока начать LOAD ""
       } else if (kind === 'trd' || kind === 'scl') {
         const d = kind === 'trd' ? parseTRD(u8) : parseSCL(u8);
         r.files = d.files.map(f => ({ index: f.index, name: f.name, type: f.type, start: f.start, length: f.length, param1: f.param1 }));
@@ -267,6 +272,7 @@ export class Session {
     if (opts.sym) dbg.symbols.loadSym(opts.sym);
     if (opts.lst) dbg.symbols.loadLst(opts.lst, m.mem, m.ramPages);
     if (opts.pok && this.applyPok) this.applyPok(opts.pok);
+    this.tapeTrackReset();                     // память другая — прежний список «что прочитано» больше ни к чему
   }
 
   // ---------- функции ----------
@@ -454,7 +460,7 @@ export class Session {
         this._prog = null;
         return { n: A.labels.size, __fx: 'light' };
       }
-      case 'reset': { m.reset(true); dbg.afterLoad(); dbg.stop('reset'); this.stoppedAll(msg); return SENT; }
+      case 'reset': { m.reset(true); this.tapeTrackReset(); dbg.afterLoad(); dbg.stop('reset'); this.stoppedAll(msg); return SENT; }
       case 'run': dbg.resume(); this.postState(false); return { __fx: 'run' };
       case 'pause': dbg.pause(); this.stoppedAll(msg); return SENT;
       case 'step': {
@@ -634,7 +640,8 @@ export class Session {
   insertTape(name, u8, kind, wantLoad = undefined) {
     const t = kind === 'tap' ? tapeFromTAP(u8) : kind === 'pzx' ? tapeFromPZX(u8) : tapeFromTZX(u8);
     this.m.tape = t; this.mediaRev++; this.tapeTurbo = false;
-    this.tapeInfo = { name, kind, blocks: this.tapeBlocks(t) };
+    this.tapeInfo = { name, kind, blocks: this.tapeBlocks(t), loaded: TAPE_LOADED() };
+    this.tapeTrackStart();
     // грузить сразу? wantLoad — явное решение мастера открытия; без него — только на свежей машине
     if (wantLoad === undefined ? !this.loadedName && !this.dbg.running && this.m.cpu.frame === 0 : wantLoad) {
       if (!this.tapeLoadBlock()) { const r = this.tapeLoad(); delete r.__fx; return { ...r, auto: true }; }
@@ -654,15 +661,17 @@ export class Session {
   // загрузиться с ленты: сброс, лента с начала на воспроизведение, LOAD "" клавиатурой и ход без ограничения темпа.
   // На 48K (и Pentagon, Scorpion): J → LOAD, SS+P → «"», SS+P → «"», Enter. У 128K/+2 в стартовом меню ПЗУ
   // уже выделен «Tape Loader» — хватает Enter. Клавишу держим несколько кадров: ПЗУ принимает её после двух
-  // одинаковых опросов. Полустроки keys[]: 0 = CS Z X C V, 5 = P O I U Y, 6 = Enter L K J H, 7 = Space SS M N B
-  tapeLoad() {
+  // одинаковых опросов. Полустроки keys[]: 0 = CS Z X C V, 5 = P O I U Y, 6 = Enter L K J H, 7 = Space SS M N B.
+  // from — номер блока, с которого играть (многочастная лента: следующая часть грузится с её заголовка), иначе с начала
+  tapeLoad(from) {
     const why = this.tapeLoadBlock(), m = this.m, dbg = this.dbg, t = m.tape;
     if (why) throw new Error(why);
-    dbg.pause(); m.reset(true);
+    const at = Number.isInteger(from) && from > 0 && from < t.blocks.length ? from : 0;
+    dbg.pause(); m.reset(true); this.tapeTrackReset();
     const run = n => { for (let i = 0; i < n; i++) m.runFrame(); };
     const tap = (keys, hold = 4, gap = 8) => { for (const [r, b] of keys) m.keys[r] &= ~(1 << b) & 255; run(hold); for (const [r, b] of keys) m.keys[r] |= 1 << b; run(gap); };
     run(200);                                             // ПЗУ выходит на приглашение или меню 128K
-    t.rewind();
+    t.rewind(); if (at) t.seekBlock(at);
     if (!(m.romSrc[0] && m.romSrc[0].role === 'ed')) { tap([[6, 3]]); tap([[7, 1], [5, 0]]); tap([[7, 1], [5, 0]]); }
     t.play();
     tap([[6, 0]], 4, 12);
@@ -690,11 +699,82 @@ export class Session {
   tapeState() {
     return this.m.tape ? { tape: this.tapeNow(), tapeInfo: this.tapeInfo } : { tape: null, tapeInfo: null };
   }
+  // ---------- учёт загрузки с ленты: что машина прочитала и куда записала ----------
+  // Стандартное ПЗУ читает блок в LD-BYTES ($0556: IX — куда, DE — сколько, A — флаг: 0 — заголовок, $FF — данные; возвращается
+  // с C, если контрольная сумма сошлась), на машинный код из BASIC переходит в $34BB (ret на адрес из BC). Обе точки ловятся
+  // зондами отладчика — по адресу команды и без остановки машины; загрузчик в ОЗУ или ПЗУ TR-DOS в этот список не попадает
+  tapeTrackStart() {
+    this.tapeTrackStop();
+    const done = { pc: -1, fn: c => this.tapeProbeDone(c) };
+    this._tapeProbes = [{ pc: LD_BYTES, fn: c => this.tapeProbeLd(c) }, { pc: USR_JUMP, fn: c => this.tapeProbeUsr(c) }, done];
+    this._tapeDone = done;
+    this.dbg.probes.push(...this._tapeProbes);
+    this.tapeTrackReset();
+  }
+  tapeTrackStop() {
+    if (!this._tapeProbes) return;
+    const ps = this.dbg.probes;
+    for (const p of this._tapeProbes) { const i = ps.indexOf(p); if (i >= 0) ps.splice(i, 1); }
+    this._tapeProbes = this._tapeDone = null;
+    this.tapePend = null;
+  }
+  // память перезаписана (сброс, снимок, LOAD "" заново) — список читается заново
+  tapeTrackReset() {
+    this.tapePend = null;
+    if (this._tapeDone) this._tapeDone.pc = -1;
+    if (this.tapeInfo) { this.tapeInfo.loaded = TAPE_LOADED(); this.mediaRev++; }
+  }
+  // в $0000 сейчас ПЗУ BASIC с теми же руинами? (проверка по подписи, результат — до смены страницы или образа ПЗУ)
+  basicRomAt0() {
+    const m = this.m, pg = m.map[0], c = this._tapeRom;
+    if (!c || c.page !== pg || m.romDirty) {
+      const src = pg >= m.romBase ? (m.romSrc || [])[pg - m.romBase] : null;
+      let ok = !!(src && (src.role === 'b48' || src.role === 'b3'));
+      const base = pg * PAGE, mem = m.mem;
+      if (ok) ok = LD_BYTES_SIG.every((v, i) => mem[base + LD_BYTES + i] === v) && USR_SIG.every((v, i) => mem[base + USR_CODE + i] === v);
+      this._tapeRom = { page: pg, ok };
+      return ok;
+    }
+    return c.ok;
+  }
+  tapeProbeLd(c) {                          // вход LD-BYTES: запомнить параметры и адрес возврата — по нему узнаём конец блока
+    if (!this.basicRomAt0()) return;
+    const m = this.m, sp = c.sp, base = (m.map[sp >> 14] << PAGE_SHIFT);
+    this.tapePend = { start: c.ix, len: c.d << 8 | c.e, header: c.a === 0, page: m.map[c.ix >> 14] };
+    this._tapeDone.pc = m.mem[base + (sp & PM)] | m.mem[base + ((sp + 1) & PM)] << 8;
+  }
+  tapeProbeDone(c) {
+    const p = this.tapePend, t = this.m.tape, L = this.tapeInfo && this.tapeInfo.loaded;
+    this.tapePend = null; this._tapeDone.pc = -1;
+    if (!p || !L || !t) return;
+    if (!(c.f & 0x01)) return;                               // C снят: контрольная сумма не сошлась — ПЗУ дальше показывает ошибку
+    // номер блока по позиции ленты; имя и тип — из заголовка ленты (заголовок читает и редактор 128K — своей рутиной)
+    const k = t.block >= 0 ? t.block : 'r' + Object.keys(L.data).length;
+    if (p.header) { if (!L.headers.includes(k)) { L.headers.push(k); this.mediaRev++; } return; }
+    const hb = this.tapeInfo.blocks[+k - 1], h = hb && hb.type === 'header' ? hb : null;
+    if (h && !L.headers.includes(+k - 1)) L.headers.push(+k - 1);
+    L.data[k] = { name: h ? h.name : '', typeCode: h ? h.typeCode : undefined, length: p.len, start: p.start, page: p.page, declared: h ? h.start : undefined };
+    this.dbg.log(T('лента: «{0}» → {1}, {2} байт', (h ? h.name : '?'), (this.dbg.fmtPhys((p.page << PAGE_SHIFT) | (p.start & PM))), (p.len)));
+    this.mediaRev++;
+  }
+  tapeProbeUsr(c) {
+    const L = this.tapeInfo && this.tapeInfo.loaded, m = this.m;
+    if (!L || !this.basicRomAt0()) return;
+    const a = c.b << 8 | c.c, page = m.map[a >> 14];
+    if (page >= m.romBase) return;          // USR на адрес в ПЗУ — не код программы
+    const last = L.entries[L.entries.length - 1];
+    if (last && last.page === page && last.addr === a) last.n++;
+    else {
+      if (L.entries.length < 64) L.entries.push({ page, addr: a, n: 1 });
+      this.dbg.log(T('USR → {0}', (this.dbg.fmtPhys((page << PAGE_SHIFT) | (a & PM)))));
+    }
+    this.mediaRev++;
+  }
   tapeOp(msg) {
     const t = this.m.tape;
     if (msg.op === 'state') return this.tapeState();
-    if (msg.op === 'eject') { if (t) t.pause(); this.m.tape = null; this.tapeInfo = null; this.mediaRev++; this.tapeTurbo = false; return { ...this.tapeState(), __fx: 'light' }; }
-    if (msg.op === 'load') return this.tapeLoad();
+    if (msg.op === 'eject') { if (t) t.pause(); this.tapeTrackStop(); this.m.tape = null; this.tapeInfo = null; this.mediaRev++; this.tapeTurbo = false; return { ...this.tapeState(), __fx: 'light' }; }
+    if (msg.op === 'load') return this.tapeLoad(msg.i);
     if (!t) throw new Error(T('лента не вставлена'));
     if (msg.op === 'play') t.play();
     else if (msg.op === 'pause') t.pause();

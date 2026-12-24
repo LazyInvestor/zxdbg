@@ -171,7 +171,9 @@ function updateStatus(force) {
   if (used) media += T("слоты <b>{0}</b> · ", (used));
   ui.sbMedia.innerHTML = media;
   ui.sbProj.innerHTML = S.snapName ? T("проект <b>{0}</b> <span class=\"ps {1}\"{2}>{3}</span>", (escH(P.path ? P.path.split('/').pop() : S.snapName + T(' (локально)'))), (P.state), (P.state === 'saved' && P.exists === false ? T(' title="Файла проекта на сервере ещё нет: он появится рядом со снапшотом после первой правки"') : ''), ({ saved: P.exists === false ? T('нет правок') : T('сохранено'), saving: T('сохраняю…'), dirty: '●', error: T('не сохранено!') }[P.state] || P.state)) + (S.profile && S.profile.missingRoms && S.profile.missingRoms.length ? T(" <span class=\"ps error\" title=\"Нет образов ПЗУ: их можно загрузить в окне «Файлы и носители»\">нет ПЗУ: {0}</span>", (S.profile.missingRoms.join(', '))) : S.profile && S.profile.standInRoms && S.profile.standInRoms.length ? T(" <span class=\"ps\" title=\"Образы ПЗУ этой модели не найдены — используются заменители (окно «Файлы и носители» → ПЗУ)\">ПЗУ-заменители: {0}</span>", (S.profile.standInRoms.join(', '))) : '') : '';
-  $('#workspace').classList.toggle('empty-msg', !S.loaded);
+  const ws = $('#workspace');                       // подсказка над пустым рабочим полем — только пока поле пустое: ни носителей (снимок, лента, диск, бинарник), ни окон
+  ws.dataset.hint = T('Перетащите сюда файл снапшота — или откройте окно через меню «Окно»');
+  ws.classList.toggle('empty-msg', !S.loaded && WM.views.size === 0);
 }
 const escH = s => String(s).replace(/[&<>]/g, c => ({ '&': '&amp;', '<': '&lt;', '>': '&gt;' }[c]));
 function updateToolbar() {

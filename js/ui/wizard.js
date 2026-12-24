@@ -3,14 +3,17 @@
 // у ПЗУ — слот, у бинарника — адрес; затем — что сделать после загрузки (анализ, прогон, ИИ, окна). Описание файла
 // считает ядро (peek), план собирает planActions; здесь рисунок шагов и исполнитель, который зовёт готовые шаги
 // ядра (loadSnapshot, insertTapeFile…), не дублируя их.
-import { S, P, settings, h, on, emit, modal, toast, send, hex, pageShort, PAGE_SHIFT, annChanged, loadSnapshot, insertTapeFile, insertDiskFile, loadRomFile, loadBinAt, waitState, requestAnalysis, resolveAddr, itemText, itemBuf, saveSettings } from './core.js';
-import { groupName, groupGen, defaultModelFor, modelIssues, planActions, sizeText, openLabel } from '../openplan.js';
+import { S, P, settings, h, on, emit, modal, toast, send, hex, pageShort, PAGE, PAGE_SHIFT, physOf, annChanged, loadSnapshot, insertTapeFile, insertDiskFile, loadRomFile, loadBinAt, waitState, requestAnalysis, resolveAddr, itemText, itemBuf, saveSettings } from './core.js';
+import { groupName, groupGen, defaultModelFor, modelIssues, planActions, sizeText, openLabel, tapeReport } from '../openplan.js';
+import { basicError } from '../basic.js';
 import { T } from '../i18n.js';
 import { WM } from './wm.js';
 import { AI, aiAnalyzeAll, aiAcceptAll } from './ai.js';
+import { gotoPhys } from './views/lists.js';
 
 const ROM_SLOTS = ['48', '128', '128s', 'trdos', 'pentagon', 'plus3', '3dos', '3basic', 'scorp-svc'];
 const TAPE_WAIT_MS = 240000;                              // лента грузится с ~57-кратным ускорением: хватает на несколько часов записи
+const TAPE_TAIL_FRAMES = 60;                              // после конца ленты — ещё столько кадров: ROM дописывает последний блок, USR начинает работать
 const VIEWS = [['functions', () => T('функции')], ['screen', () => T('экран')], ['basic', () => 'BASIC'], ['decompile', () => T('псевдокод функции под PC')], ['hot', () => T('горячие точки')]];
 const ROW_ICON = { wait: '·', run: '◌', ok: '✓', err: '✗', skip: '–' };
 
@@ -38,7 +41,7 @@ export function openWizard(item, { companions = [] } = {}) {
     const codeFiles = (desc.files || []).filter(f => f.type === 'C' || f.type === 'M');
     const st = {
       step: 0, model: desc.group === 'snapshot' ? 'auto' : def.id,
-      tape: 'load', waitTape: true, disk: 'boot', diskFile: codeFiles.length ? codeFiles[0].index : -1,
+      tape: 'load', tapeFrom: 0, waitTape: true, disk: 'boot', diskFile: codeFiles.length ? codeFiles[0].index : -1,
       romSlot: desc.slot || '', romReset: true, binAddr: '$' + S.pc.toString(16), binCode: true, take: new Set([...symC, ...lstC]),
       analysis: true, run: false, runTouched: false, frames: 300, ai: false, aiPages: 'pc', aiLimit: 20,
       open: { functions: true, screen: false, basic: false, decompile: false, hot: false },
@@ -47,7 +50,7 @@ export function openWizard(item, { companions = [] } = {}) {
     const opts = () => {
       const o = { model: st.model, modelName: modelName(st.model), current: cur };
       if (desc.group === 'snapshot') { o.sym = symC.some(c => st.take.has(c)); o.lst = lstC.some(c => st.take.has(c)); }
-      else if (desc.group === 'tape') { o.tape = st.tape; if (st.tape === 'load' && st.waitTape) o.waitTape = true; }
+      else if (desc.group === 'tape') { o.tape = st.tape; o.tapeFrom = st.tapeFrom; if (st.tape === 'load' && st.waitTape) o.waitTape = true; }
       else if (desc.group === 'disk') o.disk = st.disk === 'file' && st.diskFile >= 0 ? st.diskFile : st.disk === 'file' ? 'insert' : st.disk;
       else if (desc.group === 'rom') o.rom = { slot: st.romSlot.trim(), reset: st.romReset };
       else if (desc.group === 'bin') o.bin = { addr: st.binAddr, code: st.binCode };
@@ -65,7 +68,7 @@ export function openWizard(item, { companions = [] } = {}) {
       return null;
     };
 
-    let mapi = null, body = null, rowsEl = null, lastFuncs = null, runP = null, settled = false;
+    let mapi = null, body = null, rowsEl = null, lastFuncs = null, runP = null, settled = false, report = null;   // report — итог загрузки с ленты
     const ui = {};                                         // элементы, которые обновляются на месте, без перерисовки (не терять фокус в поле)
     const offs = [];
     const off = f => offs.push(f);
@@ -73,6 +76,17 @@ export function openWizard(item, { companions = [] } = {}) {
     const settle = v => { if (settled) return; settled = true; for (const u of offs.splice(0)) u(); mo.disconnect(); resolve(v); };
     const progress = (a, text) => { if (st.status[a.id]) { st.status[a.id].text = text; if (rowsEl) rowsEl.replaceChildren(...rows()); } };
 
+    // прогнать N кадров без ограничения темпа и встать (темп потом как был)
+    const runFrames = async n => {
+      const speed = S.speed || 100;
+      await send('speed', { v: 0 });
+      try {
+        await send('runfor', { frames: n });
+        await waitState(() => st.stop || S.running, 3000);
+        if (!st.stop) await waitState(() => !S.running, 120000);
+        if (S.running) { await send('pause'); await waitState(() => !S.running, 5000); }
+      } finally { await send('speed', { v: speed }).catch(() => {}); }
+    };
     // ---- исполнитель плана: одно действие → строка состояния; ошибка останавливает остаток ----
     const exec = async a => {
       switch (a.id) {
@@ -98,9 +112,9 @@ export function openWizard(item, { companions = [] } = {}) {
             emit('media-inserted', { tab: 'disk' });
             return r.disk && r.disk.bootLine ? T('{0} · {1}', (r.disk.name), (T('автозапуск: {0}', (r.disk.bootLine)))) : (r.disk ? r.disk.name : item.name); }
         case 'tape-load': {
-          const r = await send('tape', { op: 'load' });
+          const r = await send('tape', { op: 'load', i: a.from || 0 });
           if (r.tape) { S.tape = r.tape; S.tapeInfo = r.tapeInfo || S.tapeInfo; }
-          return T('машина сброшена, LOAD "" набран, лента играет');
+          return a.from ? T('машина сброшена, LOAD "" набран, лента играет с блока #{0}', (a.from)) : T('машина сброшена, LOAD "" набран, лента играет');
         }
         case 'disk-boot': {
           const r = await send('disk', { op: 'boot' });
@@ -126,18 +140,15 @@ export function openWizard(item, { companions = [] } = {}) {
           await waitState(() => !S.running, 5000);
           if (st.stop) throw new Error(T('остановлено'));
           if (!ended) throw new Error(T('лента не доиграла за {0} с — машина остановлена', (TAPE_WAIT_MS / 1000)));
-          return T('PC {0}', (hex(S.pc)));
+          if (!st.stop) await runFrames(TAPE_TAIL_FRAMES);   // последнему блоку — додекодироваться и записаться, программе — начать работать
+          if (st.stop) throw new Error(T('остановлено'));
+          report = collectTape();
+          return T('прочитано блоков: {0} · {1}', (report.items.length), (machineText(report)));
         }
         case 'run': {
-          const speed = S.speed || 100;                   // на время прогона — без ограничения темпа, потом как было
-          await send('speed', { v: 0 });
-          try {
-            await send('runfor', { frames: a.frames });
-            await waitState(() => st.stop || S.running, 3000);
-            if (!st.stop) await waitState(() => !S.running, 120000);
-            if (S.running) { await send('pause'); await waitState(() => !S.running, 5000); }
-          } finally { await send('speed', { v: speed }).catch(() => {}); }
+          await runFrames(a.frames);
           if (st.stop) throw new Error(T('остановлено'));
+          if (desc.group === 'tape') report = collectTape();
           return T('PC {0} · {1}', (hex(S.pc)), (S.detail || T('остановлено')));
         }
         case 'analysis': {
@@ -152,24 +163,48 @@ export function openWizard(item, { companions = [] } = {}) {
           try { await aiAnalyzeAll({ pages: a.pages === 'pc' ? [S.pcPhys >> 14] : null, limit: a.max }); } finally { u(); }
           return T('разобрано {0} · предложений: {1}', (AI.done), (P.ann.aiPending()));
         }
-        case 'open': openViews(a.views); return '';                    // названия окон уже в заголовке строки
+        case 'open': {
+          // после загрузки с ленты показать точку входа программы (PC в коде, вход USR или первый код-блок), а не редактор BASIC
+          const t = report && report.target, focus = t ? physOf(t.page, t.addr) : null;
+          openViews(a.views, focus);
+          if (focus !== null) gotoPhys(focus);
+          return focus === null ? '' : T('показано: {0}', (pageShort(t.page) + ':' + hex(t.addr)));   // названия окон уже в заголовке строки
+        }
       }
       return '';
     };
     // байты диапазона — код проекта (логический адрес через текущую карту памяти), как в loadBinAt
-    const markCode = (start, len) => {
+    const markCodePage = (page, start, len) => {          // байты блока ленты — код проекта (физический адрес: банк, что был подключён при записи)
       let n = 0;
-      for (let a = start; a < start + len; a++) { const pg = S.map[a >> 14]; if (pg === undefined || pg === null || pg >= S.ramPages) continue; const phys = (pg << PAGE_SHIFT) | (a & 0x3FFF); P.ann.data.delete(phys); P.ann.code.add(phys); n++; }
+      const base = physOf(page, start), count = Math.min(len, 0x10000 - start, PAGE - (start & (PAGE - 1)));
+      for (let i = 0; i < count; i++) { const phys = base + i; P.ann.data.delete(phys); P.ann.code.add(phys); n++; }
       if (n) annChanged();
     };
-    const openViews = views => {
+    // итог загрузки с ленты: прочитанные блоки, где машина и куда показать; блоки, куда входил USR, — код проекта
+    const collectTape = () => {
+      const rep = tapeReport(S.tapeInfo && S.tapeInfo.loaded, { pcPage: S.page, pcAddr: S.pc, ramPages: S.ramPages, errNr: S.memAt(5, 0x5C3A) });
+      for (const it of rep.items) if (it.entry) markCodePage(it.page, it.start, it.length);
+      return rep;
+    };
+    const machineText = rep => rep.basic === null
+      ? T('выполняется код: {0}', (rep.target ? pageShort(rep.target.page) + ':' + hex(rep.target.addr) : hex(S.pc)))
+      : rep.basic ? T('BASIC: ошибка {0}', (basicError(rep.basic))) : T('BASIC: приглашение редактора');
+    const openViews = (views, focusPhys) => {
       for (const v of views) {
         if (v !== 'decompile') { WM.open(v); continue; }
         WM.ofType('decompile')[0] || WM.open('decompile');
-        const f = (lastFuncs || []).find(f => f.entry <= S.pcPhys && S.pcPhys < f.end);   // функция под PC — если анализ её нашёл
+        const pc = focusPhys === undefined || focusPhys === null ? S.pcPhys : focusPhys;
+        const f = (lastFuncs || []).find(f => f.entry <= pc && pc < f.end);   // функция под показанным адресом — если анализ её нашёл
         if (f) emit('decompile-show', f.entry);
       }
     };
+    // список «что куда загрузилось» под итогом; Basic вернулся в редактор — подсказать, как грузить следующие части
+    const tapeSummary = () => report && report.items.length ? h('div.wz-loaded', {},
+      h('div.hd', { text: T('загружено с ленты') }),
+      h('div.wz-list', { style: { userSelect: 'text', maxHeight: '168px' } }, report.items.map(it => h('div', {},
+        h('span', { text: T('#{0} · «{1}» → {2} · {3}', (it.block), (it.name || '?'), (pageShort(it.page) + ':' + hex(it.start)), (sizeText(it.length))) }),
+        h('span.dim', { text: ' · ' + hdrType(it.typeCode) + (it.entry ? T(' · точка входа') : '') })))),
+      report.basic ? h('div.wz-note', { text: T('программа вернулась в BASIC. Если у ленты есть следующие части — «Файлы и носители» → «Лента» → ▶ у заголовка части: сброс и LOAD "" с этого блока') }) : null) : null;
     const runAll = async () => {
       for (const a of st.actions) {
         if (st.stop) break;
@@ -224,11 +259,19 @@ export function openWizard(item, { companions = [] } = {}) {
           list.length ? list.map(([c, what]) => check(T('{0} — {1}', (c.name), (what)), () => st.take.has(c), () => tog(c)))
                       : h('div.dim', { text: T('файлов меток и листинга рядом нет') })];
       }
-      if (g === 'tape') return [hd(T('что делать с лентой')),
-        radio('wz-tape', 'load', st.tape, T('загрузить — LOAD "" с клавиатуры, лента с начала'), T('машина сбрасывается; грузит без ограничения темпа'), v => st.tape = v),
-        radio('wz-tape', 'insert', st.tape, T('только вставить'), T('машина не трогается — загрузите сами'), v => st.tape = v),
-        desc.headers && desc.headers.length ? [hd(T('заголовки')), h('div.wz-list', { style: { userSelect: 'text' } }, desc.headers.slice(0, 8).map(b =>
-          h('div', { text: T('#{0} · {1}{2} · {3} байт{4}', (b.index), (hdrType(b.typeCode)), (b.name ? ' «' + b.name + '»' : ''), (b.length), (hdrExtra(b))) })))] : null];
+      if (g === 'tape') {
+        const parts = (desc.from || []).filter(b => b.index > 0);        // многочастная лента: следующая часть грузится с её заголовка; блок #0 и есть начало
+        return [hd(T('что делать с лентой')),
+          radio('wz-tape', 'load', st.tape, T('загрузить — LOAD "" с клавиатуры, лента с начала'), T('машина сбрасывается; грузит без ограничения темпа'), v => st.tape = v),
+          radio('wz-tape', 'insert', st.tape, T('только вставить'), T('машина не трогается — загрузите сами'), v => st.tape = v),
+          st.tape === 'load' && parts.length ? h('div.wz-from', {},
+            h('span', { text: T('грузить с блока') }),
+            h('select', { onchange: e => { st.tapeFrom = +e.target.value; render(); } },
+              h('option', { value: 0, selected: st.tapeFrom === 0, text: T('с начала ленты') }),
+              parts.map(b => h('option', { value: b.index, selected: st.tapeFrom === b.index, text: `#${b.index} · ${hdrType(b.typeCode)}${b.name ? ' «' + b.name + '»' : ''}` })))) : null,
+          desc.headers && desc.headers.length ? [hd(T('заголовки')), h('div.wz-list', { style: { userSelect: 'text' } }, desc.headers.slice(0, 8).map(b =>
+            h('div', { text: T('#{0} · {1}{2} · {3} байт{4}', (b.index), (hdrType(b.typeCode)), (b.name ? ' «' + b.name + '»' : ''), (b.length), (hdrExtra(b))) })))] : null];
+      }
       if (g === 'disk') return [hd(T('что делать с дискетой')),
         radio('wz-disk', 'boot', st.disk, T('загрузиться с дискеты (TR-DOS)'), T('машина стартует через ПЗУ дисковода'), v => st.disk = v),
         codeFiles.length ? [radio('wz-disk', 'file', st.disk, T('файл с дискеты → в память'), T('код-файл записывается по стартовому адресу; машина не трогается'), v => st.disk = v),
@@ -337,7 +380,7 @@ export function openWizard(item, { companions = [] } = {}) {
       if (!body) return;
       ui.binPrev = ui.next = ui.why = null; rowsEl = null;
       const main = st.step === 0 ? [fileStep()] : st.step === 1 ? [prepStep()] : [rowsEl = h('div.wz-run', {}, rows())];
-      if (st.step === 2 && st.done) main.push(summary());
+      if (st.step === 2 && st.done) { const ts = tapeSummary(); if (ts) main.push(ts); main.push(summary()); }
       body.replaceChildren(stepsBar(), ...main, buttons());
       ui.next = body.querySelector('.btns button.pri'); ui.why = body.querySelector('.btns span.dim');
     };

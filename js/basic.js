@@ -173,3 +173,11 @@ export function listBlock(data, typeCode, nameByte = 0) {
   const end = lines.length ? lines[lines.length - 1].addr + 4 + lines[lines.length - 1].len : 0;
   return { lines, vars: listVars(rd, end, data.length) };
 }
+
+// сообщения об ошибках BASIC по коду ERR_NR ($5C3A; $FF — ошибки нет) — такими, какими их печатает ПЗУ в нижней строке.
+// 0–22 — 48K, 23–25 — только у 128K
+export const BASIC_ERRORS = ['OK', 'NEXT without FOR', 'Variable not found', 'Subscript wrong', 'Out of memory', 'Out of screen', 'Number too big', 'RETURN without GOSUB',
+  'End of file', 'STOP statement', 'Invalid argument', 'Nonsense in BASIC', 'BREAK - CONT repeats', 'Out of DATA', 'Invalid file name', 'No room for line',
+  'STOP in INPUT', 'FOR without NEXT', 'Invalid I/O device', 'Invalid colour', 'BREAK into program', 'RAMTOP no good', 'Statement lost',
+  'Invalid stream', 'FN without DEF', 'Parameter error'];
+export const basicError = code => code > 0 && code < BASIC_ERRORS.length ? `${code} ${BASIC_ERRORS[code]}` : code === 0 ? '0 OK' : '#' + code;

@@ -320,6 +320,56 @@ ok(Array.isArray(r.lines), `trace: ${r.lines.length} строк`);
   ok(r.auto === true && dbg.running === true && m.tape.playing === true, `load ленты «грузить»: авто (${r.auto}), машина идёт, лента играет`);
   dbg.pause();
   await call({ type: 'tape', op: 'eject' });
+  // учёт загрузки: что машина прочитала с ленты и куда записала. Лента: программа «progtest» (LOAD ""CODE: RANDOMIZE USR 32768)
+  // и код-блок «cblock» (8 байт на $8000: ld bc,123; ret). Заголовок первой программы читает редактор 128K своей рутиной —
+  // имя всё равно берётся из описания ленты; вход USR ловится зондом. Число в строке — как в ПЗУ: набранный текст и следом
+  // $0E + 5 байт; разделитель операторов «:» = $3A, конец строки — $0D
+  {
+    const D = t => [...t].map(c => c.charCodeAt(0)), crc = b => b.reduce((a, x) => a ^ x, 0);
+    const tblk = (flag, d) => { const b = [flag, ...d]; return [b.length + 1 & 255, (b.length + 1) >> 8, ...b, crc(b)]; };
+    const body = [0xEF, 0x22, 0x22, 0xAF, 0x3A, 0xF9, 0xC0, ...D('32768'), 0x0E, 0, 0, 0, 0x80, 0];   // LOAD ""CODE: RANDOMIZE USR 32768
+    const prog = [0, 1, (body.length + 1) & 255, (body.length + 1) >> 8, ...body, 0x0D];
+    const hname = n => [...n].map(c => c.charCodeAt(0)).concat(Array(10 - n.length).fill(32));
+    const code = [1, 123, 0, 0xC9, 0, 0, 0, 0];
+    const tape4 = new Uint8Array([...tblk(0, [0, ...hname('progtest'), prog.length & 255, prog.length >> 8, 1, 0, prog.length & 255, prog.length >> 8]), ...tblk(255, prog),
+      ...tblk(0, [3, ...hname('cblock'), 8, 0, 0, 0x80, 0, 0]), ...tblk(255, code)]);
+    const tail = async () => { dbg.pause(); await call({ type: 'runfor', frames: 60 }); const t = Date.now(); while (dbg.running && Date.now() - t < 3000) dbg.run(Infinity, 50); dbg.pause(); };   // после конца ленты — ещё 60 кадров: последний блок дописывается, USR работает, редактор отчитывается
+    r = await call({ type: 'load', name: 'track.tap', data: tape4.slice().buffer, tapeLoad: false });
+    ok(r.tapeInfo.loaded && typeof r.tapeInfo.loaded.data === 'object' && r.tapeInfo.loaded.headers.length === 0 && dbg.probes.length === 3, 'учёт ленты: зонды стоят (LD-BYTES, USR, конец блока), список пуст');
+    await call({ type: 'reset' });
+    r = await call({ type: 'tape', op: 'load' });
+    if (!HAS_REAL_ROM[128]) { skip('учёт ленты: нужно настоящее ПЗУ 128K (LOAD "" через редактор)'); dbg.pause(); await call({ type: 'tape', op: 'eject' }); }
+    else {
+      const f0 = m.cpu.frame; dbg.fast = true;
+      while (m.tape.playing && m.cpu.frame - f0 < 6000) dbg.run(Infinity, 100);
+      await tail();
+      const L = S.tapeInfo.loaded, d = Object.values(L.data).sort((a, b) => a.start - b.start), cd = d.find(x => x.name === 'cblock');
+      ok(!m.tape.playing && d.length === 2 && d[0].name === 'progtest' && d[0].typeCode === 0 && d[0].length === prog.length && d[0].page === 5 && d[0].start >= 0x5CB0 && d[0].start < 0x6000,
+        `учёт ленты: программа «${d[0] && d[0].name}» → банк ${d[0] && d[0].page}:$${(d[0] && d[0].start || 0).toString(16)} (${d[0] && d[0].length} байт)`);
+      ok(cd && cd.page === 2 && cd.start === 0x8000 && cd.length === 8 && cd.declared === 0x8000 && m.mem[2 * 16384] === 1 && m.mem[2 * 16384 + 3] === 0xC9,
+        `учёт ленты: код «${cd && cd.name}» → банк ${cd && cd.page}:$${(cd && cd.start || 0).toString(16)}, ${cd && cd.length} байт`);
+      ok(L.headers.join() === '0,2' && L.entries.length === 1 && L.entries[0].page === 2 && L.entries[0].addr === 0x8000 && L.entries[0].n === 1,
+        `учёт ленты: заголовки ${L.headers.join(',')} · USR → ${L.entries.map(e => e.page + ':$' + e.addr.toString(16)).join(' ')}`);
+      ok(m.map[m.cpu.pc >> 14] >= m.romBase && m.mem[5 * 16384 + 0x1C3A] === 0xFF, `учёт ленты: после USR программа закончилась — машина в редакторе без ошибки (ERR_NR $${m.mem[5 * 16384 + 0x1C3A].toString(16)})`);
+      // вторая часть многочастной ленты: LOAD "" с выбранного блока (#4 «part2»: другой загрузчик и код на $9C40) — учёт начинается заново
+      const body2 = [0xEF, 0x22, 0x22, 0xAF, 0x3A, 0xF9, 0xC0, ...D('40000'), 0x0E, 0, 0, 0x40, 0x9C, 0], prog2 = [0, 1, (body2.length + 1) & 255, (body2.length + 1) >> 8, ...body2, 0x0D];
+      const tape6 = new Uint8Array([...tape4, ...tblk(0, [0, ...hname('part2'), prog2.length & 255, prog2.length >> 8, 1, 0, prog2.length & 255, prog2.length >> 8]), ...tblk(255, prog2),
+        ...tblk(0, [3, ...hname('dblock2'), 8, 0, 0x40, 0x9C, 0, 0]), ...tblk(255, code)]);
+      await call({ type: 'tape', op: 'eject' });
+      await call({ type: 'load', name: 'track2.tap', data: tape6.slice().buffer, tapeLoad: false });
+      const f2 = m.cpu.frame;
+      r = await call({ type: 'tape', op: 'load', i: 4 });
+      dbg.fast = true;
+      while (m.tape.playing && m.cpu.frame - f2 < 6000) dbg.run(Infinity, 100);
+      await tail();
+      const L2 = S.tapeInfo.loaded;
+      ok(!!r.tape && m.mem[2 * 16384 + 0x1C40] === 1 && m.mem[2 * 16384 + 0x1C43] === 0xC9 && Object.keys(L2.data).join() === '5,7' && L2.headers.join() === '4,6'
+        && L2.entries.length === 1 && L2.entries[0].page === 2 && L2.entries[0].addr === 0x9C40 && L2.data[7].start === 0x9C40,
+        `LOAD "" с блока #4: прочитаны ${Object.keys(L2.data).join(',')} (заголовки ${L2.headers.join(',')}), USR → ${L2.entries.map(e => e.page + ':$' + e.addr.toString(16)).join(' ')}`);
+      await call({ type: 'tape', op: 'eject' });
+      ok(dbg.probes.length === 0 && S.tapeInfo === null, 'учёт ленты: извлечение снимает зонды');
+    }
+  }
   r = await call({ type: 'load', name: 'zxtest.sna', data: SNA().buffer, sym: symText });
   dbg.bps.clear(); dbg.rebuildMasks();                                             // от прежних тестов остались брейкпоинты в памяти снимка
   const f0 = m.cpu.frame;
