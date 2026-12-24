@@ -10,6 +10,24 @@ versions follow [Semantic Versioning](https://semver.org/). The Russian version 
 The version is stored in three places and checked by `bash test/run.sh`:
 the `VERSION` file, `js/version.js` (shown in the toolbar and the Help window) and the `## [X.Y.Z]` heading below.
 
+## [1.7.1] — 2026-12-24
+
+In the listing of the 128K ROM the code after a table began with `and $01`: the rows of unknown bytes hid the
+first two commands of the routine.
+
+### Fixed
+
+- **A data row no longer runs past the start of a known instruction.** Bytes that the analysis did not recognise
+  as code were laid out in `db` rows of four from the first unknown byte — and such a row swallowed the
+  instructions that began inside it. In the 128K ROM (`R1`) the three bytes of a table on `$3A3F` are followed
+  by the keyboard routine `ld e,$80; ld a,(FRAMES); and $01…` on `$3A42`: two rows of `db` covered its first two
+  commands, and the listing showed the code starting from `and $01`, although the analysis knew about all of it.
+  Text strings and collapsed fills behaved the same way. The layout of a window is now a separate function
+  (`layoutRows` in `js/disasm.js`) with tests on the real ROM and on synthetic pages.
+- **The listing stays at its address when it is rebuilt.** When the analysis result arrived after a jump to an
+  address (`Ctrl+G` to a page not analysed yet), the rows inserted above carried the view a hundred bytes away
+  from the selected line. Now the first visible row is the anchor.
+
 ## [1.7.0] — 2026-12-24
 
 A demo loaded, its menu was on the screen — and the keys did nothing: the wizard had left the machine stopped,
@@ -553,6 +571,7 @@ First public release. Before it the whole code base went through a review; the f
   `mksna.py` is fixed, the snapshot is rebuilt, and the tape test now checks that the example really runs
   both from the tape and from the snapshot.
 
+[1.7.1]: https://github.com/LazyInvestor/zxdbg/releases/tag/v1.7.1
 [1.7.0]: https://github.com/LazyInvestor/zxdbg/releases/tag/v1.7.0
 [1.6.0]: https://github.com/LazyInvestor/zxdbg/releases/tag/v1.6.0
 [1.5.1]: https://github.com/LazyInvestor/zxdbg/releases/tag/v1.5.1

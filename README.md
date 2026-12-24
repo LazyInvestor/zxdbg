@@ -1,7 +1,7 @@
 # zxdbg — ZX Spectrum disassembler and debugger in the browser
 
 [![CI](https://github.com/LazyInvestor/zxdbg/actions/workflows/ci.yml/badge.svg)](https://github.com/LazyInvestor/zxdbg/actions/workflows/ci.yml)
-[![Version](https://img.shields.io/badge/version-1.7.0-blue)](CHANGELOG.md)
+[![Version](https://img.shields.io/badge/version-1.7.1-blue)](CHANGELOG.md)
 [![License: MIT](https://img.shields.io/badge/license-MIT-green)](LICENSE)
 
 **[Русская версия этого файла](README.ru.md)**
@@ -207,6 +207,11 @@ Functions, Pseudocode, Source, AI assistant, BASIC.
   then the label stands before the instruction).
 * Labels from sjasmplus `.sym`, automatic labels `sub_XXXX`/`loc_XXXX`, user labels (`:`), comments (`;`),
   code/data marks (`C`/`D`/`U`), editing of bytes (`Ctrl+E`), assembling in place (`A`).
+* What the analysis did not recognise as code is shown as data: `db` rows of up to 4 bytes (dimmed when the bytes
+  are not known to be data either), 4 or more printable characters as text, 16 or more identical bytes as one
+  line (`db $00 × 8192`; double-click expands). A data row ends at the start of the nearest known instruction,
+  so a table of odd length before a routine does not hide its first commands (in the 128K ROM the three bytes
+  on `$3A3F` are followed by the keyboard routine `ld e,$80; ld a,(FRAMES)…` on `$3A42`).
 * Modes **Asm / Source / Graph / Pseudocode**: the listing, the source from the sjasmplus listing (click on a
   line → the disassembler goes there and follows the PC), the block graph of a function, pseudocode.
   A `.lst` listing also gives exact code/data: lines with `db`/`dw`/`ds` are data, with mnemonics — code.
