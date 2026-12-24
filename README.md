@@ -1,7 +1,7 @@
 # zxdbg — ZX Spectrum disassembler and debugger in the browser
 
 [![CI](https://github.com/LazyInvestor/zxdbg/actions/workflows/ci.yml/badge.svg)](https://github.com/LazyInvestor/zxdbg/actions/workflows/ci.yml)
-[![Version](https://img.shields.io/badge/version-1.6.0-blue)](CHANGELOG.md)
+[![Version](https://img.shields.io/badge/version-1.7.0-blue)](CHANGELOG.md)
 [![License: MIT](https://img.shields.io/badge/license-MIT-green)](LICENSE)
 
 **[Русская версия этого файла](README.ru.md)**
@@ -143,6 +143,9 @@ tapes, disks, ROMs, binaries) — such files then open in one go, as before; **F
 the command palette and in the context menu of the file tree) shows the wizard regardless, and the Settings have
 the wizard switch and the reset of the remembered answers.
 
+When the plan stops the machine (the end of a tape, a run of N frames), the result gets **«Run the machine»**: it
+starts the machine and focuses the screen, so the keyboard goes to it — see [Machine screen and keyboard](#machine-screen-and-keyboard).
+
 **Tapes: what was loaded where.** zxdbg follows the machine reading the tape. Every block that the ROM's `LOAD` has
 written to memory is marked in the «Files and media → Tape» panel with the bank and the address it went to
 (`→ 2:$8000` — a click shows it in the disassembler); headers get a «read» mark. When the tape has run to the end,
@@ -275,10 +278,21 @@ on `ret`/`pop` the top rows are removed and fade, the rest move up.
 ## Machine screen and keyboard
 
 The screen is 320×240 with the border and the beam position, scale *fit*/1×/2×/3×, PNG export.
-ZX keyboard: the keyboard-icon button passes the physical keys to the machine (a letter = Caps+letter,
-Shift+letter = a keyword, digits and signs as on the PC: `+` → SS+K, `"` → SS+P…, arrows = Caps+5…8,
-`Esc` = BREAK, `Alt` = Symbol Shift; Ctrl/⌘ stay with the debugger) and the key-icon button is the on-screen
-ZX keyboard (hold the buttons with the mouse). This is how `LOAD ""`, `RUN` and the 128K menu are typed.
+
+**Keyboard.** Click the screen and type — as in any emulator: while the *Screen* window is the focused one, the
+physical keys go to the machine (a letter = Caps+letter, Shift+letter = a keyword, digits and signs as on the PC:
+`+` → SS+K, `"` → SS+P…, arrows = Caps+5…8, `Esc` = BREAK, `Alt` = Symbol Shift; Ctrl/⌘ stay with the debugger);
+click another window and they return to the debugger. The chip «keyboard → machine» in the corner of the screen
+and the button in the toolbar show the current state; the button keeps the keyboard on the machine regardless of
+focus, or turns it off. The key-icon button is the on-screen ZX keyboard: hold the buttons with the mouse, `CS`
+and `SS` latch with a click and stay until the next key; the last row has what the ZX keyboard lacks — the arrows
+(`Caps Shift` + 5–8) and `BRK` (BREAK). This is how `LOAD ""`, `RUN` and the 128K menu are typed.
+
+When the machine is stopped, the screen shows the chip «machine stopped · ▶ F5» — a stopped machine doesn't read
+the keyboard; the chip's button (or `F5`) starts it. The [preparation wizard](#opening-a-file-the-preparation-wizard)
+leaves the machine stopped after a tape or a disk has loaded and offers «Run the machine» at the end. A click on
+the picture only focuses the screen; to run until a scanline use Shift+click, Ctrl+click, a double click or the
+right-click menu.
 
 ## Booting from a disk
 

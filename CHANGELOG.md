@@ -10,6 +10,32 @@ versions follow [Semantic Versioning](https://semver.org/). The Russian version 
 The version is stored in three places and checked by `bash test/run.sh`:
 the `VERSION` file, `js/version.js` (shown in the toolbar and the Help window) and the `## [X.Y.Z]` heading below.
 
+## [1.7.0] — 2026-12-24
+
+A demo loaded, its menu was on the screen — and the keys did nothing: the wizard had left the machine stopped,
+the keyboard wasn't given to it (that needed an icon button, off by default), and the on-screen ZX keyboard has no
+arrows. Now the screen works as in an emulator: click it and type.
+
+### Added
+
+- **The keyboard follows the focus.** While the *Screen* window is the focused one, the physical keys go to the
+  machine; click another window — they return to the debugger. The chip «keyboard → machine» in the corner of the
+  screen and the toolbar button (with a text now instead of a bare icon) show the state; the button keeps the
+  keyboard on the machine regardless of focus or turns it off until the screen is focused again.
+- **The chip «machine stopped».** A stopped machine doesn't read the keyboard: the chip in the corner of the screen
+  says so and has the `F5` button to start; a key pressed on a stopped machine gets a hint.
+- **Arrows and BRK on the on-screen keyboard** (`Caps Shift` + 5–8 and BREAK); `CS` and `SS` latch with a click
+  and stay until the next key, so combinations like `SS+P` or `CS+Space` no longer need two hands. An on-screen key
+  is held for at least two frames — a quick click isn't lost.
+- **«Run the machine»** in the wizard's result when the plan has left the machine stopped (the end of a tape, a run
+  of N frames): it starts the machine and focuses the screen, so the keyboard goes to it at once.
+
+### Changed
+
+- **A click on the picture only focuses the screen** (and gives it the keyboard), as in any emulator. It used to
+  stop the machine at the clicked scanline — which got in the way of «click and play». Run-to-scanline is now
+  Shift+click, Ctrl+click, a double click or the right-click menu.
+
 ## [1.6.0] — 2026-12-24
 
 A tape loaded, the wizard said «done» — and it stayed unclear what had been written where and where the program
@@ -527,6 +553,7 @@ First public release. Before it the whole code base went through a review; the f
   `mksna.py` is fixed, the snapshot is rebuilt, and the tape test now checks that the example really runs
   both from the tape and from the snapshot.
 
+[1.7.0]: https://github.com/LazyInvestor/zxdbg/releases/tag/v1.7.0
 [1.6.0]: https://github.com/LazyInvestor/zxdbg/releases/tag/v1.6.0
 [1.5.1]: https://github.com/LazyInvestor/zxdbg/releases/tag/v1.5.1
 [1.5.0]: https://github.com/LazyInvestor/zxdbg/releases/tag/v1.5.0
