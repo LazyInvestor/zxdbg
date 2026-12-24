@@ -10,6 +10,43 @@ versions follow [Semantic Versioning](https://semver.org/). The Russian version 
 The version is stored in three places and checked by `bash test/run.sh`:
 the `VERSION` file, `js/version.js` (shown in the toolbar and the Help window) and the `## [X.Y.Z]` heading below.
 
+## [1.6.0] — 2026-12-24
+
+A tape loaded, the wizard said «done» — and it stayed unclear what had been written where and where the program
+began; a multi-part demo ended in the BASIC editor with an error, and the disassembler showed the editor loop of the
+ROM. Now zxdbg follows what the machine reads off the tape, tells what went where, opens the disassembler at the
+program's entry point and loads the next part from its own header.
+
+### Added
+
+- **Tape load tracking.** Debugger *probes* (`dbg.probes` — functions called before the instruction at a given
+  address, they don't stop the machine) stand at the entry and at the return of the ROM's `LD-BYTES` and at the
+  `USR` jump. Every block the machine has written to memory is recorded with its name, length, the address and the
+  bank it went to (`tapeInfo.loaded`); the console gets `tape: «name» → bank:address, N bytes` and
+  `USR → bank:address`. In the «Files and media → Tape» panel a data block gets the green mark `→ 2:$9c40` (a click
+  shows it in the disassembler), a header — the «read» mark; the status line of the panel counts the loaded blocks.
+- **The wizard reports a tape.** When the tape has run to the end (the last block gets some more frames to be
+  written and the program to start), the step tells what was read and where the machine is: running the program's
+  code, at the BASIC prompt, or the BASIC error the program ended with (`BASIC: error 4 Out of memory` — the texts
+  as the ROM prints them). Under the steps — the list *Loaded from tape*: block, name, bank:address, size, kind and
+  the «entry point» mark. The disassembler opens at the program's entry — the PC when it is in the code, otherwise
+  the first `USR` address, otherwise the first code block — not at the editor loop of the ROM. The blocks with `USR`
+  entries are marked as code for the analysis. When the program has returned to BASIC with an error, a hint tells how
+  to load the next part.
+- **Multi-part tapes.** Such a demo is a BASIC loader that brings in the first part, which returns to BASIC; the
+  next parts load from their own headers. If a tape has more than one header, step 1 of the wizard gets the
+  **«load from block»** list (headers with names and kinds; `planActions` passes `tapeFrom` to the `tape-load`
+  action), and every header in the Tape panel gets a **▶** button: reset, `LOAD ""` typed and the tape from that
+  block. The worker's `tape {op: 'load'}` takes the block number `i`. `tapeReport` in `js/openplan.js` (what was
+  loaded, what to show, the state of BASIC) is pure logic and is covered by tests.
+
+### Fixed
+
+- **The hint «Drag a snapshot file here…» was drawn over the screen of a program loaded from a tape.** It is meant
+  for an empty workspace, but was switched by a flag that only a snapshot sets; now a tape, a disk or a binary
+  count as loaded too, and the hint needs the workspace to have no windows at all. Its text goes through the
+  translation table — before, it was Russian in the English interface.
+
 ## [1.5.1] — 2026-12-21
 
 A file chosen in the open dialog was thrown away before it was read.
@@ -490,6 +527,7 @@ First public release. Before it the whole code base went through a review; the f
   `mksna.py` is fixed, the snapshot is rebuilt, and the tape test now checks that the example really runs
   both from the tape and from the snapshot.
 
+[1.6.0]: https://github.com/LazyInvestor/zxdbg/releases/tag/v1.6.0
 [1.5.1]: https://github.com/LazyInvestor/zxdbg/releases/tag/v1.5.1
 [1.5.0]: https://github.com/LazyInvestor/zxdbg/releases/tag/v1.5.0
 [1.4.0]: https://github.com/LazyInvestor/zxdbg/releases/tag/v1.4.0

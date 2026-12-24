@@ -1,7 +1,7 @@
 # zxdbg — ZX Spectrum disassembler and debugger in the browser
 
 [![CI](https://github.com/LazyInvestor/zxdbg/actions/workflows/ci.yml/badge.svg)](https://github.com/LazyInvestor/zxdbg/actions/workflows/ci.yml)
-[![Version](https://img.shields.io/badge/version-1.5.1-blue)](CHANGELOG.md)
+[![Version](https://img.shields.io/badge/version-1.6.0-blue)](CHANGELOG.md)
 [![License: MIT](https://img.shields.io/badge/license-MIT-green)](LICENSE)
 
 **[Русская версия этого файла](README.ru.md)**
@@ -142,6 +142,20 @@ window while it runs.
 tapes, disks, ROMs, binaries) — such files then open in one go, as before; **File → Open with options…** (also in
 the command palette and in the context menu of the file tree) shows the wizard regardless, and the Settings have
 the wizard switch and the reset of the remembered answers.
+
+**Tapes: what was loaded where.** zxdbg follows the machine reading the tape. Every block that the ROM's `LOAD` has
+written to memory is marked in the «Files and media → Tape» panel with the bank and the address it went to
+(`→ 2:$8000` — a click shows it in the disassembler); headers get a «read» mark. When the tape has run to the end,
+the wizard reports what was read and where the machine is — running the program's code, at the BASIC prompt, or the
+BASIC error the program ended with — and opens the disassembler at the program's entry point: the PC when it is in
+the code, otherwise the first `USR` address, otherwise the first code block.
+
+![Step 3 for a tape: what was read, where the machine is, the entry point](docs/img/wizard-tape-en.png)
+
+Many demos are **multi-part tapes**: a BASIC loader brings in the first part, it returns to BASIC, and the next
+parts are loaded from their own headers. If a tape has more than one header, step 1 gets the «load from block»
+list — choose the part. Later, the ▶ button next to a header in the Tape panel resets the machine, types `LOAD ""`
+and starts the tape from that block.
 
 ## Interface language
 
@@ -313,7 +327,9 @@ does it. While the tape plays the emulation ignores the speed setting: a 17-minu
 the status bar shows `⏩` by the tape and «MAX», the tape view counts blocks. When the tape ends or is stopped, the
 chosen speed returns. On a machine that has already run, opening a tape only inserts it — the «`LOAD ""`» button in
 the tape view does the same from any state (with a reset). Loading needs a real BASIC ROM; if the model has none, the
-button says so. To interrupt: «Stop» in the tape view or `BREAK`.
+button says so. To interrupt: «Stop» in the tape view or `BREAK`. What has been read and where it went is tracked
+and shown both in the tape view and in the wizard's report — see [Tapes: what was loaded where](#opening-a-file-the-preparation-wizard);
+the ▶ button next to a header loads the tape from that block, which is how the next part of a multi-part demo is loaded.
 
 The **BASIC** window lists the program (`PROG…VARS`) and the variables of the snapshot — numbers, strings,
 numeric and string arrays, `FOR` loop counters — as `snapinfo --basic` does; «show listing» in the tape and disk
