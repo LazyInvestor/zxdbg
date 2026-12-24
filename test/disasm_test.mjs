@@ -1,5 +1,8 @@
 // Round-trip декодер → текст → ассемблер для всех опкодов (включая недокументированные).
-import { decode, text, assemble, format } from '../js/disasm.js';
+import { decode, text, assemble, format, layoutRows } from '../js/disasm.js';
+import { analyze } from '../js/analyze.js';
+import { PAGE } from '../js/consts.js';
+import { HAS_REAL_ROM, ROM128, skip } from './lib/res.mjs';
 let ok = 0, bad = 0, skipped = 0;
 const fails = [];
 function check(code, label) {
@@ -88,5 +91,57 @@ for (const [src, want] of [
 { const mem = [0xED, 0x67, 0xED, 0x6F, 0], r1 = decode(0x8000, a => mem[a - 0x8000] ?? 0), r2 = decode(0x8002, a => mem[a - 0x8000] ?? 0);
   if (r1.mnem === 'rrd' && !r1.ops.length && r2.mnem === 'rld' && !r2.ops.length && text(r1) === 'rrd' && text(r2) === 'rld' && asmS('rrd') === 'ed 67') ok++;
   else { bad++; fails.push(`rrd/rld: «${text(r1)}» → ${asmS(text(r1))} / «${text(r2)}»`); } }
+// строки листинга окна (layoutRows): нераспознанные байты — db по 4, строка — до 48 знаков, заполнение — одной строкой,
+// но строка данных не заходит за ближайшую точку кода. ПЗУ 128K: за таблицей из трёх байт на $3A3F сразу идёт процедура
+// «ld e,$80; ld a,($5c78)» ($3A42) — db по 4 проглатывали обе команды, и код в листинге начинался с «and $01»
+{
+  let lok = 0;
+  const lf = [];
+  const need2 = (cond, msg) => { if (cond) lok++; else { bad++; lf.push(msg); } };
+  const win = (bytes, codeAt, dataAt = () => false, expand) => layoutRows({ page: 2, base: 0, bytes, codeAt, dataAt, decodeAt: a => decode(a, x => bytes[x & (PAGE - 1)]), expand });
+  const sig = rows => rows.map(r => r.kind === 'ins' ? `i${(r.addr & 0x3FFF).toString(16)}:${text(r.d)}` : `${r.kind[0]}${(r.addr & 0x3FFF).toString(16)}+${r.len}${r.unk ? '?' : ''}`).join(' ');
+  // ни одна строка данных/строки/заполнения не накрывает точку кода; каждая инструкция стоит на точке кода
+  const clean = (rows, codeAt) => rows.every(r => r.kind === 'ins' ? codeAt(r.addr) : Array.from({ length: r.len }, (_, i) => r.addr + i).every(x => !codeAt(x)));
+  const bytes = new Uint8Array(PAGE).fill(0xFF);
+  bytes.set([0xAF, 0x3C, 0xC9, 0x0F, 0xFF, 0xF2, 0x1E, 0x80, 0x3A, 0x78, 0x5C, 0xE6, 0x01, 0x20, 0x04, 0xCD, 0xA0, 0x39, 0xC0, 0x21, 0x00, 0x5C], 0x3A3C);   // $3A3C ПЗУ 128K (BASIC)
+  const starts = new Set([0x3A3C, 0x3A3D, 0x3A3E, 0x3A42, 0x3A44, 0x3A47, 0x3A49, 0x3A4B, 0x3A4E, 0x3A4F]);   // старты инструкций — как их отмечает анализ
+  const isCode = a => starts.has(a);
+  let rows = win(bytes, isCode);
+  const head = sig(rows.slice(0, 12));
+  need2(clean(rows, isCode), `строка данных накрыла точку кода: ${head}`);
+  need2(head === 'f0+14908 i3a3c:xor a i3a3d:inc a i3a3e:ret d3a3f+3? i3a42:ld e, $80 i3a44:ld a, ($5c78) i3a47:and $01 i3a49:jr nz, $3a4f i3a4b:call $39a0 i3a4e:ret nz i3a4f:ld hl, $5c00', `таблица 3 байта перед процедурой: ${head}`);
+  const tab = rows.find(r => r.addr === 0x3A3F);
+  need2(!!tab && tab.kind === 'data' && tab.len === 3 && tab.unk === true && tab.phys === (2 << 14) | 0x3A3F, `таблица: строка db на 3 байта, неизвестные данные: ${head}`);
+  // заполнение обрывается на точке кода: в нулях исполнялся nop (вход с середины), остальное — данные по анализу
+  const z = new Uint8Array(PAGE);
+  rows = win(z, a => a === 0x14, a => a > 0x14);
+  need2(sig(rows) === 'f0+20 i14:nop f15+16363', `заполнение до точки кода: ${sig(rows)}`);
+  need2(clean(rows, a => a === 0x14), 'заполнение накрыло точку кода');
+  // строка текста обрывается на точке кода; остаток короче 4 знаков — db
+  const t = new Uint8Array(PAGE);
+  t.set([...'ABCDEFGH'].map(c => c.charCodeAt(0)), 0);
+  rows = win(t, a => a === 2);
+  need2(sig(rows) === 'd0+2? i2:ld b, e s3+5 f8+16376', `строка текста до точки кода: ${sig(rows)}`);
+  // без точек кода — как раньше: db по 4, в конце окна остаток; опознанные данные не подсвечиваются как неизвестные
+  const g = new Uint8Array(PAGE);
+  for (let i = PAGE - 11; i < PAGE; i++) g[i] = 0x80 + i - (PAGE - 11);
+  rows = win(g, () => false, a => a === PAGE - 7);
+  const tail = sig(rows).slice(sig(rows).indexOf(' '));
+  need2(rows.length === 4 && sig(rows).startsWith('f0+16373') && tail === ' d3ff5+4? d3ff9+4 d3ffd+3?', `db по 4 и хвост окна: ${sig(rows)}`);
+  need2(rows[0].len + rows[1].len + rows[2].len + rows[3].len === PAGE, 'строки окна покрывают страницу целиком');
+  // настоящее ПЗУ 128K, статический анализ без исполнения: на всей странице ни одна строка данных не накрывает точку кода
+  if (HAS_REAL_ROM[128]) {
+    const mem = new Uint8Array(10 * PAGE);
+    mem.set(ROM128().subarray(PAGE, 2 * PAGE), 9 * PAGE);               // ROM1 (48K BASIC) — страница 9
+    const A = analyze(mem, [9, 5, 2, 0]), gb = (bm, a) => bm[a >> 3] >> (a & 7) & 1, codeAt = a => !!gb(A.code, a);
+    const pg = layoutRows({ page: 9, base: 0, bytes: mem.subarray(9 * PAGE, 10 * PAGE), codeAt, dataAt: a => !!gb(A.data, a), decodeAt: a => decode(a, x => mem[9 * PAGE + (x & (PAGE - 1))]) });
+    const at = a => pg.find(r => r.addr === a), show = sig(pg.filter(r => r.addr >= 0x3A3C && r.addr < 0x3A50));
+    need2(clean(pg, codeAt), `ПЗУ 128K: строка данных накрыла точку кода — ${pg.filter(r => r.kind !== 'ins' && !clean([r], codeAt)).slice(0, 3).map(r => sig([r])).join(' | ')}`);
+    need2(!!at(0x3A42) && at(0x3A42).kind === 'ins' && text(at(0x3A42).d) === 'ld e, $80' && !!at(0x3A44) && text(at(0x3A44).d) === 'ld a, ($5c78)', `ПЗУ 128K $3A42: ${show}`);
+    ok += lok; lok = 0;
+  } else skip('layout: настоящее 128.rom не найдено — сверка на странице ПЗУ пропущена');
+  for (const f2 of lf) { fails.push(f2); console.log('  ' + f2); }               // этот раздел идёт после печати fails выше
+  ok += lok;
+}
 console.log(`disasm: round-trip ${ok} ok, ${bad} bad, ${skipped} skipped`);
 process.exit(bad ? 1 : 0);

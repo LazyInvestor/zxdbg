@@ -2,6 +2,7 @@ import { T } from './i18n.js';
 // Декодер Z80 (все опкоды, включая недокументированные), форматирование в токены для подсветки
 // и мини-ассемблер. Без состояния: байты читаются через mem(логический адрес).
 import { evaluate } from './expr.js';
+import { PAGE, PAGE_SHIFT } from './consts.js';
 
 export const REG8 = ['b', 'c', 'd', 'e', 'h', 'l', '(hl)', 'a'];
 export const COND = ['nz', 'z', 'nc', 'c', 'po', 'pe', 'p', 'm'];
@@ -458,6 +459,58 @@ export function assemble(src, addr, resolve = () => undefined) {
     }
   }
   throw new Error(T("неизвестная инструкция «{0}»", (mn)));
+}
+
+export const isPrint = v => v >= 32 && v <= 126;
+
+// Строки листинга одного 16K-окна. От точек кода (codeAt(адрес)) инструкции декодируются подряд, остальные байты —
+// печатная строка (≥ 4 знаков, до 48), заполнение (≥ 16 одинаковых байтов, одна строка) или db по 4 байта.
+// Строка данных обрывается на ближайшей точке кода: таблица нечётной длины перед процедурой не должна проглатывать
+// начала инструкций. ПЗУ 128K: за таблицей из трёх байт на $3A3F стоит «ld e,$80» на $3A42 — строки db по 4 съедали её
+// и следующую «ld a,($5c78)», и код в листинге начинался с «and $01».
+// bytes — страница; dataAt(адрес) — байт опознан как данные (иначе строка подсвечивается как неизвестная);
+// expand — Map физ. адрес → адрес, вокруг которого свёрнутое заполнение показано по 4 байта
+export function layoutRows({ page, base, bytes, codeAt, dataAt, decodeAt, expand = new Map() }) {
+  const rows = [], PM = PAGE - 1, end = base + PAGE, clamp = (v, lo, hi) => v < lo ? lo : v > hi ? hi : v;
+  // до точки кода: room[смещение] — сколько байтов до ближайшей точки кода, не меньшей этого смещения (0 — сама точка)
+  const room = new Uint16Array(PAGE + 1);
+  for (let o = PAGE - 1; o >= 0; o--) room[o] = codeAt(base + o) ? 0 : room[o + 1] + 1;
+  let a = base;
+  while (a < end) {
+    const off = a & PM, phys = (page << PAGE_SHIFT) | off, r = room[off];
+    if (!r) {
+      const dd = decodeAt(a);
+      rows.push({ kind: 'ins', addr: a, page, len: dd.len, d: dd, phys });
+      a += dd.len;
+      continue;
+    }
+    let n = 0;
+    while (n < r && n < 48 && isPrint(bytes[off + n])) n++;
+    if (n >= 4) {
+      rows.push({ kind: 'str', addr: a, page, len: n, phys, text: String.fromCharCode(...bytes.subarray(off, off + n)) });
+      a += n;
+      continue;
+    }
+    const v0 = bytes[off];
+    let fn = 1;
+    while (fn < r && bytes[off + fn] === v0) fn++;
+    if (fn >= 16) {
+      const runEnd = a + fn;
+      const cut = expand.get(phys);
+      if (cut === undefined) { rows.push({ kind: 'fill', addr: a, page, len: fn, phys, val: v0 }); a = runEnd; continue; }
+      const dataRow = (x, l) => rows.push({ kind: 'data', addr: x, page, len: l, phys: phys + (x - a), unk: !dataAt(x) });
+      const c0 = clamp(cut - 48, a, runEnd), c1 = Math.min(runEnd, c0 + 128);
+      if (c0 - a >= 16) rows.push({ kind: 'fill', addr: a, page, len: c0 - a, phys, val: v0 }); else for (let x = a; x < c0; x += 4) dataRow(x, Math.min(4, c0 - x));
+      for (let x = c0; x < c1; x += 4) dataRow(x, Math.min(4, c1 - x));
+      if (runEnd - c1 >= 16) rows.push({ kind: 'fill', addr: c1, page, len: runEnd - c1, phys: phys + (c1 - a), val: v0 }); else for (let x = c1; x < runEnd; x += 4) dataRow(x, Math.min(4, runEnd - x));
+      a = runEnd;
+      continue;
+    }
+    const len = Math.min(4, r);
+    rows.push({ kind: 'data', addr: a, page, len, phys, unk: !dataAt(a) });
+    a += len;
+  }
+  return rows;
 }
 
 // разбор диапазона на инструкции (для отображения): пока count инструкций или до конца

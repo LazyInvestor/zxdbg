@@ -4,7 +4,7 @@ import { T } from '../../i18n.js';
 import { S, P, settings, saveSettings, h, on, emit, send, label, labelPhys, decodeAt, pageName, pageShort, physName, hex, clamp, PAGE, PAGE_SHIFT,
   showTip, hideTip, cancelTip, showMenu, prompt2, toast, requestAnalysis, scheduleAnalysis, annChanged, resolveAddr, romFxHint, icon } from '../core.js';
 import { makeGoto } from '../goto.js';
-import { decode, format, isCall, assemble, MNEMONICS, DIRECTIVES, REGS, text as disText } from '../../disasm.js';
+import { decode, format, isCall, assemble, MNEMONICS, DIRECTIVES, REGS, text as disText, layoutRows } from '../../disasm.js';
 import { View } from '../view.js';
 import { WM } from '../wm.js';
 import { BlocksGraph } from './graph.js';
@@ -13,7 +13,6 @@ const WIN_ADDR = [0x0000, 0x4000, 0x8000, 0xC000];
 const ARROW_W = 40;                                                 // ширина поля стрелок переходов (= --w-arr в theme.css)
 const condEval = { nz: f => !(f & 0x40), z: f => !!(f & 0x40), nc: f => !(f & 1), c: f => !!(f & 1), po: f => !(f & 4), pe: f => !!(f & 4), p: f => !(f & 0x80), m: f => !!(f & 0x80) };
 const AYREG = ['Тон A: период мл.', 'Тон A: период ст.', 'Тон B: период мл.', 'Тон B: период ст.', 'Тон C: период мл.', 'Тон C: период ст.', 'Шум: период', 'Микшер', 'Громкость A', 'Громкость B', 'Громкость C', 'Огибающая: период мл.', 'Огибающая: период ст.', 'Огибающая: форма', 'Порт A', 'Порт B'];
-const isPrint = v => v >= 32 && v <= 126;
 const esc = s => String(s).replace(/[&<>"]/g, c => ({ '&': '&amp;', '<': '&lt;', '>': '&gt;', '"': '&quot;' }[c]));
 const TOK = /('[^']*'|"[^"]*"|\$[0-9a-fA-F]+|0x[0-9a-fA-F]+|#[0-9a-fA-F]+|%[01]+|\b\d[\dA-Fa-f]*h\b|\b\d+\b|[A-Za-z_.@][\w.$@]*|\s+|.)/gs;
 
@@ -162,40 +161,10 @@ export class DisasmView extends View {
       }
       return rows;
     }
-    let a = base;
-    while (a < end) {
-      const phys = (page << PAGE_SHIFT) | (a & (PAGE - 1));
-      const isCode = P.ann.code.has(phys) || (!P.ann.data.has(phys) && this.anaCode(a));
-      if (isCode) {
-        const dd = decodeAt(a, d.map);
-        rows.push({ kind: 'ins', addr: a, page, len: dd.len, d: dd, phys });
-        a += dd.len;
-      } else {
-        let n = 0;
-        const pg = S.memPage(page);
-        while (n < end - a && n < 48 && isPrint(pg[(a + n) & (PAGE - 1)])) n++;
-        if (n >= 4) {
-          rows.push({ kind: 'str', addr: a, page, len: n, phys, text: String.fromCharCode(...pg.subarray(a & (PAGE - 1), (a & (PAGE - 1)) + n)) });
-          a += n; continue;
-        }
-        const v0 = pg[a & (PAGE - 1)];
-        let fn = 1;
-        while (fn < end - a && fn < PAGE && pg[(a + fn) & (PAGE - 1)] === v0) fn++;
-        if (fn >= 16) {
-          const cut = d.expand.get(phys), runEnd = a + fn;
-          if (cut === undefined) { rows.push({ kind: 'fill', addr: a, page, len: fn, phys, val: v0 }); a = runEnd; continue; }
-          const c0 = clamp(cut - 48, a, runEnd), c1 = Math.min(runEnd, c0 + 128);
-          const dataRow = (x, l) => rows.push({ kind: 'data', addr: x, page, len: l, phys: phys + (x - a), unk: !this.anaData(x) && !P.ann.data.has(phys + (x - a)) });
-          if (c0 - a >= 16) rows.push({ kind: 'fill', addr: a, page, len: c0 - a, phys, val: v0 }); else for (let x = a; x < c0; x += 4) dataRow(x, Math.min(4, c0 - x));
-          for (let x = c0; x < c1; x += 4) dataRow(x, Math.min(4, c1 - x));
-          if (runEnd - c1 >= 16) rows.push({ kind: 'fill', addr: c1, page, len: runEnd - c1, phys: phys + (c1 - a), val: v0 }); else for (let x = c1; x < runEnd; x += 4) dataRow(x, Math.min(4, runEnd - x));
-          a = runEnd; continue;
-        }
-        rows.push({ kind: 'data', addr: a, page, len: Math.min(4, end - a), phys, unk: !this.anaData(a) && !P.ann.data.has(phys) });
-        a += Math.min(4, end - a);
-      }
-    }
-    return rows;
+    const pbase = page << PAGE_SHIFT, physOf = a => pbase | (a & (PAGE - 1));
+    return layoutRows({ page, base, bytes: S.memPage(page), decodeAt: a => decodeAt(a, d.map), expand: d.expand,
+      codeAt: a => P.ann.code.has(physOf(a)) || (!P.ann.data.has(physOf(a)) && this.anaCode(a)),
+      dataAt: a => this.anaData(a) || P.ann.data.has(physOf(a)) });
   }
   srcRow(l, page, base) {
     const addr = l.bytes.length ? l.addr : (l.addr >= base && l.addr < base + PAGE ? l.addr : base);
@@ -214,12 +183,20 @@ export class DisasmView extends View {
     for (let w = 0; w < 4; w++) if (keys[w] !== d.winKey[w]) { changed = true; break; }
     if (!changed) return false;
     d.winKey = keys;
+    // якорь прокрутки — первая видимая строка: после перекладки (пришёл анализ, изменились пометки) окно остаётся на том же
+    // адресе, иначе вставленные выше строки уводят вид (Ctrl+G на ещё не проанализированную страницу — на сотню байт)
+    const r0 = this.ROW(), topIdx = Math.max(0, Math.floor(L.scrollTop / r0)), anchor = d.rows[topIdx], dTop = L.scrollTop - topIdx * r0;
+    const anchorWin = anchor ? [0, 1, 2, 3].find(w => topIdx >= d.winStart[w] && topIdx < (w < 3 ? d.winStart[w + 1] : d.rows.length)) : -1;
     const rows = [];
     for (let w = 0; w < 4; w++) { d.winStart[w] = rows.length; rows.push(...this.buildWindow(w)); }
     d.rows = rows;
+    this.sizeSpacers();
+    if (anchorWin >= 0 && d.map[anchorWin] === anchor.page) {              // страница окна сменилась — старого адреса здесь нет
+      const i = this.rowOfAddr(anchor.page, anchor.addr & (PAGE - 1));
+      if (i >= d.winStart[anchorWin] && i < (anchorWin < 3 ? d.winStart[anchorWin + 1] : rows.length) && i !== topIdx) L.scrollTop = Math.max(0, i * r0 + dTop);   // та же страница в двух окнах — ищем в своём
+    }
     if (d.sel) { const i = this.rowOfAddr(d.sel.page, d.sel.addr & (PAGE - 1)); d.sel = i >= 0 ? rows[i] : null; }
     if (!d.sel) d.selTargets = null;                    // выбранной строки больше нет — пунктирные цели выбора тоже
-    this.sizeSpacers();
     return true;
   }
   // высота прокрутки: строки пула позиционируются абсолютно и не занимают места в потоке — высоту списка задаёт нижний распорщик,
