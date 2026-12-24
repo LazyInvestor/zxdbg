@@ -14,6 +14,9 @@ const ZX_ROWS = [
 ];
 const ZX_OF = {}; for (const row of ZX_ROWS) for (const [n, r, b] of row) ZX_OF[n] = [r, b];
 const CS = [0, 0], SS = [7, 1];
+// чего на клавиатуре ZX нет: стрелки — красные символы 5–8 с Caps Shift, BRK — BREAK (Caps Shift + Space)
+const ZX_EXTRA = [['←', [CS, ZX_OF['5']]], ['↓', [CS, ZX_OF['6']]], ['↑', [CS, ZX_OF['7']]], ['→', [CS, ZX_OF['8']]], ['BRK', [CS, [7, 0]]]];
+const ZX_ARROW_KEY = { '←': '5', '↓': '6', '↑': '7', '→': '8' };
 // знаки — с Symbol Shift (как на настоящей клавиатуре ZX)
 const ZX_PUNCT = { '"': 'P', ':': 'Z', ';': 'O', ',': 'N', '.': 'M', '/': 'V', '(': '9', ')': '0', '-': 'J', '+': 'K', '*': 'B', '=': 'L', '<': 'R', '>': 'T', '?': 'C', '£': '3' };
 // физическая клавиша → комбинация клавиш ZX. Буква = Caps+буква (даёт букву в любом режиме ввода), Shift+буква = ключевое слово;
@@ -48,14 +51,40 @@ export class ScreenView extends View {
     this.marks = [];
     this.keysDown = new Map();                                     // id → комбинация [row, bit]
     this.keyTime = new Map(); this.keyTimers = new Map();          // физические: время нажатия и отложенное отпускание
+    this.latch = new Set(); this.keysOff = false;                  // защёлкнутые CS/SS экранной клавиатуры; keysOff — клавиатуру машине отключили кнопкой (до следующего фокуса экрана)
+    this._focusAt = -1e9; this._pauseHintAt = -1e9;                // _focusAt — когда окно экрана получило фокус (нужно кнопке: её щелчок сам даёт фокус)
+  }
+  // клавиатура идёт машине, когда это включено кнопкой (всегда) или когда окно экрана в фокусе (как в эмуляторе: щёлкнул экран — печатаешь машине,
+  // щёлкнул другое окно — отладчику); keysOff — выключили кнопкой при текущем фокусе
+  get keysToMachine() { return !!this.params.capture || (WM.focused === this && !this.keysOff); }
+  // кнопка обновляется на месте: щелчок по ней при нефокусированном экране сначала даёт фокус (и это событие), и перерисовка
+  // панели при pointerdown съела бы сам click
+  syncKeys() {
+    if (!this.keysToMachine) this.releaseAll();
+    if (this.capEl) { this.capEl.classList.toggle('on', this.keysToMachine); this.capEl.querySelector('span').textContent = this.keysToMachine ? T('клавиатура → машине') : T('клавиатура → отладчику'); }
+    if (this.visible) this.draw(); WM.tickTitles();
+  }
+  // точка щелчка в координатах окна экрана (320×240): пиксель и масштаб
+  pos(e) {
+    const r = this.cv.getBoundingClientRect(), s = r.width / W;
+    return { x: Math.floor((e.clientX - r.left) / s), y: Math.floor((e.clientY - r.top) / s), s };
+  }
+  // запустить машину до строки развёртки под точкой: Shift+щелчок, двойной щелчок или правая кнопка → меню
+  runToScanline(e) {
+    const p = this.pos(e), sx = p.x - DISP_X, sy = p.y - DISP_Y;
+    if (sx < 0 || sx > 255 || sy < 0 || sy > 191) return;
+    const line = S.screenLine + sy, off = sx * 4;
+    send('raster', { line, off });
+    toast(T("запуск до строки {0}, такт {1}", (line), (line * LINE_T + off)));
   }
   // ---------- клавиатура ----------
-  press(id, combo) { this.keysDown.set(id, combo); if (id.startsWith('k:')) { if (!this.keyTime) this.keyTime = new Map(); this.keyTime.set(id, performance.now()); } this.flushKeys(); }
-  // отпустить; физические клавиши держатся минимум 45 мс (2 кадра) — иначе машина между опросами не увидит нажатие
+  press(id, combo) { this.keysDown.set(id, combo); this.keyTime.set(id, performance.now()); this.flushKeys(); }
+  // отпустить; клавиша держится минимум 45 мс (2 кадра) — иначе машина между опросами не увидит нажатие (и слишком быстрый
+  // щелчок по экранной клавиатуре тоже); физические — только пока клавиатура отдана машине
   release(id) {
-    const t = this.keyTime && this.keyTime.get(id);
-    const go = () => { if (this.keyTime) this.keyTime.delete(id); if (this.keysDown.delete(id)) this.flushKeys(); };
-    if (t !== undefined && this.params.capture) { const wait = 45 - (performance.now() - t); if (wait > 0) { clearTimeout(this.keyTimers.get(id)); this.keyTimers.set(id, setTimeout(go, wait)); return; } }
+    const t = this.keyTime.get(id);
+    const go = () => { this.keyTime.delete(id); if (this.keysDown.delete(id)) this.flushKeys(); };
+    if (t !== undefined && (id.startsWith('vk:') || this.keysToMachine)) { const wait = 45 - (performance.now() - t); if (wait > 0) { clearTimeout(this.keyTimers.get(id)); this.keyTimers.set(id, setTimeout(go, wait)); return; } }
     go();
   }
   releaseAll() { if (this.keysDown.size) { this.keysDown.clear(); this.flushKeys(); } }
@@ -69,20 +98,36 @@ export class ScreenView extends View {
     for (const combo of combos) for (const [r, b] of combo) m[r] &= ~(1 << b) & 255;
     if (shift && (needCS || !combos.length)) for (const [r, b] of shift) m[r] &= ~(1 << b) & 255;
     send('keys', { matrix: m }).catch(() => {});
-    if (this.kbdEl) for (const el of this.kbdEl.querySelectorAll('[data-k]')) el.classList.toggle('down', this.keysDown.has('vk:' + el.dataset.k));
+    if (this.kbdEl) for (const el of this.kbdEl.querySelectorAll('[data-k]')) el.classList.toggle('down', this.keysDown.has('vk:' + el.dataset.k) || this.keysDown.has('vk:latch:' + el.dataset.k));
   }
   buildKbd() {
     this.kbdEl = h('div.vkbd' + (this.params.kbd ? '' : '.hidden'));
+    const keyEl = (name, id, combo, ext = '') => {
+      const k = h('div.k' + (/^(CS|SS|⏎|␣)$/.test(name) ? ' mod' : '') + ext, { 'data-k': id, text: name,
+        title: name === 'CS' ? 'Caps Shift' : name === 'SS' ? 'Symbol Shift' : name === '⏎' ? 'Enter' : name === '␣' ? 'Space' : name === 'BRK' ? T('BREAK (Caps Shift + Space): остановить программу, листинг, загрузку')
+          : ZX_ARROW_KEY[name] ? T('Caps Shift + {0}', (ZX_ARROW_KEY[name])) : name });
+      k.addEventListener('pointerdown', e => {
+        e.preventDefault();
+        if (id === '0,0' || id === '7,1') {                        // CS/SS защёлкиваются: щёлкнули — держится до следующей клавиши (как на экранной клавиатуре телефона)
+          if (this.latch.has(id)) { this.latch.delete(id); this.release('vk:latch:' + id); }
+          else { this.latch.add(id); this.press('vk:latch:' + id, combo); }
+          this.flushKeys(); return;
+        }
+        this.press('vk:' + id, combo);                            // id с префиксом x — стрелки и BRK: комбинация с Caps Shift, сама клавиша CS не подсвечивается
+        const up = () => { this.release('vk:' + id); for (const m of this.latch) this.release('vk:latch:' + m); this.latch.clear(); removeEventListener('pointerup', up); removeEventListener('pointercancel', up); };
+        addEventListener('pointerup', up); addEventListener('pointercancel', up);
+      });
+      return k;
+    };
     for (const row of ZX_ROWS) {
       const kr = h('div.kr');
-      for (const [name, r, b] of row) {
-        const id = r + ',' + b;
-        const k = h('div.k' + (/^(CS|SS|⏎|␣)$/.test(name) ? ' mod' : ''), { 'data-k': id, text: name, title: name === 'CS' ? 'Caps Shift' : name === 'SS' ? 'Symbol Shift' : name === '⏎' ? 'Enter' : name === '␣' ? 'Space' : name });
-        k.addEventListener('pointerdown', e => { e.preventDefault(); this.press('vk:' + id, [[r, b]]); const up = () => { this.release('vk:' + id); removeEventListener('pointerup', up); removeEventListener('pointercancel', up); }; addEventListener('pointerup', up); addEventListener('pointercancel', up); });
-        kr.append(k);
-      }
+      for (const [name, r, b] of row) kr.append(keyEl(name, r + ',' + b, [[r, b]]));
       this.kbdEl.append(kr);
     }
+    const kx = h('div.kr.kx');                                    // последняя строка — чего на ZX нет: стрелки и BRK
+    for (const [name, combo] of ZX_EXTRA) kx.append(keyEl(name, 'x' + name, combo, ' ext'));
+    kx.append(h('div.k.hintk', { text: T('стрелки — Caps Shift + 5–8 · CS и SS защёлкиваются щелчком') }));
+    this.kbdEl.append(kx);
     return this.kbdEl;
   }
   init() {
@@ -93,14 +138,23 @@ export class ScreenView extends View {
     this.markEl = h('div.raster-marks');
     this.tip = h('div.raster-tip.hidden');
     this.wrap.append(this.cv, this.line, this.markEl, this.tip);
+    // таблички состояния в углу экрана — чтобы было видно, почему клавиши «не работают»: машина остановлена или клавиатура не ей
+    this.osdRun = h('button', { type: 'button', html: icon('play', 11) + '<span>F5</span>', title: T('Запустить машину (F5)'), on: { click: e => { e.stopPropagation(); send('run').catch(() => {}); } } });
+    this.osdPause = h('div.chip.pause', {}, h('span', { text: '⏸ ' + T('машина остановлена') }), this.osdRun);
+    this.osdKeys = h('div.chip.keys', {}, h('span', { text: '⌨ ' + T('клавиатура → машине') }));
+    this.wrap.append(this.osd = h('div.screen-osd', {}, this.osdPause, this.osdKeys));
     this.bar = h('div.view-toolbar');
     this.body.append(this.bar, this.wrap, this.buildKbd());
     this._onKey = e => {
-      if (!this.params.capture || e.ctrlKey || e.metaKey || isTyping(e) || $('#modal') && !$('#modal').classList.contains('hidden')) return;
+      if (!this.keysToMachine || e.ctrlKey || e.metaKey || isTyping(e) || $('#modal') && !$('#modal').classList.contains('hidden')) return;
       const combo = physToZX(e);
       if (!combo) return;
       e.preventDefault(); e.stopPropagation();
-      if (e.type === 'keydown') { if (!e.repeat) this.press('k:' + e.code, combo); } else this.release('k:' + e.code);
+      if (e.type === 'keydown') {
+        if (!e.repeat) this.press('k:' + e.code, combo);
+        // на остановленной машине клавиши уходят в матрицу, но их никто не читает — сказать об этом один раз
+        if (!S.running && performance.now() - this._pauseHintAt > 4000) { this._pauseHintAt = performance.now(); toast(T('машина остановлена и клавиатуру не читает — запуск: F5 или ▶ над экраном')); }
+      } else this.release('k:' + e.code);
     };
     this._onBlur = () => this.releaseAll();
     document.addEventListener('keydown', this._onKey, true);
@@ -109,12 +163,8 @@ export class ScreenView extends View {
     // высота области экрана меняется вместе с панелью/подвалом окна — следим именно за ней
     this._ro2 = new ResizeObserver(() => { if (this.visible) this.layout(); });
     this._ro2.observe(this.wrap);
-    const pos = e => {
-      const r = this.cv.getBoundingClientRect(), s = r.width / W;
-      return { x: Math.floor((e.clientX - r.left) / s), y: Math.floor((e.clientY - r.top) / s), s };
-    };
     this.cv.addEventListener('mousemove', e => {
-      const p = pos(e), sx = p.x - DISP_X, sy = p.y - DISP_Y;
+      const p = this.pos(e), sx = p.x - DISP_X, sy = p.y - DISP_Y;
       if (sx < 0 || sx > 255 || sy < 0 || sy > 191) { this.tip.classList.add('hidden'); return; }
       const line = S.screenLine + sy, t = line * LINE_T + sx * 4 + (sx < 32 ? 24 : 0) * 0;
       const addr = 0x4000 + ((sy & 0xC0) << 5) + ((sy & 7) << 8) + ((sy >> 3) & 7) * 32 + (sx >> 2);
@@ -123,16 +173,16 @@ export class ScreenView extends View {
       this.tip.style.left = clamp(p.x, 0, W - 230) * p.s + 'px'; this.tip.style.top = Math.max(0, p.y - 24) * p.s + 'px';
     });
     this.cv.addEventListener('mouseleave', () => this.tip.classList.add('hidden'));
+    // щелчок по экрану — как во всяком эмуляторе: фокус и клавиатура машине (панель под курсором даёт фокус сама). Остановка на
+    // строке развёртки — только с модификатором или двойным щелчком: обычный щелчок машину не останавливает
     this.cv.addEventListener('click', e => {
-      const p = pos(e), sx = p.x - DISP_X, sy = p.y - DISP_Y;
-      if (sx < 0 || sx > 255 || sy < 0 || sy > 191) return;
-      const line = S.screenLine + sy, off = sx * 4;
-      send('raster', { line, off });
-      toast(T("запуск до строки {0}, такт {1}", (line), (line * LINE_T + off)));
+      if (e.shiftKey || e.ctrlKey || e.metaKey) return this.runToScanline(e);
+      if (this.keysOff) { this.keysOff = false; this.syncKeys(); }
     });
+    this.cv.addEventListener('dblclick', e => { e.preventDefault(); this.runToScanline(e); });
     this.cv.addEventListener('contextmenu', e => {
       e.preventDefault();
-      const p = pos(e), sx = p.x - DISP_X, sy = p.y - DISP_Y, inside = sx >= 0 && sx <= 255 && sy >= 0 && sy <= 191;
+      const p = this.pos(e), sx = p.x - DISP_X, sy = p.y - DISP_Y, inside = sx >= 0 && sx <= 255 && sy >= 0 && sy <= 191;
       const line = S.screenLine + Math.max(0, sy), off = Math.max(0, sx) * 4;
       showMenu([
         inside && { label: T("Запустить до строки {0} (такт {1})", (line), (line * LINE_T + off)), on: () => send('raster', { line, off }) },
@@ -151,29 +201,43 @@ export class ScreenView extends View {
       on('frame', () => this.draw()),
       on('state', () => this.draw()),
       on('load', () => { this.marks = []; this.drawMarks(); }),
+      // фокус перешёл на экран: клавиатура — машине (и щелчок, которым это случилось, только фокусирует); ушёл с экрана — отладчику
+      on('focus', v => { if (v === this) { this.keysOff = false; this._focusAt = performance.now(); } else if (!this.params.capture) this.releaseAll(); this.syncKeys(); }),
     ];
     this.buildBar();
   }
   destroy() {
     // удерживаемые клавиши отпускаем и отменяем отложенные отпускания: keyup после закрытия окна уже не придёт
     for (const t of this.keyTimers.values()) clearTimeout(t);
-    this.keyTimers.clear(); this.keyTime.clear();
+    this.keyTimers.clear(); this.keyTime.clear(); this.latch.clear();
     this.releaseAll();
     for (const f of this._offs || []) f(); if (this._ro2) this._ro2.disconnect(); document.removeEventListener('keydown', this._onKey, true); document.removeEventListener('keyup', this._onKey, true); removeEventListener('blur', this._onBlur);
   }
   show() { this.visible = true; this.layout(); this.draw(); }
   resized() { this.layout(); this.draw(); }
-  get subtitle() { return T("рамка {0} · {1}{2}", (S.border), (S.running ? T('выполняется') : T('остановлен')), (this.params.capture ? T(' · клавиатура → машине') : '')); }
+  get subtitle() { return T("рамка {0} · {1}{2}", (S.border), (S.running ? T('выполняется') : T('остановлен')), (this.keysToMachine ? T(' · клавиатура → машине') : '')); }
   buildBar() {
     this.bar.innerHTML = '';
     const zb = (txt, z, title) => h('button', { type: 'button', text: txt, title, class: (this.params.zoom || 0) === z ? 'on' : '',
       on: { click: () => { this.params.zoom = z; this.layout(); this.draw(); this.buildBar(); } } });
     const tgl = (key, html, title) => h('button', { type: 'button', html, title, class: this.params[key] ? 'on' : '',
-      on: { click: () => { this.params[key] = !this.params[key]; this.buildBar(); this.layout(); this.draw(); if (key === 'kbd') this.kbdEl.classList.toggle('hidden', !this.params.kbd); else if (!this.params.capture) this.releaseAll(); WM.tickTitles(); } } });
+      on: { click: () => { this.params[key] = !this.params[key]; this.buildBar(); this.layout(); this.draw(); if (key === 'kbd') this.kbdEl.classList.toggle('hidden', !this.params.kbd); WM.tickTitles(); } } });
+    // клавиатура: включена — «заклёпка» (всегда машине), выключена — по фокусу окна; выключают при включённой — до следующего фокуса экрана
+    const capBtn = this.capEl = h('button', { type: 'button', html: icon('keyboard', 13) + '<span>' + (this.keysToMachine ? T('клавиатура → машине') : T('клавиатура → отладчику')) + '</span>', class: this.keysToMachine ? 'on' : '',
+      title: T('Передавать физическую клавиатуру машине (LOAD "", RUN…). Когда окно экрана в фокусе, клавиатура и так идёт машине; щёлкните другое окно — она вернётся отладчику. Кнопка: включить постоянно или выключить. Буквы — с Caps Shift, Shift+буква — ключевое слово, Alt — Symbol Shift, стрелки — Caps Shift + 5–8, Esc — BREAK; Ctrl/⌘ — у отладчика'),
+      // щелчок по кнопке, когда экран не в фокусе, сначала фокусирует экран — и «по фокусу» клавиатура уже машине; смотрим,
+      // какой она была до этого щелчка: выключена — включить («заклёпка»), заклёпка — снять, по фокусу — выключить до следующего фокуса
+      on: { click: () => {
+        const pinned = !!this.params.capture, wasOn = pinned || (WM.focused === this && !this.keysOff && performance.now() - this._focusAt > 500);
+        if (!wasOn) { this.params.capture = true; this.keysOff = false; }
+        else if (pinned) { this.params.capture = false; this.keysOff = WM.focused === this; }
+        else this.keysOff = true;
+        this.syncKeys();
+      } } });
     this.bar.append(zb(T('Вписать'), 0, T('Масштаб по размеру окна')), zb('1×', 1, T('Масштаб 1:1')), zb('2×', 2, T('Масштаб 2:1')), zb('3×', 3, T('Масштаб 3:1')), h('span.grow'),
-      h('span.hint', { text: T('щелчок — остановка на строке развёртки · правая кнопка — меню') }),
-      tgl('capture', icon('keyboard', 13), T('Передавать физическую клавиатуру машине (LOAD "", RUN…). Буквы — с Caps Shift, Shift+буква — ключевое слово, Alt — Symbol Shift; Ctrl/⌘ — у отладчика')),
-      tgl('kbd', icon('key-round', 13), T('Экранная клавиатура ZX (удерживайте кнопки мышью)')),
+      h('span.hint', { text: T('щелчок — клавиатура машине · Shift+щелчок или двойной — остановка на строке развёртки · правая кнопка — меню') }),
+      capBtn,
+      tgl('kbd', icon('key-round', 13), T('Экранная клавиатура ZX: удерживайте кнопки мышью; CS и SS защёлкиваются щелчком и держатся до следующей клавиши; стрелки — Caps Shift + 5–8, BRK — BREAK')),
       h('button', { type: 'button', html: icon('image-down', 13) + '<span>PNG</span>', title: T('Сохранить экран (без рамки)'), on: { click: () => this.png(false) } }));
   }
   layout() {
@@ -198,6 +262,7 @@ export class ScreenView extends View {
     // луч
     const s = this.scale || 1, row = S.t / LINE_T - S.screenLine;
     if (settings.beam && row >= 0 && row < 192) { this.line.classList.remove('hidden'); this.line.style.top = row * s + 'px'; } else this.line.classList.add('hidden');
+    if (this.osd) { this.osdPause.classList.toggle('hidden', !!S.running); this.osdKeys.classList.toggle('hidden', !this.keysToMachine); }
     this.setFoot(T("frame <b>{0}</b> · T <b>{1}</b> · строка <b>{2}</b>/{3} · рамка <b>{4}</b>{5}{6}", (padN(S.frame, 7)), (padN(S.t, 5)), (padN(Math.floor(S.t / LINE_T), 3)), (S.lines), (S.border), (S.tape && S.tape.playing ? T(' · ▶ лента') : ''), (S.disk ? T(' · диск') : '')));
   }
   drawMarks() {

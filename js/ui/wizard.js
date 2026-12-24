@@ -368,7 +368,10 @@ export function openWizard(item, { companions = [] } = {}) {
       !st.aiTaken && P.ann.aiPending() ? h('button', { type: 'button', text: T('Принять все предложения ИИ ({0})', (P.ann.aiPending())), on: { click: () => { aiAcceptAll(); st.aiTaken = true; render(); } } }) : null);
     const buttons = () => {
       if (st.step === 2) return h('div.btns', {}, st.done
-        ? h('button.pri', { type: 'button', text: T('Закрыть'), on: { click: () => mapi.close() } })
+        // машина после подготовки остановлена (дождались конца ленты, прогнали кадры) — предложить пустить: смотреть демо, а не разбирать
+        ? [!S.running ? h('button.pri', { type: 'button', text: '▶ ' + T('Запустить машину'), title: T('Машина остановлена — запустить (F5). Клавиатура пойдёт ей, как только окно экрана в фокусе'),
+             on: { click: async () => { await send('run').catch(() => {}); mapi.close(); const sv = WM.ofType('screen')[0]; if (sv) WM.focus(sv); } } }) : null,
+           h('button', { type: 'button', text: T('Закрыть'), class: S.running ? 'pri' : '', on: { click: () => mapi.close() } })]
         : h('button.danger', { type: 'button', text: T('Остановить'), on: { click: () => { st.stop = true; AI.stop = true; render(); } } }));
       const why = blocked();
       return h('div.btns', {}, h('span.dim', { text: why || '' }), h('button', { type: 'button', text: T('Отмена'), on: { click: () => mapi.close() } }),
