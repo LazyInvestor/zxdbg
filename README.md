@@ -1,7 +1,7 @@
 # zxdbg — ZX Spectrum disassembler and debugger in the browser
 
 [![CI](https://github.com/LazyInvestor/zxdbg/actions/workflows/ci.yml/badge.svg)](https://github.com/LazyInvestor/zxdbg/actions/workflows/ci.yml)
-[![Version](https://img.shields.io/badge/version-1.8.0-blue)](CHANGELOG.md)
+[![Version](https://img.shields.io/badge/version-1.9.0-blue)](CHANGELOG.md)
 [![License: MIT](https://img.shields.io/badge/license-MIT-green)](LICENSE)
 
 **[Русская версия этого файла](README.ru.md)**
@@ -323,9 +323,19 @@ physical keys go to the machine (a letter = Caps+letter, Shift+letter = a keywor
 `+` → SS+K, `"` → SS+P…, arrows = Caps+5…8, `Esc` = BREAK, `Alt` = Symbol Shift; Ctrl/⌘ stay with the debugger);
 click another window and they return to the debugger. The chip «keyboard → machine» in the corner of the screen
 and the button in the toolbar show the current state; the button keeps the keyboard on the machine regardless of
-focus, or turns it off. The key-icon button is the on-screen ZX keyboard: hold the buttons with the mouse, `CS`
-and `SS` latch with a click and stay until the next key; the last row has what the ZX keyboard lacks — the arrows
-(`Caps Shift` + 5–8) and `BRK` (BREAK). This is how `LOAD ""`, `RUN` and the 128K menu are typed.
+focus, or turns it off. The key-icon button is the on-screen ZX Spectrum keyboard, as on the case of the
+Spectrum+: grey keys with the real legends (taken from the ROM and checked against ZEsarUX): red Symbol Shift
+signs on the keys, yellow Extended-mode functions above the letters (`SIN`, `CODE`, `PEEK`…), red keywords of
+the K mode below them (`PLOT`, `PRINT`…); above the digits — the colours (`PAPER n`) and the Caps Shift
+functions (`EDIT`, `CAPS LOCK`, the arrows ← ↓ ↑ →, `GRAPHICS`, `DELETE`), below — the 128K BASIC words
+(`DEF FN`… `FORMAT`). All of it is clickable: hold a key with the mouse, or just click a Symbol Shift sign or a
+graphics square on a key, a yellow legend, a colour or an arrow — the machine receives the right combination by
+itself (Extended mode and graphics get their preparatory `Caps Shift` + `Symbol Shift` / `Caps Shift` + 9, and
+graphics mode is left after the block). `CS` and `SS` latch with a click and stay until the next key; the word
+`BREAK` on the `SPACE` key is BREAK. The open keyboard is taller than before, so the floating window and the
+docked pane grow when it is opened. This is how `LOAD ""`, `RUN` and the 128K menu are typed.
+
+![The on-screen ZX Spectrum keyboard: PRINT SIN(3) typed with the mouse — the yellow legend SIN switches Extended mode on by itself](docs/img/keyboard-en.png)
 
 When the machine is stopped, the screen shows the chip «machine stopped · ▶ F5» — a stopped machine doesn't read
 the keyboard; the chip's button (or `F5`) starts it. The [preparation wizard](#opening-a-file-the-preparation-wizard)

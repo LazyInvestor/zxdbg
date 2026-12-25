@@ -10,6 +10,33 @@ versions follow [Semantic Versioning](https://semver.org/). The Russian version 
 The version is stored in three places and checked by `bash test/run.sh`:
 the `VERSION` file, `js/version.js` (shown in the toolbar and the Help window) and the `## [X.Y.Z]` heading below.
 
+## [1.9.0] — 2026-12-25
+
+The on-screen keyboard was a grid of small buttons with bare letters, while on a real Spectrum every key carries
+a keyword, a Symbol Shift sign and an Extended-mode function. Now it looks and works like the keyboard of the
+Spectrum+ case — and every legend can be clicked.
+
+### Added
+
+- **The on-screen keyboard in the style of the ZX Spectrum.** Grey keys with the real legends: red Symbol Shift
+  signs on the keys, yellow Extended-mode functions above the letters (`SIN`, `CODE`, `PEEK`…), red keywords of
+  the K mode below them (`PLOT`, `PRINT`…); above the digits — the colours (`PAPER n`) and the Caps Shift
+  functions (`EDIT`, `CAPS LOCK`, `TRUE VIDEO`, `INV. VIDEO`, ← ↓ ↑ →, `GRAPHICS`, `DELETE`), below — the 128K
+  BASIC words (`DEF FN`… `FORMAT`); `ENTER`, `CAPS SHIFT`, `SYMBOL SHIFT` and `BREAK SPACE` as on the case.
+- **The legends are clickable.** A yellow legend, a colour, an arrow, a Symbol Shift sign or a block-graphics
+  square on a key sends the machine the very combination: Extended mode and graphics get their preparatory
+  press (`Caps Shift` + `Symbol Shift`, `Caps Shift` + 9) by themselves, and graphics mode is left after the
+  block. `CS`/`SS` still latch with a click; the word `BREAK` on the `SPACE` key is BREAK. The floating window
+  and the docked pane grow when the keyboard is opened, so that the screen stays visible.
+- **`js/keys.js`** — the matrix, the legends and the key sequences without DOM. `test/keys_test.mjs` checks
+  every layer of all 40 keys against the real 48K ROM (K, Symbol Shift, Caps Shift, Extended mode, Extended +
+  Caps Shift, graphics) and the pixels of the block characters.
+
+### Fixed
+
+- The physical keyboard sent `(`, `)` and `£` as Symbol Shift + 9, 0 and 3 — that is `)`, `_` and `#`. Now
+  `(` = SS+8, `)` = SS+9, `£` = SS+X, as on the real keyboard.
+
 ## [1.8.0] — 2026-12-25
 
 A fresh page always opened at `$0000` over a black screen, and it was impossible to tell whether a program was in
@@ -618,6 +645,7 @@ First public release. Before it the whole code base went through a review; the f
   `mksna.py` is fixed, the snapshot is rebuilt, and the tape test now checks that the example really runs
   both from the tape and from the snapshot.
 
+[1.9.0]: https://github.com/LazyInvestor/zxdbg/releases/tag/v1.9.0
 [1.8.0]: https://github.com/LazyInvestor/zxdbg/releases/tag/v1.8.0
 [1.7.1]: https://github.com/LazyInvestor/zxdbg/releases/tag/v1.7.1
 [1.7.0]: https://github.com/LazyInvestor/zxdbg/releases/tag/v1.7.0
