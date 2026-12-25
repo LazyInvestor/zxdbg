@@ -1,7 +1,7 @@
 # zxdbg — ZX Spectrum disassembler and debugger in the browser
 
 [![CI](https://github.com/LazyInvestor/zxdbg/actions/workflows/ci.yml/badge.svg)](https://github.com/LazyInvestor/zxdbg/actions/workflows/ci.yml)
-[![Version](https://img.shields.io/badge/version-1.9.0-blue)](CHANGELOG.md)
+[![Version](https://img.shields.io/badge/version-1.10.0-blue)](CHANGELOG.md)
 [![License: MIT](https://img.shields.io/badge/license-MIT-green)](LICENSE)
 
 **[Русская версия этого файла](README.ru.md)**
@@ -448,14 +448,33 @@ the key is taken from the settings field (stored only in the browser's localStor
 variables of the server (`OPENAI_API_KEY`, `ANTHROPIC_API_KEY`, `OPENROUTER_API_KEY`, `ZAI_API_KEY`) — keys are
 never written to disk and never get into the log.
 
-* *Analyze the function under the cursor* — the disassembled text of the function goes to the model, the answer
-  (name, purpose, prototype, comments per line, variables, callees) is shown as a card.
+![AI assistant: a program analysed by a local model and the program overview](docs/img/ai-en.png)
+
+* *Analyze the function under the cursor* — the listing, the pseudocode and the call information go to the
+  model, the answer (name, purpose, prototype, comments per line, variables) is shown as a card. The cursor may
+  stand on any address inside the function; when there is no recognised code at the address — the button
+  *Mark as code and analyze*. A function longer than 200 lines is analysed in parts — at the starts of basic
+  blocks.
+* *PC bank* / *Whole program* — analysis of all found code in every bank: subroutines and the code outside
+  subroutines (program start, main loop, handlers), with no hidden limit. Callees are analysed first — by the
+  time a caller is analysed its callees are already named, and the model sees those names. Units already
+  analysed are skipped, so after *Stop* a new run continues from the same place; *Stop* really stops the
+  model — the server closes its connection to Ollama. System code (the 128K editor routines in bank 5) is
+  skipped.
+* **Program overview** — when the whole-program analysis finishes, the model writes a continuous overview of
+  what the program is and how it is built: start-up, banks, main loop, interrupts, music, graphics. The
+  *Program overview* tab in the window, the *Save .md* button; the overview is stored in the project.
 * *Accept* / *Reject* / *Ask again* — suggestions are kept in the project until accepted; *Accept all* applies
   them to the disassembler, the function list and the pseudocode.
-* *PC bank* / *Whole program* — batch analysis of the found functions (up to 60 per run).
+* Every request carries the facts about the program (what is loaded where, the entry point, the names of the
+  functions already analysed in the bank) and a cheat sheet of ZX Spectrum idioms (`out ($fe),a` — border,
+  `halt` and a frame, `#7ffd`, AY, `rst $10`). Ollama answers follow a JSON schema; comments that merely
+  restate the instruction and “variables” named after registers are filtered out.
 
-The quality depends on the model: a local 8B model is enough for names and short comments, complex code needs
-a large provider.
+The quality depends on the model. A general-purpose local model (llama3.1:8b, 5 GB) is enough for subroutine
+names, short descriptions and an overview of a small program; for dense code install a coder model — e.g.
+`ollama pull qwen2.5-coder:7b` (the AI window suggests it) — or use a large cloud provider. An error of one
+function (a broken answer, a too long request) does not stop the analysis; three errors in a row do.
 
 ## Machine models
 

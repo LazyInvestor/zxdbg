@@ -10,6 +10,58 @@ versions follow [Semantic Versioning](https://semver.org/). The Russian version 
 The version is stored in three places and checked by `bash test/run.sh`:
 the `VERSION` file, `js/version.js` (shown in the toolbar and the Help window) and the `## [X.Y.Z]` heading below.
 
+## [1.10.0] — 2026-12-25
+
+“Analyse whole program” took at most 60 functions, cut the list silently and, on “Stop”, let the model finish
+answering the abandoned request; the “ResizeObserver loop…” toast looked like a program error. The analysis is now
+one process over all the code — with a plan, continuation after a stop and an overview of the program at the end.
+
+### Added
+
+- **Whole-program analysis as one process.** The plan is built from all functions and the code outside
+  subroutines (program start, main loop, handlers): fragments lying entirely inside another unit are not analysed
+  twice, system code (the 128K editor routines in bank 5) is skipped, there is no hidden limit any more. Callees
+  are analysed first — by the time a caller is analysed its callees are already named, and the model sees those
+  names in the listing. Units already analysed are skipped; after “Stop” a new run continues from the same place.
+- **Large functions — in parts.** A listing longer than 200 lines is cut at the starts of basic blocks; the first
+  part gives the name, purpose and prototype, the others — a note on their role and comments.
+- **Program overview.** When the whole-program analysis finishes, the model writes a continuous overview — what
+  the program is and how it is built: start-up, banks, main loop, interrupts, music, graphics. The “Program
+  overview” tab in the AI window, a “Save .md” button; the overview is stored in the project.
+- **Program context in every request**: what is loaded where (tape blocks), the entry point, the names of the
+  functions already analysed in the bank, whether the code was executed; code outside subroutines is named by its
+  role in the program. A cheat sheet of ZX Spectrum idioms (`out ($fe),a` for the border, `halt` and a frame,
+  `#7ffd`, AY, `rst $10`) — a general-purpose local model recognises them far more often with it.
+- **Real cancellation.** “Stop” closes the server's connection to Ollama (`POST /api/ai/cancel`) and the model
+  stops generating — the next request does not wait for the abandoned answer. Ollama's answer is read as a stream.
+- **Ollama answers follow a JSON schema** (a strict output format): no “corrupted JSON” and no answers in prose.
+- **Progress in the AI window**: share done, time left estimate, tokens per second; a click on a log line shows
+  the function; after a stop — a hint that a new run continues.
+- **“Analyse function under cursor” from any address.** The cursor may stand anywhere inside a function; when
+  there is no recognised code at the address — the button “Mark as code and analyse”.
+- **Model tip.** For a local model that is not from a “coder” family the AI window suggests a coder one
+  (`ollama pull qwen2.5-coder:7b`); dismissing the tip is remembered.
+
+### Changed
+
+- Cleaner suggestions: comments that merely restate the instruction (“load A into HL”, “increment HL”, “function
+  start”) do not reach the project; variables named after registers (`HL`, `A`), shorter than three characters or
+  with addresses in the name are dropped; repeated names get a suffix (`FILL_SCREEN_2`).
+- The analysis core moved to `js/aicore.js` (plan, prompts, answer parsing — no DOM), the test `test/ai_test.mjs`.
+- The marker `/* i18n:ignore */ … /* i18n:end */` in `tools/i18n.mjs`: service strings between the markers are
+  not UI texts.
+
+### Fixed
+
+- **Static analysis of 128K.** The built-in names `$5B00–$5CB5` (the 128K editor routines in RAM and the system
+  variables) were treated as “probable function starts” after `ret`/`jp`, and the traversal ran through the screen
+  and the system variables as if they were code: in a 128K demo 31 “functions” out of 49 were such garbage. Now
+  only user labels and labels from `.sym` can be code candidates.
+- `out ($fe),a` and `in a,($fe)` are recognised as the ULA port regardless of the high byte of A — “#FE write” and
+  “#FE read” get into the function's features.
+- The browser warning “ResizeObserver loop completed with undelivered notifications” is no longer shown as a red
+  toast.
+
 ## [1.9.0] — 2026-12-25
 
 The on-screen keyboard was a grid of small buttons with bare letters, while on a real Spectrum every key carries
@@ -645,6 +697,7 @@ First public release. Before it the whole code base went through a review; the f
   `mksna.py` is fixed, the snapshot is rebuilt, and the tape test now checks that the example really runs
   both from the tape and from the snapshot.
 
+[1.10.0]: https://github.com/LazyInvestor/zxdbg/releases/tag/v1.10.0
 [1.9.0]: https://github.com/LazyInvestor/zxdbg/releases/tag/v1.9.0
 [1.8.0]: https://github.com/LazyInvestor/zxdbg/releases/tag/v1.8.0
 [1.7.1]: https://github.com/LazyInvestor/zxdbg/releases/tag/v1.7.1
