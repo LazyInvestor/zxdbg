@@ -420,15 +420,41 @@ pre.code { margin: 0; padding: 8px 10px; font-size: var(--font-list); line-heigh
 ::-webkit-scrollbar-thumb:hover { background: var(--dim2); background-clip: content-box; border: 2px solid transparent; } ::-webkit-scrollbar-corner { background: transparent; }
 * { scrollbar-width: thin; scrollbar-color: var(--border2) transparent; }
 
-/* ---------- экранная клавиатура ZX ---------- */
-.vkbd { display: grid; gap: 3px; padding: 4px 6px 5px; background: var(--bg2); border-top: 1px solid var(--border); flex: none; user-select: none; }
-.vkbd .kr { display: grid; grid-template-columns: repeat(10, 1fr); gap: 3px; }
-.vkbd .k { height: 20px; border: 1px solid var(--border2); border-radius: 4px; background: var(--panel2); color: var(--text); font-size: 11px; display: flex; align-items: center; justify-content: center; cursor: pointer; }
-.vkbd .k.mod { color: var(--accent); }
-.vkbd .k:hover { background: var(--panel3); }
-.vkbd .k.down { background: var(--accent); color: #04191a; border-color: var(--accent); }
-.vkbd .kr.kx { grid-template-columns: repeat(5, 1fr) 5fr; }           /* последняя строка: стрелки, BRK и подсказка */
-.vkbd .k.hintk { border-color: transparent; background: none; color: var(--dim); cursor: default; justify-content: flex-start; padding-left: 8px; font-size: 10.5px; }
+/* ---------- экранная клавиатура ZX Spectrum: как на корпусе Spectrum+ ---------- */
+/* серые клавиши, на них чёрные буквы/цифры и красные знаки Symbol Shift; над и под клавишами надписи с корпуса: жёлтые — E-режим,
+   красные — ключевые слова и функции Caps Shift, цвета — PAPER n. Все надписи нажимаются. Сетка 10 × 14, клавиши-модификаторы
+   и Enter занимают по три ряда */
+.vkbd { display: grid; grid-template-columns: repeat(10, minmax(44px, 1fr)); gap: 2px 3px; padding: 7px 8px 5px; border-top: 1px solid var(--border); flex: none; user-select: none; overflow-x: auto; overflow-y: hidden;
+  font-family: 'Helvetica Neue', Arial, system-ui, sans-serif; background: var(--kb-case);
+  --kb-case: #16161a; --kb-cap: #d9d9d4; --kb-cap2: #c3c3be; --kb-edge: #8d8d88; --kb-ink: #17171a; --kb-red: #ff5a4f; --kb-yel: #ffd93d; --kb-hint: #8d929b; --kb-w: #fff; --kb-b: var(--text); }
+html[data-theme="paper"] .vkbd { --kb-case: #cdc8bf; --kb-cap: #f7f4ed; --kb-cap2: #e1dcd2; --kb-edge: #a39d92; --kb-red: #c61d12; --kb-yel: #7a5900; --kb-hint: #4a4b52; --kb-w: #3a3f47; --kb-b: #111; }
+.vkbd .k { position: relative; height: 28px; border-radius: 7px; background: linear-gradient(var(--kb-cap), var(--kb-cap2)); border: 1px solid var(--kb-edge); border-bottom-width: 3px;
+  box-shadow: inset 0 1px 0 rgba(255, 255, 255, .5), 0 1px 2px rgba(0, 0, 0, .5); color: var(--kb-ink); font-size: 13px; font-weight: 700; line-height: 1; cursor: pointer;
+  display: flex; align-items: center; justify-content: center; overflow: hidden; }
+.vkbd .k:hover { background: linear-gradient(#ebebe7, var(--kb-cap)); }
+.vkbd .k.down, .vkbd .k.seq, .vkbd .lg.down, .vkbd .lg.seq { transform: translateY(2px); border-bottom-width: 1px; background: linear-gradient(var(--kb-cap2), #adada8); box-shadow: inset 0 2px 5px rgba(0, 0, 0, .3); }
+.vkbd .k.m { flex-direction: column; gap: 2px; font-size: 9px; height: auto; }               /* Caps Shift, Symbol Shift, Break Space: три ряда */
+.vkbd .k.m.down { box-shadow: inset 0 0 0 2px var(--accent), inset 0 2px 5px rgba(0, 0, 0, .3); }   /* защёлкнут: Caps Shift / Symbol Shift держится */
+.vkbd .k.e { font-size: 9px; height: auto; }
+.vkbd .k > b { line-height: 1; }
+.vkbd .k.d > b { position: absolute; left: 7px; top: 5px; }
+.vkbd .k.l > b { margin-right: auto; margin-left: 7px; }
+/* уголки клавиши — отдельные кнопки: знак Symbol Shift, блок графики, слово BREAK */
+.vkbd .k .z { position: absolute; border-radius: 4px; line-height: 1; color: var(--kb-red); font-size: 9px; font-weight: 700; font-style: normal; cursor: pointer; padding: 2px; }
+.vkbd .k .z:hover { background: rgba(0, 0, 0, .1); }
+.vkbd .k .z.ss { left: 3px; bottom: 1px; }
+.vkbd .k.l .z.ss { left: auto; right: 3px; }
+.vkbd .k .z.g { right: 2px; top: 2px; color: var(--kb-ink); }
+.vkbd .k .z.brk { left: 3px; top: 3px; }
+/* надписи вокруг клавиш */
+.vkbd .lg { min-height: 12px; display: flex; align-items: center; justify-content: center; border-radius: 3px; font-size: 8.5px; font-weight: 700; line-height: 1.15; text-align: center; cursor: pointer; }
+.vkbd .lg:hover { background: rgba(255, 255, 255, .12); }
+.vkbd .lg.e { color: var(--kb-yel); } .vkbd .lg.kw, .vkbd .lg.cs { color: var(--kb-red); font-size: 8px; }
+.vkbd .lg.tok { color: var(--kb-red); opacity: .8; cursor: default; } .vkbd .lg.tok:hover { background: none; }
+.vkbd .lg.off { cursor: default; } .vkbd .lg.off:hover { background: none; }
+.vkbd .lg.c0 { color: var(--kb-b); } .vkbd .lg.c1 { color: var(--blue); } .vkbd .lg.c2 { color: var(--red); } .vkbd .lg.c3 { color: var(--magenta); }
+.vkbd .lg.c4 { color: var(--green); } .vkbd .lg.c5 { color: var(--cyan); } .vkbd .lg.c6 { color: var(--yellow); } .vkbd .lg.c7 { color: var(--kb-w); }
+.vkbd .khint { font-size: 10px; color: var(--kb-hint); padding-top: 3px; white-space: nowrap; overflow: hidden; text-overflow: ellipsis; }
 .screen-osd { position: absolute; top: 6px; right: 8px; display: flex; gap: 6px; pointer-events: none; z-index: 2; }   /* таблички состояния в углу экрана */
 .screen-osd .chip { display: inline-flex; align-items: center; gap: 6px; padding: 2px 8px; border-radius: 12px; background: rgba(8, 12, 18, .82); border: 1px solid var(--border2); color: var(--text); font-size: 11.5px; white-space: nowrap; }
 .screen-osd .chip.pause { color: var(--yellow); border-color: color-mix(in srgb, var(--yellow) 45%, transparent); padding-right: 4px; }

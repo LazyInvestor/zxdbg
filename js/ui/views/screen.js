@@ -4,41 +4,13 @@ import { S, settings, $, h, on, emit, send, hex, W, H, download, showMenu, toast
 import { WM } from '../wm.js';
 import { DISP_X, DISP_Y, LINE_T } from '../../consts.js';
 import { View } from '../view.js';
+import { ZX_ROWS, ZX_KEYS, LEGENDS, legendText, keySeq, blockQuads, SPACE, ENTER, physToZX } from '../../keys.js';
 
-// ---------- клавиатура ZX Spectrum (матрица 8 строк × 5 бит; бит = 0 → нажата) ----------
-const ZX_ROWS = [
-  [['1', 3, 0], ['2', 3, 1], ['3', 3, 2], ['4', 3, 3], ['5', 3, 4], ['6', 4, 4], ['7', 4, 3], ['8', 4, 2], ['9', 4, 1], ['0', 4, 0]],
-  [['Q', 2, 0], ['W', 2, 1], ['E', 2, 2], ['R', 2, 3], ['T', 2, 4], ['Y', 5, 4], ['U', 5, 3], ['I', 5, 2], ['O', 5, 1], ['P', 5, 0]],
-  [['A', 1, 0], ['S', 1, 1], ['D', 1, 2], ['F', 1, 3], ['G', 1, 4], ['H', 6, 4], ['J', 6, 3], ['K', 6, 2], ['L', 6, 1], ['⏎', 6, 0]],
-  [['CS', 0, 0], ['Z', 0, 1], ['X', 0, 2], ['C', 0, 3], ['V', 0, 4], ['B', 7, 4], ['N', 7, 3], ['M', 7, 2], ['SS', 7, 1], ['␣', 7, 0]],
-];
-const ZX_OF = {}; for (const row of ZX_ROWS) for (const [n, r, b] of row) ZX_OF[n] = [r, b];
-const CS = [0, 0], SS = [7, 1];
-// чего на клавиатуре ZX нет: стрелки — красные символы 5–8 с Caps Shift, BRK — BREAK (Caps Shift + Space)
-const ZX_EXTRA = [['←', [CS, ZX_OF['5']]], ['↓', [CS, ZX_OF['6']]], ['↑', [CS, ZX_OF['7']]], ['→', [CS, ZX_OF['8']]], ['BRK', [CS, [7, 0]]]];
-const ZX_ARROW_KEY = { '←': '5', '↓': '6', '↑': '7', '→': '8' };
-// знаки — с Symbol Shift (как на настоящей клавиатуре ZX)
-const ZX_PUNCT = { '"': 'P', ':': 'Z', ';': 'O', ',': 'N', '.': 'M', '/': 'V', '(': '9', ')': '0', '-': 'J', '+': 'K', '*': 'B', '=': 'L', '<': 'R', '>': 'T', '?': 'C', '£': '3' };
-// физическая клавиша → комбинация клавиш ZX. Буква = Caps+буква (даёт букву в любом режиме ввода), Shift+буква = ключевое слово;
-// Ctrl/⌘ остаются за отладчиком; Alt = Symbol Shift
-export function physToZX(e) {
-  const c = e.code || '';
-  let m;
-  if ((m = /^Key([A-Z])$/.exec(c))) return e.shiftKey ? [ZX_OF[m[1]]] : [CS, ZX_OF[m[1]]];
-  if ((m = /^Digit(\d)$/.exec(c))) return [ZX_OF[m[1]]];
-  if (c === 'Enter' || c === 'NumpadEnter') return [[6, 0]];
-  if (c === 'Space') return [[7, 0]];
-  if (c === 'Backspace') return [CS, ZX_OF['0']];                          // DELETE = CS+0
-  if (c === 'Escape') return [CS, [7, 0]];                                   // BREAK
-  if (c === 'ArrowUp') return [CS, ZX_OF['7']];                            // красные символы: 5 ←, 6 ↓, 7 ↑, 8 →
-  if (c === 'ArrowDown') return [CS, ZX_OF['6']];
-  if (c === 'ArrowLeft') return [CS, ZX_OF['5']];
-  if (c === 'ArrowRight') return [CS, ZX_OF['8']];
-  if (c === 'ShiftLeft' || c === 'ShiftRight') return [CS];
-  if (c === 'AltLeft' || c === 'AltRight') return [SS];
-  const p = ZX_PUNCT[e.key];
-  return p ? [SS, ZX_OF[p]] : null;
-}
+// клавиатура ZX Spectrum: матрица, легенды и последовательности нажатий — keys.js; здесь только экранная кнопочная
+// мс: подготовительный шаг (Caps Shift + Symbol Shift, Caps Shift + 9) держится и отпускается перед клавишей, а её
+// минимум удержания больше обычного — ПЗУ должно увидеть нажатие в двух опросах подряд и успеть заметить отпускание
+const SEQ_HOLD = 90, SEQ_GAP = 60;
+const sleep = ms => new Promise(r => setTimeout(r, ms));
 const isTyping = e => { const t = e.target; return !!t && ((t.tagName === 'INPUT' && !/^(checkbox|radio|range|file|button)$/.test(t.type)) || t.tagName === 'TEXTAREA' || t.tagName === 'SELECT' || t.isContentEditable); };
 
 export class ScreenView extends View {
@@ -79,12 +51,12 @@ export class ScreenView extends View {
   }
   // ---------- клавиатура ----------
   press(id, combo) { this.keysDown.set(id, combo); this.keyTime.set(id, performance.now()); this.flushKeys(); }
-  // отпустить; клавиша держится минимум 45 мс (2 кадра) — иначе машина между опросами не увидит нажатие (и слишком быстрый
-  // щелчок по экранной клавиатуре тоже); физические — только пока клавиатура отдана машине
-  release(id) {
+  // отпустить; клавиша держится минимум min мс (по умолчанию 45 — 2 кадра) — иначе машина между опросами не увидит
+  // нажатие (и слишком быстрый щелчок по экранной клавиатуре тоже); физические — только пока клавиатура отдана машине
+  release(id, min = 45) {
     const t = this.keyTime.get(id);
     const go = () => { this.keyTime.delete(id); if (this.keysDown.delete(id)) this.flushKeys(); };
-    if (t !== undefined && (id.startsWith('vk:') || this.keysToMachine)) { const wait = 45 - (performance.now() - t); if (wait > 0) { clearTimeout(this.keyTimers.get(id)); this.keyTimers.set(id, setTimeout(go, wait)); return; } }
+    if (t !== undefined && (id.startsWith('vk:') || this.keysToMachine)) { const wait = min - (performance.now() - t); if (wait > 0) { clearTimeout(this.keyTimers.get(id)); this.keyTimers.set(id, setTimeout(go, wait)); return; } }
     go();
   }
   releaseAll() { if (this.keysDown.size) { this.keysDown.clear(); this.flushKeys(); } }
@@ -100,34 +72,94 @@ export class ScreenView extends View {
     send('keys', { matrix: m }).catch(() => {});
     if (this.kbdEl) for (const el of this.kbdEl.querySelectorAll('[data-k]')) el.classList.toggle('down', this.keysDown.has('vk:' + el.dataset.k) || this.keysDown.has('vk:latch:' + el.dataset.k));
   }
+  // щелчок по легенде: машина получает последовательность нажатий (E-режим — сначала Caps Shift + Symbol Shift, графика —
+  // Caps Shift + 9; отпустить, затем клавиша). Последняя клавиша держится, пока кнопка под пальцем; отпустили раньше —
+  // нажмётся и отпустится сама. Защёлкнутые CS/SS снимаются: иначе E-режим + буква превратился бы в E-режим + Caps Shift
+  async seqTap(el, steps) {
+    const id = 'vk:' + el.dataset.k;                  // с префиксом vk: — как у обычных клавиш экранной клавиатуры: release держит её не меньше минимума
+    const token = Symbol(), kid = id + ':p' + (this.seqN++);
+    this.seqTok.set(el, token);
+    let up = false;
+    const onUp = () => { up = true; removeEventListener('pointerup', onUp); removeEventListener('pointercancel', onUp); };
+    addEventListener('pointerup', onUp); addEventListener('pointercancel', onUp);
+    for (const m of this.latch) this.release('vk:latch:' + m);
+    this.latch.clear();
+    el.classList.add('seq');
+    for (const step of steps.slice(0, -1)) {
+      this.press(kid, step); await sleep(SEQ_HOLD); this.release(kid, 0); await sleep(SEQ_GAP);
+      if (this.seqTok.get(el) !== token || !el.isConnected) { el.classList.remove('seq'); return; }
+    }
+    el.classList.remove('seq');
+    removeEventListener('pointerup', onUp); removeEventListener('pointercancel', onUp);
+    this.press(id, steps[steps.length - 1]);
+    const done = () => { this.release(id, SEQ_HOLD); removeEventListener('pointerup', done); removeEventListener('pointercancel', done); };
+    if (up) done(); else { addEventListener('pointerup', done); addEventListener('pointercancel', done); }
+  }
+  // экранная клавиатура — как на корпусе Spectrum+: серые клавиши с настоящими легендами (keys.js), вокруг них красные и жёлтые
+  // надписи с корпуса — их тоже можно нажать, и машина получит то самое сочетание. Сетка 10 × 14: над цифрами ряд цветов и ряд
+  // функций Caps Shift, под ними — слова 128K BASIC; у каждого ряда букв — жёлтый ряд E-режима, клавиши и красный ряд ключевых слов
   buildKbd() {
     this.kbdEl = h('div.vkbd' + (this.params.kbd ? '' : '.hidden'));
-    const keyEl = (name, id, combo, ext = '') => {
-      const k = h('div.k' + (/^(CS|SS|⏎|␣)$/.test(name) ? ' mod' : '') + ext, { 'data-k': id, text: name,
-        title: name === 'CS' ? 'Caps Shift' : name === 'SS' ? 'Symbol Shift' : name === '⏎' ? 'Enter' : name === '␣' ? 'Space' : name === 'BRK' ? T('BREAK (Caps Shift + Space): остановить программу, листинг, загрузку')
-          : ZX_ARROW_KEY[name] ? T('Caps Shift + {0}', (ZX_ARROW_KEY[name])) : name });
-      k.addEventListener('pointerdown', e => {
-        e.preventDefault();
-        if (id === '0,0' || id === '7,1') {                        // CS/SS защёлкиваются: щёлкнули — держится до следующей клавиши (как на экранной клавиатуре телефона)
-          if (this.latch.has(id)) { this.latch.delete(id); this.release('vk:latch:' + id); }
-          else { this.latch.add(id); this.press('vk:latch:' + id, combo); }
-          this.flushKeys(); return;
-        }
-        this.press('vk:' + id, combo);                            // id с префиксом x — стрелки и BRK: комбинация с Caps Shift, сама клавиша CS не подсвечивается
-        const up = () => { this.release('vk:' + id); for (const m of this.latch) this.release('vk:latch:' + m); this.latch.clear(); removeEventListener('pointerup', up); removeEventListener('pointercancel', up); };
-        addEventListener('pointerup', up); addEventListener('pointercancel', up);
-      });
-      return k;
-    };
-    for (const row of ZX_ROWS) {
-      const kr = h('div.kr');
-      for (const [name, r, b] of row) kr.append(keyEl(name, r + ',' + b, [[r, b]]));
-      this.kbdEl.append(kr);
-    }
-    const kx = h('div.kr.kx');                                    // последняя строка — чего на ZX нет: стрелки и BRK
-    for (const [name, combo] of ZX_EXTRA) kx.append(keyEl(name, 'x' + name, combo, ' ext'));
-    kx.append(h('div.k.hintk', { text: T('стрелки — Caps Shift + 5–8 · CS и SS защёлкиваются щелчком') }));
-    this.kbdEl.append(kx);
+    this.seqTok = new Map(); this.seqN = 0;
+    let n = 0;
+    const uid = el => { el.dataset.k = 'u' + n++; return el; };
+    const down = (el, fn) => { el.addEventListener('pointerdown', e => { e.preventDefault(); e.stopPropagation(); fn(); }); return el; };
+    // обычная клавиша: держится, пока кнопка под пальцем; защёлкнутые CS/SS действуют на неё и снимаются с отпусканием
+    const plain = (el, combo) => down(el, () => {
+      const id = el.dataset.k;
+      this.press('vk:' + id, combo);
+      const up = () => { this.release('vk:' + id); for (const m of this.latch) this.release('vk:latch:' + m); this.latch.clear(); removeEventListener('pointerup', up); removeEventListener('pointercancel', up); };
+      addEventListener('pointerup', up); addEventListener('pointercancel', up);
+    });
+    // CS/SS защёлкиваются: щёлкнули — держится до следующей клавиши (как на экранной клавиатуре телефона)
+    const latch = el => down(el, () => {
+      const id = el.dataset.k;
+      if (this.latch.has(id)) { this.latch.delete(id); this.release('vk:latch:' + id); }
+      else { this.latch.add(id); this.press('vk:latch:' + id, [ZX_KEYS[id]]); }
+      this.flushKeys();
+    });
+    const seq = (el, steps) => down(uid(el), () => this.seqTap(el, steps));
+    // row / col — клетка сетки (от 1); span — сколько рядов занимает; full — вся ширина
+    const place = (el, row, col, span = 1, full = false) => { el.style.gridRow = span > 1 ? `${row} / ${row + span}` : String(row); el.style.gridColumn = full ? '1 / -1' : String(col); return el; };
+    // надпись вокруг клавиши: click — последовательность, которую она нажимает; без click — просто подпись
+    const legend = (cls, text, title, click) => click ? seq(h('div.lg.' + cls, { text, title }), click()) : h('div.lg.' + cls + (title ? '' : '.off'), { text, title: title || undefined });
+    // блок графики 2 × 2: закрашенные квадраты знака, остальные — светлые
+    const block = code => '<svg width="12" height="12" viewBox="0 0 12 12">' + blockQuads(code).map((on, i) => `<rect x="${(i & 1) * 7}" y="${(i >> 1) * 7}" width="5" height="5" rx="1" fill="${on ? 'currentColor' : 'rgba(0,0,0,.13)'}"/>`).join('') + '</svg>';
+    const [digits, qwerty, home, bottom] = ZX_ROWS;
+    // --- цифры: над ними цвета (E-режим: PAPER n) и функции Caps Shift, на клавише — цифра, знак Symbol Shift и блок графики, под ними — слова 128K
+    digits.forEach((d, i) => {
+      const l = LEGENDS[d], num = d === '0' ? 0 : +d;
+      this.kbdEl.append(place(legend('cs', l.csName, T('Caps Shift + {0}: {1}', (d), (l.csName)), () => keySeq(d, 'cs')), 2, i + 1));
+      this.kbdEl.append(place(l.paper ? legend('e c' + num, l.paper, T('E-режим + {0}: PAPER {1} — бумага цвета «{2}»; с Caps Shift — INK {1}', (d), (num), (l.paper)), () => keySeq(d, 'e')) : h('div.lg.off'), 1, i + 1));
+      const cap = h('div.k.d', { title: T('{0} — цифра; Symbol Shift + {0} — «{1}»; Caps Shift + {0} — {2}', (d), (legendText(l.ss)), (l.csName)) });
+      cap.append(h('b', { text: d }));
+      cap.append(seq(h('i.z.ss', { text: legendText(l.ss), title: T('Symbol Shift + {0} — «{1}»', (d), (legendText(l.ss))) }), keySeq(d, 'ss')));
+      if (l.g !== null) cap.append(seq(h('i.z.g', { html: block(d === '8' ? 0x8F : l.g), title: T('Графика: Caps Shift + 9, отпустить, затем {0}', (d)) }), keySeq(d, d === '8' ? 'gs' : 'g')));
+      this.kbdEl.append(place(plain(uid(cap), [ZX_KEYS[d]]), 3, i + 1));
+      this.kbdEl.append(place(h('div.lg.tok', { text: l.tok128, title: T('{0} — ключевое слово 128K BASIC: на 128K набирается по буквам, на 48K такой команды нет', (l.tok128)) }), 4, i + 1));
+    });
+    // --- ряд букв: жёлтые легенды E-режима, клавиши со знаками Symbol Shift, красные ключевые слова (то же нажатие, что и клавиша)
+    const letters = (ids, top) => ids.forEach((id, i) => {
+      const l = LEGENDS[id], tip = T('{0}: в K-режиме — ключевое слово {1}, в L-режиме — буква, с Caps Shift — заглавная', (id), (legendText(l.k)));
+      this.kbdEl.append(place(legend('e', legendText(l.e), T('E-режим (Caps Shift + Symbol Shift, отпустить) + {0} — {1}', (id), (legendText(l.e))), () => keySeq(id, 'e')), top, i + 1));
+      const cap = h('div.k.l', { title: tip });
+      cap.append(h('b', { text: id }), seq(h('i.z.ss', { text: legendText(l.ss), title: T('Symbol Shift + {0} — «{1}»', (id), (legendText(l.ss))) }), keySeq(id, 'ss')));
+      this.kbdEl.append(place(plain(uid(cap), [ZX_KEYS[id]]), top + 1, i + 1));
+      this.kbdEl.append(place(plain(uid(h('div.lg.kw', { text: legendText(l.k), title: tip })), [ZX_KEYS[id]]), top + 2, i + 1));
+    });
+    letters(qwerty, 5);
+    letters(home.slice(0, 9), 8);
+    letters(bottom.slice(1, 8), 11);
+    // --- служебные клавиши: Enter (в три ряда высотой), Caps Shift, Symbol Shift, Break Space
+    this.kbdEl.append(place(plain(uid(h('div.k.e', { text: 'ENTER', title: 'Enter' })), [ENTER]), 8, 10, 3));
+    const mod = (id, lines, title) => { const el = h('div.k.m', { title }, ...lines.map(t => h('b', { text: t }))); el.dataset.k = id; return latch(el); };
+    this.kbdEl.append(place(mod('CS', ['CAPS', 'SHIFT'], T('Caps Shift — защёлкивается щелчком и держится до следующей клавиши')), 11, 1, 3));
+    this.kbdEl.append(place(mod('SS', ['SYMBOL', 'SHIFT'], T('Symbol Shift — защёлкивается щелчком и держится до следующей клавиши')), 11, 9, 3));
+    // Break Space: пробел — вся клавиша, слово BREAK — его уголок (Caps Shift + Space)
+    const sp = h('div.k.m', { title: T('Space — пробел; BREAK — уголок клавиши') }, h('b', { text: 'SPACE' }));
+    sp.append(seq(h('i.z.brk', { text: 'BREAK', title: T('BREAK (Caps Shift + Space): остановить программу, листинг, загрузку') }), keySeq('SPACE', 'brk')));
+    this.kbdEl.append(place(plain(uid(sp), [SPACE]), 11, 10, 3));
+    this.kbdEl.append(place(h('div.khint', { text: T('надписи вокруг клавиш тоже нажимаются · CS и SS защёлкиваются щелчком и держатся до следующей клавиши · машина должна быть запущена') }), 14, 1, 1, true));
     return this.kbdEl;
   }
   init() {
@@ -231,7 +263,7 @@ export class ScreenView extends View {
     const zb = (txt, z, title) => h('button', { type: 'button', text: txt, title, class: (this.params.zoom || 0) === z ? 'on' : '',
       on: { click: () => { this.params.zoom = z; this.layout(); this.draw(); this.buildBar(); } } });
     const tgl = (key, html, title) => h('button', { type: 'button', html, title, class: this.params[key] ? 'on' : '',
-      on: { click: () => { this.params[key] = !this.params[key]; this.buildBar(); this.layout(); this.draw(); if (key === 'kbd') this.kbdEl.classList.toggle('hidden', !this.params.kbd); WM.tickTitles(); } } });
+      on: { click: () => { this.params[key] = !this.params[key]; this.buildBar(); this.layout(); this.draw(); if (key === 'kbd') { this.kbdEl.classList.toggle('hidden', !this.params.kbd); if (this.params.kbd) { WM.grow(this, 540, 600); WM.fit(this, 500, 580); } } WM.tickTitles(); } } });   // клавиатура открыта — окну и панели должно хватить места
     // клавиатура: включена — «заклёпка» (всегда машине), выключена — по фокусу окна; выключают при включённой — до следующего фокуса экрана
     const capBtn = this.capEl = h('button', { type: 'button', html: icon('keyboard', 13) + '<span>' + (this.keysToMachine ? T('клавиатура → машине') : T('клавиатура → отладчику')) + '</span>', class: this.keysToMachine ? 'on' : '',
       title: T('Передавать физическую клавиатуру машине (LOAD "", RUN…). Когда окно экрана в фокусе, клавиатура и так идёт машине; щёлкните другое окно — она вернётся отладчику. Кнопка: включить постоянно или выключить. Буквы — с Caps Shift, Shift+буква — ключевое слово, Alt — Symbol Shift, стрелки — Caps Shift + 5–8, Esc — BREAK; Ctrl/⌘ — у отладчика'),
@@ -247,7 +279,7 @@ export class ScreenView extends View {
     this.bar.append(zb(T('Вписать'), 0, T('Масштаб по размеру окна')), zb('1×', 1, T('Масштаб 1:1')), zb('2×', 2, T('Масштаб 2:1')), zb('3×', 3, T('Масштаб 3:1')), h('span.grow'),
       h('span.hint', { text: T('щелчок — клавиатура машине · Shift+щелчок или двойной — остановка на строке развёртки · правая кнопка — меню') }),
       capBtn,
-      tgl('kbd', icon('key-round', 13), T('Экранная клавиатура ZX: удерживайте кнопки мышью; CS и SS защёлкиваются щелчком и держатся до следующей клавиши; стрелки — Caps Shift + 5–8, BRK — BREAK')),
+      tgl('kbd', icon('key-round', 13), T('Экранная клавиатура ZX Spectrum как на корпусе: клавиши и надписи вокруг них нажимаются мышью (E-режим и графика — одним щелчком по жёлтой надписи или квадрату); CS и SS защёлкиваются щелчком и держатся до следующей клавиши; BREAK — красный уголок клавиши SPACE')),
       h('button', { type: 'button', html: icon('image-down', 13) + '<span>PNG</span>', title: T('Сохранить экран (без рамки)'), on: { click: () => this.png(false) } }));
   }
   layout() {

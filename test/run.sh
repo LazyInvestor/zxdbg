@@ -7,7 +7,7 @@ set -u
 cd "$(dirname "$0")/.."
 names=("$@")
 [[ ${#names[@]} -eq 1 && ( "$1" = version || "$1" = i18n ) ]] && names=()
-if [ ${#names[@]} -eq 0 ]; then names=(render disasm debug snapshot keyboard tape symbols romlabels skool romfx export analyze machine session ay formats z80 expr funcs basic codemap fdc imports openplan); fi
+if [ ${#names[@]} -eq 0 ]; then names=(render disasm debug snapshot keyboard keys tape symbols romlabels skool romfx export analyze machine session ay formats z80 expr funcs basic codemap fdc imports openplan); fi
 fail=0
 for n in "${names[@]}"; do
   f="test/${n}_test.mjs"

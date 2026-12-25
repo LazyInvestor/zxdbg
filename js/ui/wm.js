@@ -403,6 +403,32 @@ WM.unfloat = function (v, dock = true) {
   if (dock) { const pane = WM.focusedPane() || WM.rootGroup(); WM.addTo(pane, v); WM.activate(v); WM.layoutAll(); }
   return v;
 };
+// содержимому не хватает места (экранная клавиатура): плавающее окно вырастает до минимума w × h и, если нужно, сдвигается,
+// чтобы поместиться в рабочем поле; меньше не становится
+WM.grow = function (v, w, h) {
+  const f = v.fwin; if (!f || v.maxRect) return;
+  const r = WM.root, W = Math.max(f.offsetWidth, Math.min(w, r.clientWidth)), H = Math.max(f.offsetHeight, Math.min(h, r.clientHeight));
+  const x = Math.max(0, Math.min(f.offsetLeft, r.clientWidth - W)), y = Math.max(0, Math.min(f.offsetTop, r.clientHeight - H));
+  if (W === f.offsetWidth && H === f.offsetHeight && x === f.offsetLeft && y === f.offsetTop) return;
+  setRect(f, x, y, W, H); v.resized(); WM.saveSoon();
+};
+// то же для закреплённой панели: делители на пути от корня сдвигаются так, чтобы панель получила не меньше w × h — насколько
+// позволяют соседние панели (им оставляется минимум) и пределы делителя 8–92 %
+WM.fit = function (v, w, h) {
+  const g = v.pane; if (!g || !WM.tree) return;
+  const path = [];
+  (function find(n, acc) { if (n === g) { path.push(...acc); return true; } if (n.type !== 'split') return false; return find(n.children[0], [...acc, [n, 0]]) || find(n.children[1], [...acc, [n, 1]]); })(WM.tree, []);
+  if (!path.length) return;
+  WM.layoutAll();
+  // сколько пикселей нужно узлу вдоль направления: нужной панели — w или h, соседней — 60, разветвлению вдоль направления — сумма детей, поперёк — максимум
+  const need = (n, dir) => n === g ? (dir === 'h' ? w : h) : n.type !== 'split' ? 60
+    : n.dir === dir ? need(n.children[0], dir) + need(n.children[1], dir) + GAP : Math.max(need(n.children[0], dir), need(n.children[1], dir));
+  for (const [n, i] of path) {
+    const main = (n.dir === 'h' ? n.rect.w : n.rect.h) - GAP, cur = n.children[i].rect[n.dir === 'h' ? 'w' : 'h'], want = need(n.children[i], n.dir);
+    if (want > cur) { const f = Math.max(0.08, Math.min(0.92, want / main)); n.sizes = i === 0 ? [f, 1 - f] : [1 - f, f]; }
+  }
+  WM.layoutAll(); WM.saveSoon();
+};
 WM.toggleMax = function (v) {
   const f = v.fwin; if (!f) return;
   if (!v.maxRect) {
