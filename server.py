@@ -10,7 +10,8 @@
           /api/config           — {sna, sym, lst, roms, root, ai} для автозагрузки
           /api/tree?path=       — список файлов папки внутри root
           POST /api/annotations — {path, text}: сохранить <снапшот>.zxdbg.json внутри root (единственная запись на диск)
-          POST /api/ai          — {provider, model, prompt, system, json, base_url?, api_key?} → {text, model}
+          POST /api/ai          — {provider, model, prompt, system, json, schema?, rid?, base_url?, api_key?} → {text, model}
+          POST /api/ai/cancel   — {rid}: прервать запрос к Ollama (соединение с ним закрывается — модель перестаёт генерировать)
           POST /api/ai/models   — список моделей провайдера (параметры в теле JSON; ключ — из тела или окружения)
 Сервер слушает только 127.0.0.1. Ключи ИИ в файлы не пишутся: берутся из запроса или из переменных окружения
 (OPENAI_API_KEY, ANTHROPIC_API_KEY, OPENROUTER_API_KEY, ZAI_API_KEY).
@@ -99,6 +100,27 @@ def rel_under(path, root):
         return os.path.relpath(path, root).replace(os.sep, '/')
     except ValueError:
         return None
+
+
+AI_INFLIGHT = {}                                     # rid запроса к ИИ → флаг отмены (threading.Event)
+
+
+class Cancelled(Exception):
+    """Пользователь нажал «Стоп» — ответ провайдера больше не нужен."""
+
+
+def ai_slot(rid):
+    """Флаг отмены запроса rid. Создаётся и по «Стоп», если запрос ещё не дошёл: у отмены и запроса свои соединения,
+    и отмена может обогнать запрос. Не пригодившиеся флаги не копятся (старше двух минут — убираются)."""
+    ev = AI_INFLIGHT.get(rid)
+    if ev is None:
+        ev = AI_INFLIGHT[rid] = threading.Event()
+    ev.stamp = time.time()
+    now = time.time()
+    for k, v in list(AI_INFLIGHT.items()):
+        if v is not ev and not getattr(v, 'busy', False) and now - getattr(v, 'stamp', now) > 120:
+            AI_INFLIGHT.pop(k, None)
+    return ev
 
 
 def main():
@@ -217,6 +239,11 @@ def main():
                     return self.api_annotations(raw, head=False)
                 if p == '/api/ai':
                     return self.api_ai(raw)
+                if p == '/api/ai/cancel':
+                    rid = (json.loads(raw.decode('utf-8') or '{}').get('rid'))
+                    known = rid in AI_INFLIGHT                    # ok — запрос уже выполнялся; иначе флаг только взведён заранее
+                    ai_slot(rid).set()
+                    return self.send_json({'ok': known})
                 if p == '/api/ai/models':                  # параметры — в теле JSON (в URL ключи не передаются)
                     q = json.loads(raw.decode('utf-8') or '{}')
                     return self.api_models_safe({k: [v] for k, v in q.items() if isinstance(v, str)})
@@ -345,6 +372,8 @@ def main():
             # ответ об ошибке может не успеть к уже закрытому браузером соединению — это не трейсбек в журнал
             try:
                 return self._api_ai(raw)
+            except Cancelled:
+                return self.send_json({'ok': False, 'cancelled': True})
             except urllib.error.HTTPError as e:
                 detail = e.read().decode('utf-8', 'replace')[:600]
                 return self.fail(502, f'HTTP {e.code} от провайдера: {detail}')
@@ -367,61 +396,70 @@ def main():
             want_json = req.get('json', True)
             msgs = ([{'role': 'system', 'content': system}] if system else []) + [{'role': 'user', 'content': prompt}]
             temp = float(req.get('temperature', 0.2))
-            if prov == 'ollama':
-                body = {'model': model, 'messages': msgs, 'stream': False, 'options': {'temperature': temp, 'num_ctx': int(req.get('num_ctx') or 16384)}}
-                if want_json:
-                    body['format'] = 'json'
-                rq = urllib.request.Request(base + '/api/chat', data=json.dumps(body).encode('utf-8'), headers={'Content-Type': 'application/json'})
-                with urllib.request.urlopen(rq, timeout=900) as r:
-                    data = json.load(r)
-                text = data['message']['content']
-                usage = {'in': data.get('prompt_eval_count'), 'out': data.get('eval_count')}
-            elif prov in ('lmstudio', 'openrouter'):
-                body = {'model': model, 'messages': msgs, 'temperature': temp, 'stream': False}
-                if want_json:
-                    body['response_format'] = {'type': 'json_object'}
-                hdr = {'Content-Type': 'application/json'}
-                if key:
-                    hdr['Authorization'] = 'Bearer ' + key
-                rq = urllib.request.Request(base + '/chat/completions', data=json.dumps(body).encode('utf-8'), headers=hdr)
-                with urllib.request.urlopen(rq, timeout=900) as r:
-                    data = json.load(r)
-                text = data['choices'][0]['message']['content']
-                usage = data.get('usage')
-            elif prov == 'openai':
-                body = {'model': model, 'messages': msgs, 'temperature': temp}
-                if want_json:
-                    body['response_format'] = {'type': 'json_object'}
-                rq = urllib.request.Request(base + '/chat/completions', data=json.dumps(body).encode('utf-8'),
-                                            headers={'Content-Type': 'application/json', 'Authorization': 'Bearer ' + (key or '')})
-                with urllib.request.urlopen(rq, timeout=900) as r:
-                    data = json.load(r)
-                text = data['choices'][0]['message']['content']
-                usage = data.get('usage')
-            elif prov == 'zai':
-                body = {'model': model, 'messages': msgs, 'temperature': temp}
-                if want_json:
-                    body['response_format'] = {'type': 'json_object'}
-                rq = urllib.request.Request(base + '/chat/completions', data=json.dumps(body).encode('utf-8'),
-                                            headers={'Content-Type': 'application/json', 'Authorization': 'Bearer ' + (key or '')})
-                with urllib.request.urlopen(rq, timeout=900) as r:
-                    data = json.load(r)
-                text = data['choices'][0]['message']['content']
-                usage = data.get('usage')
-            elif prov == 'anthropic':
-                body = {'model': model, 'max_tokens': int(req.get('max_tokens') or 4096), 'temperature': temp,
-                        'messages': [{'role': 'user', 'content': prompt}]}
-                if system:
-                    body['system'] = system
-                rq = urllib.request.Request(base + '/v1/messages', data=json.dumps(body).encode('utf-8'),
-                                            headers={'Content-Type': 'application/json', 'x-api-key': key or '', 'anthropic-version': '2023-06-01'})
-                with urllib.request.urlopen(rq, timeout=900) as r:
-                    data = json.load(r)
-                text = ''.join(c.get('text', '') for c in data.get('content', []) if c.get('type') == 'text')
-                usage = data.get('usage')
-            else:
-                raise ValueError('неизвестный провайдер')
-            return self.send_json({'ok': True, 'text': text, 'model': data.get('model', model), 'provider': prov, 'usage': usage, 'ms': int((time.time() - t0) * 1000)})
+            rid = req.get('rid')
+            cancel = ai_slot(rid) if isinstance(rid, str) and rid else threading.Event()
+            cancel.busy = True
+            try:
+                if cancel.is_set():                   # отменили раньше, чем запрос дошёл до провайдера
+                    raise Cancelled()
+                if prov == 'ollama':
+                    # ответ читаем потоком строк (NDJSON): между строками видна отмена; закрыв соединение с Ollama,
+                    # прекращаем и генерацию — иначе модель до конца отвечает на брошенный запрос, а следующий ждёт.
+                    # schema — JSON-схема: Ollama строит по ней грамматику, и ответ всегда отвечает схеме
+                    body = {'model': model, 'messages': msgs, 'stream': True, 'keep_alive': req.get('keep_alive') or '10m',
+                            'options': {'temperature': temp, 'num_ctx': int(req.get('num_ctx') or 16384)}}
+                    schema = req.get('schema')
+                    if isinstance(schema, dict):
+                        body['format'] = schema
+                    elif want_json:
+                        body['format'] = 'json'
+                    rq = urllib.request.Request(base + '/api/chat', data=json.dumps(body).encode('utf-8'), headers={'Content-Type': 'application/json'})
+                    data, text = {}, ''
+                    with urllib.request.urlopen(rq, timeout=900) as r:
+                        for line in r:
+                            line = line.strip()
+                            if not line:
+                                continue
+                            d = json.loads(line)
+                            if d.get('error'):
+                                raise ValueError(d['error'])
+                            text += (d.get('message') or {}).get('content') or ''
+                            if cancel.is_set():
+                                raise Cancelled()
+                            if d.get('done'):
+                                data = d
+                                break
+                    if not data.get('done'):
+                        raise ValueError('провайдер закрыл соединение без ответа')
+                    usage = {'in': data.get('prompt_eval_count'), 'out': data.get('eval_count')}
+                elif prov == 'anthropic':
+                    body = {'model': model, 'max_tokens': int(req.get('max_tokens') or 4096), 'temperature': temp,
+                            'messages': [{'role': 'user', 'content': prompt}]}
+                    if system:
+                        body['system'] = system
+                    rq = urllib.request.Request(base + '/v1/messages', data=json.dumps(body).encode('utf-8'),
+                                                headers={'Content-Type': 'application/json', 'x-api-key': key or '', 'anthropic-version': '2023-06-01'})
+                    with urllib.request.urlopen(rq, timeout=900) as r:
+                        data = json.load(r)
+                    text = ''.join(c.get('text', '') for c in data.get('content', []) if c.get('type') == 'text')
+                    usage = data.get('usage')
+                elif prov in ('lmstudio', 'openrouter', 'openai', 'zai'):    # OpenAI-совместимые
+                    body = {'model': model, 'messages': msgs, 'temperature': temp, 'stream': False}
+                    if want_json:
+                        body['response_format'] = {'type': 'json_object'}
+                    hdr = {'Content-Type': 'application/json'}
+                    if key:
+                        hdr['Authorization'] = 'Bearer ' + key
+                    rq = urllib.request.Request(base + '/chat/completions', data=json.dumps(body).encode('utf-8'), headers=hdr)
+                    with urllib.request.urlopen(rq, timeout=900) as r:
+                        data = json.load(r)
+                    text = data['choices'][0]['message']['content']
+                    usage = data.get('usage')
+                else:
+                    raise ValueError('неизвестный провайдер')
+                return self.send_json({'ok': True, 'text': text, 'model': data.get('model', model), 'provider': prov, 'usage': usage, 'ms': int((time.time() - t0) * 1000)})
+            finally:
+                AI_INFLIGHT.pop(rid, None)
 
         def do_HEAD(self):
             self.dispatch(True)

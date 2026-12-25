@@ -64,6 +64,44 @@ r = await call({ type: 'funcs', op: 'info', phys: fn.entry });
 ok(r.asm.length === fn.insns && r.regs && r.features.length > 0 && Array.isArray(r.callees), `funcs info ${fn.name || hex(fn.off)}: asm ${r.asm.length}, IN ${r.regs.in.join(',') || '-'} OUT ${r.regs.out.join(',') || '-'}, callees ${r.callees.length}, features ${r.features.length}`);
 r = await call({ type: 'funcs', op: 'lift', phys: fn.entry });
 ok(typeof r.text === 'string' && r.text.includes('//') && r.body.length > 3, `lift: ${r.body.length} строк псевдокода`);
+// контекст для ИИ: род кода, начала базовых блоков (по ним режется крупный листинг), карта памяти; адрес внутри функции — та же функция
+{
+  const c = await call({ type: 'context', phys: fn.entry });
+  const inside = await call({ type: 'context', phys: fn.entry + 3 });
+  const la0 = 0x8000 + (fn.entry & 0x3FFF);
+  ok(!c.error && c.entry === fn.entry && c.kind === fn.kind && Array.isArray(c.leaders) && c.leaders.length >= 1 && c.leaders[0] === la0 && Array.isArray(c.map) && c.map.join() === m.map.join() &&
+    typeof c.asm === 'string' && c.addrs.length === fn.insns && c.addrs[0] === la0 && typeof c.pseudo === 'string' && typeof c.hits === 'number' && Array.isArray(c.callees) && Array.isArray(c.callers),
+    `context: ${c.name || hex(fn.off)} ${c.kind}, блоков ${c.leaders.length}, команд ${c.addrs.length}, вызовов ${c.callees.length}`);
+  ok(!inside.error && inside.entry === fn.entry, 'context: адрес внутри функции даёт ту же функцию');
+  const free = [...Array(m.ramPages).keys()].find(p => !m.map.includes(p) && !S.pageCode(p));
+  if (free !== undefined) { const bad = await call({ type: 'context', phys: (free << 14) | 0x100 }); ok(!!bad.error && !bad.asm, `context: банк ${free} без кода — «${bad.error}»`); }
+  else skip('context без кода: все банки с кодом');
+  const facts = await call({ type: 'aifacts' });
+  ok(facts && typeof facts.machine === 'string' && typeof facts.hasAy === 'boolean' && Array.isArray(facts.blocks) && facts.ramPages === 8 && !!facts.name && !!facts.entry && Number.isInteger(facts.entry.page),
+    `aifacts: «${facts.name}», ${facts.machine}, AY ${facts.hasAy}, блоков ${facts.blocks.length}, вход ${facts.entry && facts.entry.page}:${hex(facts.entry && facts.entry.addr)} (${facts.entry && facts.entry.why})`);
+}
+// второй проход анализа («метка сразу после ret/jp/halt — вероятный вход») — только метки пользователя: встроенные имена
+// $5B00–$5CB5 (рутины редактора 128K в ОЗУ, системные переменные) — по большей части данные, и от них обход расходился
+// по экрану и системным переменным как по коду (в 128K-демо 31 «функция» из 49 была таким мусором)
+{
+  const b2 = 5 * PAGE + 0x1BFE, saved = [m.mem[b2], m.mem[b2 + 1]];
+  m.mem[b2] = 0xAF; m.mem[b2 + 1] = 0xC9;                     // xor a ; ret — прямо перед KSTATE ($5C00)
+  dbg.hits[b2] = 1; dbg.hits[b2 + 1] = 1;
+  const isC = (r, a) => r.code[a >> 3] >> (a & 7) & 1;
+  const r1 = dbg.analysis([...m.map], {});
+  const junk = isC(r1, 0x5C00) || isC(r1, 0x5C78);
+  dbg.symbols.list.push({ name: 'MY_ENTRY', value: 0x5C00, pages: [5], user: true });
+  const r2 = dbg.analysis([...m.map], {});
+  const user = isC(r2, 0x5C00);
+  dbg.symbols.list.pop(); dbg.symbols.list.push({ name: 'FROM_SYM', value: 0x5C00, pages: null });
+  const r3 = dbg.analysis([...m.map], {});
+  dbg.symbols.list.pop();
+  dbg.hits[b2] = 0; dbg.hits[b2 + 1] = 0; m.mem[b2] = saved[0]; m.mem[b2 + 1] = saved[1];
+  ok(isC(r1, 0x5BFF) && !junk, 'анализ: встроенная метка (KSTATE) сразу после ret не превращает системные переменные в код');
+  ok(user && isC(r3, 0x5C00), 'анализ: метка пользователя и из .sym сразу после ret — вероятный вход, разбирается');
+  { const pr = S.program(), named = pr.page(2).funcs.map(f => S.fnSummary(f, pr)).filter(x => x.name);
+    ok(named.length > 0 && named.every(x => x.sys === false), `fnSummary: имена из .sym (${named.slice(0, 3).map(x => x.name).join(', ')}…) — не служебный код (sys=false)`); }
+}
 // граф базовых блоков для вида «Граф»: блоки функции покрывают код без перекрытий, цикл на блоке и halt на месте;
 // адрес внутри инструкции относится к той же функции; ПЗУ (анализ не выделил функцию) — обход потока; явный local-обход
 const hex4 = a => a.toString(16).padStart(4, '0');

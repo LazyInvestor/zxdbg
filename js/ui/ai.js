@@ -1,13 +1,16 @@
 import { T } from '../i18n.js';
-// ai.js — ИИ-ассистент: запрос к провайдеру через локальный сервер, разбор функции или всей программы,
-// применение предложений к аннотациям проекта (имена функций, комментарии, переменные).
-import { S, P, settings, send, emit, toast } from './core.js';
-import { validLabel } from '../annotations.js';
+// ai.js — ИИ-ассистент: запросы к провайдеру через локальный сервер, разбор функции (крупные — по частям) и всей
+// программы по плану, обзор программы, применение предложений к аннотациям проекта (имена, комментарии, переменные).
+// План, промпты и разбор ответов — в aicore.js (без DOM).
+import { S, P, settings, send, emit, toast, annChanged, requestAnalysis } from './core.js';
+import { FN_SCHEMA, PART_SCHEMA, OVERVIEW_SCHEMA, systemPrompt, systemPromptPart, systemPromptOverview, buildPlan, splitContext, buildPrompt, buildOverviewPrompt, parseJson, normalize, mergePart, overviewOf } from '../aicore.js';
 
 export const AI = {
-  busy: false, total: 0, done: 0, current: null, stop: false,
-  log: [], last: null, on: false,
+  busy: false, total: 0, done: 0, ok: 0, failed: 0, current: null, stop: false, phase: 'fn',      // phase: fn | part | overview
+  log: [], last: null, on: false, overview: null, stopped: false,
+  t0: 0, tokens: 0, elapsed: 0, abort: null, rid: null,
 };
+export const MAX_LINES = 200;                                 // строк листинга в одном запросе (~6 тыс. токенов)
 const hex = v => '$' + (v & 0xFFFF).toString(16).padStart(4, '0');
 
 export async function aiModels() {
@@ -17,167 +20,215 @@ export async function aiModels() {
     body: JSON.stringify({ provider: a.provider, base_url: a.baseUrl || '', api_key: a.key || '' }) });
   return r.json();
 }
-async function chat(system, prompt) {
+// «Стоп»: ждём ответ провайдера — abort в браузере и отмена на сервере (тот закрывает соединение с Ollama,
+// и модель перестаёт генерировать; без этого следующий запрос ждал бы конца брошенного ответа)
+export function aiStop() {
+  AI.stop = true;
+  const ac = AI.abort, rid = AI.rid;
+  if (!ac) return;
+  ac.abort();
+  if (rid) fetch('/api/ai/cancel', { method: 'POST', keepalive: true, headers: { 'Content-Type': 'application/json' }, body: JSON.stringify({ rid }) }).catch(() => {});
+}
+// ушли со страницы — не держать модель
+if (typeof window !== 'undefined') window.addEventListener('pagehide', () => { if (AI.abort) { const rid = AI.rid; AI.abort.abort(); fetch('/api/ai/cancel', { method: 'POST', keepalive: true, headers: { 'Content-Type': 'application/json' }, body: JSON.stringify({ rid }) }).catch(() => {}); } });
+
+// один запрос к провайдеру; schema — JSON-схема ответа (Ollama делает по ней жёсткий формат вывода).
+// fatal — ошибка, после которой нет смысла разбирать остальные функции (нет модели, сервера, провайдера);
+// aborted — нажали «Стоп»; прочее (испорченный ответ, слишком длинный запрос) — ошибка одной функции
+async function chat(system, prompt, { schema = null, temperature = 0.2 } = {}) {
   const a = settings.ai;
-  // fatal — ошибка, после которой нет смысла разбирать остальные функции (нет модели, сервера, провайдера)
   const fatal = e => { e.fatal = true; return e; };
+  const aborted = () => { const e = new Error(T('отменено')); e.aborted = true; return e; };
   if (!a.model) throw fatal(new Error(T('не выбрана модель ИИ')));
-  const r = await fetch('/api/ai', { method: 'POST', headers: { 'Content-Type': 'application/json' },
-    body: JSON.stringify({ provider: a.provider, model: a.model, base_url: a.baseUrl || undefined, api_key: a.key || undefined, system, prompt, json: true, temperature: 0.2 }) });
+  const rid = typeof crypto !== 'undefined' && crypto.randomUUID ? crypto.randomUUID() : 'r' + Date.now() + Math.random().toString(16).slice(2);
+  const ac = new AbortController();
+  AI.abort = ac; AI.rid = rid;
+  let r;
+  try {
+    r = await fetch('/api/ai', { method: 'POST', signal: ac.signal, headers: { 'Content-Type': 'application/json' },
+      body: JSON.stringify({ provider: a.provider, model: a.model, base_url: a.baseUrl || undefined, api_key: a.key || undefined, system, prompt, json: true,
+        schema: a.provider === 'ollama' ? schema || null : null, temperature, rid }) });
+  } catch (e) {
+    if (ac.signal.aborted) throw aborted();
+    throw fatal(new Error(T('сервер недоступен (') + e.message + ')'));
+  }
   let j;
-  try { j = await r.json(); } catch { throw fatal(new Error(T('сервер недоступен (') + r.status + ')')); }
-  if (!j.ok) throw fatal(new Error(j.error || T('ошибка ИИ')));
+  try { j = await r.json(); } catch { AI.abort = null; AI.rid = null; if (ac.signal.aborted) throw aborted(); throw fatal(new Error(T('сервер недоступен (') + r.status + ')')); }
+  AI.abort = null; AI.rid = null;
+  if (j.cancelled || ac.signal.aborted) throw aborted();
+  if (!j.ok) {
+    const e = new Error(j.error || T('ошибка ИИ'));
+    if (!/HTTP 4(00|13|22)|повреждённый|JSON/.test(e.message)) e.fatal = true;      // неверный запрос к модели — ошибка одной функции, остальное — провайдер недоступен
+    throw e;
+  }
+  if (j.usage && j.usage.out) AI.tokens += j.usage.out;
+  AI.elapsed += j.ms;
   return j;
 }
-function parseJson(text) {
-  const i = text.indexOf('{'), j = text.lastIndexOf('}');
-  if (i < 0 || j < i) throw new Error(T('ИИ вернул не JSON'));
-  try { return JSON.parse(text.slice(i, j + 1)); } catch (e) { throw new Error(T('повреждённый JSON от ИИ: ') + e.message); }
-}
-const num = s => { if (typeof s === 'number') return s; const m = /\b(?:0x|\$|#)?([0-9a-f]{1,4})\b/i.exec(String(s || '')); return m ? parseInt(m[1], 16) : NaN; };
-// логический адрес (в обозначениях листинга) → физический
-// адрес листинга → физический: своё окно — банк функции, системные переменные — банк 5, прочие окна — как в машине
-function toPhys(la, ctx) {
-  if (!(la >= 0) || la > 0xFFFF) return null;
-  if (la >= 0x5C00 && la <= 0x5CB5) return (5 << 14) | (la & 0x3FFF);
-  const w = la >> 14;
-  const pg = w === ctx.win ? ctx.page : S.map[w];
-  return pg === undefined || pg === null ? null : (pg << 14) | (la & 0x3FFF);
-}
-// адрес из ответа модели → логический: модели часто пишут смещение без окна (0x12 вместо 0x8012);
-// если адрес без битов окна попадает в диапазон функции — это адрес внутри функции
-function inWin(la, ctx) {
-  const base = ctx.win << 14;
-  if (!(ctx.win > 0) || la >= 0x4000) return la;
-  const lo = ctx.entry & 0x3FFF, hi = ctx.end != null ? ctx.end & 0x3FFF : lo + 1;
-  return la >= lo && la < hi ? base | la : la;
-}
-// адрес комментария → физический адрес начала инструкции функции: адрес из середины инструкции
-// подтягивается к её началу, адрес вне функции отбрасывается (модель могла ошибиться окном или смещением)
-function insnPhys(la, ctx) {
-  const p = toPhys(inWin(la, ctx), ctx);
-  if (p === null || (p >> 14) !== ctx.page) return null;
-  const off = p & 0x3FFF, lo = ctx.entry & 0x3FFF, hi = ctx.end != null ? ctx.end & 0x3FFF : off + 1;
-  if (off < lo || off >= hi) return null;
-  const offs = (ctx.addrs || []).map(a => a & 0x3FFF);
-  if (!offs.length) return p;
-  let k = -1;
-  for (let i = 0; i < offs.length && offs[i] <= off; i++) k = i;
-  return k < 0 ? null : (ctx.page << 14) | offs[k];
+// запрос с JSON-ответом; при повреждённом JSON — одна повторная попытка
+async function askJson(system, prompt, schema, temperature = 0.2) {
+  let res, err;
+  for (let attempt = 0; attempt < 2; attempt++) {
+    res = await chat(system, prompt, { schema, temperature: attempt ? 0.5 : temperature });
+    try { return { j: parseJson(res.text), res }; } catch (e) { err = e; }
+  }
+  throw err;
 }
 
-// системный промпт вычисляется при запросе: язык интерфейса можно переключить после загрузки страницы
-export const systemPrompt = () => T("Ты — реверс-инженер программ для ZX Spectrum (процессор Z80). Тебе даны дизасемблированный листинг функции, её псевдокод и сведения о вызовах.\nОпредели, что делает функция, и верни СТРОГО один JSON-объект, без текста вне JSON:\n{\n \"name\": \"метка в стиле sjasmplus: заглавные буквы, цифры, подчёркивание, точка (например CLEAR_SCREEN, PLAY_MUSIC, CALC_SIN)\",\n \"title\": \"короткое название по-русски (до 6 слов)\",\n \"description\": \"что делает функция, алгоритм, побочные эффекты (2–6 предложений по-русски)\",\n \"inputs\": [\"HL — указатель на ...\", \"A — ...\"],\n \"outputs\": [\"A — результат ...\", \"флаги: ...\"],\n \"comments\": [{\"addr\": \"0x8012\", \"text\": \"комментарий к этой инструкции\"}],\n \"variables\": [{\"addr\": \"0x5c78\", \"name\": \"FRAMES\", \"type\": \"u8|u16|i8|i16|ptr|bytes\", \"size\": 1, \"comment\": \"что хранит\"}],\n \"callees\": [{\"name\": \"имя или sub_XXXX\", \"role\": \"зачем вызывается\"}]\n}\nПравила:\n- адреса в comments и variables записывай ровно так, как они напечатаны в листинге (шестнадцатеричные с 0x, целиком: 0x8012, а не 0x12);\n- комментарии — только к инструкциям этой функции, только к важным (не более 12), краткие, по-русски, без очевидного («загрузить A в B»); по одному на адрес;\n- role у каждого вызова свой — зачем нужен именно этот вызов;\n- переменные — только те, чьё назначение понятно из кода (системные переменные ZX: $5C00–$5CB5);\n- если назначение неясно — честно пиши «предположительно»;\n- имя метки — осмысленное, уникальное, не длиннее 24 символов.");
-
-export function buildPrompt(ctx) {
-  const la = a => '0x' + (a & 0xFFFF).toString(16).padStart(4, '0');
-  const head = [
-    T("Программа: {0}. Машина: {1}{2}.", (S.snapName || T('снапшот')), (S.profile ? S.profile.name : 'ZX Spectrum'), (S.profile && S.profile.hasAy ? ', AY-3-8910' : '')),
-    T("Функция лежит в банке {0}, окно ${1} — адреса листинга относятся к этому окну. Вход: {2}.", (ctx.page), ((ctx.win << 14).toString(16)), (la(ctx.entry & 0xFFFF | ctx.win << 14))),
-    T("Текущее имя: {0}. {1}", (ctx.name || T('нет')), (ctx.title ? T('Известно: ') + ctx.title : '')),
-    T("Прототип: IN {0}; OUT {1}; MOD {2}; сохраняет {3}", (ctx.regs.in.join(', ') || '-'), (ctx.regs.out.join(', ') || '-'), (ctx.regs.mod.join(', ') || '-'), (ctx.regs.keep.join(', ') || '-')),
-    ctx.features.length ? T("Особенности: {0}", (ctx.features.join('; '))) : '',
-    ctx.callees.length ? T("Вызывает: {0}", (ctx.callees.map(c => `${c.name} (${c.n})${c.title ? ' — ' + c.title : ''}${c.proto ? ' [' + c.proto + ']' : ''}`).join('; '))) : T('Ничего не вызывает.'),
-    ctx.callers.length ? T("Вызывается из: {0}", (ctx.callers.slice(0, 6).map(c => (c.name || 'sub_' + (c.from & 0x3FFF).toString(16)) + ' @' + la(c.from & 0xFFFF | ctx.win << 14)).join(', '))) : T('Вызывается через таблицу/указатель (статических вызовов нет).'),
-    ctx.vars.length ? T("Известные переменные: {0}", (ctx.vars.map(v => `${v.name}@${la(v.phys & 0xFFFF | ctx.win << 14)} (${v.type})`).join(', '))) : '',
-    ctx.runtime && ctx.runtime.calls ? T("Во время выполнения: вызовов {0}, наблюдавшиеся аргументы: {1}", (ctx.runtime.calls), (ctx.runtime.args.slice(0, 3).map(x => `A=${x.a} BC=${hex(x.bc)} DE=${hex(x.de)} HL=${hex(x.hl)}`).join(' | '))) : '',
-  ].filter(Boolean).join('\n');
-  const asm = ctx.asm.split('\n'), maxA = 260;
-  const listing = asm.length > maxA ? asm.slice(0, maxA).join('\n') + T("\n… (ещё {0} строк, псевдокод ниже полный)", (asm.length - maxA)) : ctx.asm;
-  const ps = ctx.pseudo.split('\n'), maxP = 220;
-  const pseudo = ps.length > maxP ? ps.slice(0, maxP).join('\n') + '\n…' : ctx.pseudo;
-  return T("{0}\n\n--- Листинг (адрес: байты  инструкция) ---\n{1}\n\n--- Псевдокод ---\n{2}", (head), (listing), (pseudo));
+// сведения о программе и уже известные имена — общий контекст всех запросов одного разбора
+export function makeEnv(facts = {}, funcs = null) {
+  const known = [], taken = new Set(), labels = [...P.ann.labels];
+  for (const [, n] of labels) taken.add(n.toLowerCase());
+  for (const [ph, f] of P.ann.functions) if (f.name) known.push({ name: f.name, title: f.title || '', page: ph >> 14, entry: ph });
+  if (funcs) for (const f of funcs) if (f.name && !known.some(k => k.entry === f.entry)) known.push({ name: f.name, title: '', page: f.page, entry: f.entry });
+  for (const k of known) taken.add(k.name.toLowerCase());
+  return { name: facts.name, machine: facts.machine, hasAy: facts.hasAy, blocks: facts.blocks, entry: facts.entry, known, taken,
+    varTaken: (name, la, p) => { const k = S.symbols.resolve(name); return (k && (k.value & 0xFFFF) !== la) || labels.some(([ph, n]) => n === name && (ph & 0x3FFF) !== (p & 0x3FFF)); } };
 }
+async function aiEnv(funcs = null) { return makeEnv((await send('aifacts').catch(() => null)) || {}, funcs); }
 
-// разобрать одну функцию; результат сохраняется в аннотации как предложение ИИ (не применённое)
+// разобрать одну функцию (крупная — по частям, в нескольких запросах); результат сохраняется в аннотации
+// как предложение ИИ (не применённое). Ошибка с noCode: по этому адресу анализа нет кода
 export async function aiAnalyze(phys, opts = {}) {
-  if (!S.loaded) throw new Error(T('сначала загрузите программу'));
-  const ctx = await send('context', { phys });
-  if (ctx.error) throw new Error(ctx.error);
-  log(`→ ${ctx.name || 'sub_' + (ctx.entry & 0x3FFF).toString(16)} (${ctx.insns || ''} ${ctx.where})`, 'dim');
-  const res = await chat(systemPrompt(), buildPrompt(ctx));
-  const j = parseJson(res.text);
-  const rec = normalize(j, ctx, res.model);
+  if (!S.loaded) throw Object.assign(new Error(T('сначала загрузите программу')), { fatal: true });
+  // ядро отвечает «функция не найдена» ошибкой запроса (send отклоняет промис) либо полем error
+  const noCode = e => Object.assign(new Error(e && e.message || String(e)), { noCode: phys, entry: phys });
+  let ctx;
+  try { ctx = await send('context', { phys }); } catch (e) { throw noCode(e); }
+  if (ctx.error) throw noCode(ctx.error);
+  const env = opts.env || await aiEnv();
+  const chunks = splitContext(ctx, MAX_LINES);
+  const label = () => ctx.name || 'sub_' + (ctx.entry & 0x3FFF).toString(16);
+  log(T("→ {0} ({1}, {2}{3})", (label()), (T("{0} команд", (ctx.addrs.length))), (ctx.where), (chunks.length > 1 ? T(", {0} частей", (chunks.length)) : '')), 'dim', ctx.entry);
+  let rec = null, model = '', ms = 0, out = 0;
+  for (let k = 0; k < chunks.length; k++) {
+    AI.part = k; AI.phase = k ? 'part' : 'fn'; emit('ai-progress', AI);
+    const first = k === 0;
+    const { j, res } = await askJson(first ? systemPrompt() : systemPromptPart(), buildPrompt(chunks[k], env), first ? FN_SCHEMA : PART_SCHEMA);
+    model = res.model; ms += res.ms; out += res.usage && res.usage.out ? res.usage.out : 0;
+    if (first) rec = normalize(j, ctx, model, env); else mergePart(rec, j, ctx, env);
+  }
+  rec.kind = ctx.kind;
+  if (env.taken) env.taken.add(rec.name.toLowerCase());            // следующие единицы не повторят это имя
   P.ann.setFunction(ctx.entry, rec);
   P.push(); P.markDirty();
   AI.last = { phys: ctx.entry, rec, ctx };
-  log(T("✓ {0} — {1} ({2} мс{3})", (rec.name), (rec.title), (res.ms), (res.usage && res.usage.out ? ', ' + res.usage.out + T(' ток.') : '')), 'ok');
+  log(T("✓ {0} — {1} ({2} мс{3})", (rec.name), (rec.title), (ms), (out ? ', ' + out + T(' ток.') : '')), 'ok', ctx.entry);
   emit('ann', P.ann.rev);
   emit('ai-result', AI.last);
   return AI.last;
 }
-export function normalize(j, ctx, model) {
-  const la0 = ctx.win << 14;
-  const nm = String(j.name || '').trim().toUpperCase().replace(/[^A-Z0-9_.$]/g, '_').replace(/^[^A-Z_.]+/, '').slice(0, 24);
-  const name = validLabel(nm) ? nm : 'SUB_' + (ctx.entry & 0x3FFF).toString(16).toUpperCase();
-  const comments = [];
-  for (const c of j.comments || []) { if (!c || !c.addr || !c.text) continue; const p = insnPhys(num(c.addr), ctx); if (p !== null && comments.length < 16 && !comments.some(([q]) => q === p)) comments.push([p, String(c.text).slice(0, 160)]); }
-  const vars = varsOf(j.variables, ctx);
-  return { source: 'ai', model: model || '', name, title: String(j.title || '').slice(0, 80), summary: String(j.description || '').slice(0, 900),
-    proto: `IN ${(j.inputs || []).join('; ') || '-'} → OUT ${(j.outputs || []).join('; ') || '-'}`, inputs: (j.inputs || []).slice(0, 8).map(String), outputs: (j.outputs || []).slice(0, 8).map(String),
-    comments, vars, callees: (j.callees || []).slice(0, 12).map(c => (typeof c === 'string' ? c : `${c.name || ''}${c.role ? ' — ' + c.role : ''}`)), accepted: false };
-}
+// единица уже разобрана (предложение ИИ ждёт решения или принято); отклонённые не предлагаем снова
+const isDone = f => { const fi = P.ann.fnInfo(f.entry); return !!fi && fi.source === 'ai'; };
 
-// переменные от ИИ: чистим тип («byte|word|…» из схемы → byte), отбрасываем дубли имён и имена,
-// уже занятые другим адресом (системная переменная FRAMES не может зваться так же в банке 2)
-const TYPES = [[/ptr|point|указ/, 'ptr'], [/word|u16|i16|^w\b/, 'word'], [/bytes|arr|массив|буфер|строк|blob|block/i, 'bytes'], [/i8/, 'i8'], [/i16/, 'i16']];
-function typeOf(t, size) {
-  const s0 = String(t || '').toLowerCase().split(/[|/,]/)[0].trim();
-  for (const [re, v] of TYPES) if (re.test(s0)) return v;
-  return size > 1 ? 'word' : 'byte';
-}
-function varsOf(list, ctx) {
-  const vars = [], seen = new Set();
-  for (const v of list || []) {
-    if (!v || !v.addr || !v.name) continue;
-    const la = num(v.addr), p = toPhys(inWin(la, ctx), ctx);
-    if (p === null || vars.length >= 16) continue;
-    const name = String(v.name).toUpperCase().replace(/[^A-Z0-9_.$]/g, '_').slice(0, 24);
-    if (!validLabel(name) || seen.has(name)) continue;
-    const known = S.symbols.resolve(name);
-    if ((known && (known.value & 0xFFFF) !== la) || [...P.ann.labels].some(([ph, n]) => n === name && (ph & 0x3FFF) !== (p & 0x3FFF))) continue;
-    seen.add(name);
-    const size = Math.max(1, Math.min(256, +v.size || 0)) || 1;
-    vars.push({ phys: p, name, type: typeOf(v.type, size), size, comment: String(v.comment || '').slice(0, 120) });
-  }
-  return vars;
-}
-// разобрать много функций: в порядке вызовов (сначала вызываемые); без уже разобранных, если не force
-export async function aiAnalyzeAll({ pages = null, minInsns = 4, force = false, limit = 60 } = {}) {
+// разобрать всю программу или банк: план из функций и прочего кода (aicore.buildPlan) — сначала вызываемые,
+// крупные по частям, без уже разобранных (если не force). maxUnits = 0 — без лимита. После разбора всей
+// программы — обзор. Остановлено — результаты сохранены, повторный вызов продолжит с неразобранных
+export async function aiAnalyzeAll({ pages = null, minInsns = 4, force = false, maxUnits = 0, overview = null } = {}) {
   if (AI.busy) { toast(T('ИИ уже работает — дождитесь окончания или нажмите «Стоп»'), 'err'); return; }
-  if (!settings.ai.model) { toast(T('выберите модель ИИ в окне «ИИ»'), 'err'); emit('open-ai'); return; }
-  const r = await send('funcs', { op: 'list', pages: pages || [...Array(S.ramPages).keys()] });
-  let fns = r.funcs.filter(f => f.insns >= minInsns && f.page < S.romBase);
-  if (!force) fns = fns.filter(f => !(P.ann.fnInfo(f.entry) && P.ann.fnInfo(f.entry).source === 'ai') && !P.ann.rejected.has(f.entry));
-  // порядок: топологически «сначала вызываемые» — сортируем по числу собственных вызовов (листья первыми), затем по адресу
-  fns.sort((a, b) => a.calls - b.calls || a.entry - b.entry);
-  if (fns.length > limit) fns = fns.slice(0, limit);
-  if (!fns.length) { toast(T('все функции уже разобраны')); return; }
-  AI.busy = true; AI.stop = false; AI.total = fns.length; AI.done = 0; AI.on = true;
+  if (!settings.ai.model) { toast(T('выберите модель ИИ в окне «ИИ-ассистент»'), 'err'); emit('open-ai'); return; }
+  if (!S.loaded) { toast(T('сначала загрузите программу'), 'err'); return; }
+  const want = pages || [...Array(S.ramPages).keys()];
+  const r = await send('funcs', { op: 'list', pages: want });
+  const all = r.funcs.filter(f => f.page < S.romBase && (force || !P.ann.rejected.has(f.entry)));
+  const plan = buildPlan(all, { minInsns, maxUnits, isDone, skip: force ? () => false : undefined });
+  const st = plan.stat;
+  if (!plan.units.length) { toast(st.done ? T('все функции уже разобраны') : T('код для разбора не найден — загрузите программу или отметьте адрес как код')); return; }   // служебный код (редактор 128K) — не программа
+  if (!force && (st.done || st.covered || st.small || st.sys || st.more)) log(T("всего единиц кода {0}: уже разобрано {1}, осколки внутри других {2}, короче {3} команд {4}, служебного кода {5}{6}", (st.total), (st.done), (st.covered), (minInsns), (st.small), (st.sys), (st.more ? T(", за пределами лимита {0}", (st.more)) : '')), 'dim');
+  AI.busy = true; AI.stop = false; AI.on = true; AI.phase = 'fn'; AI.part = 0;
+  AI.total = plan.units.length; AI.done = 0; AI.ok = 0; AI.failed = 0; AI.current = null; AI.overview = null;
+  AI.t0 = Date.now(); AI.tokens = 0; AI.elapsed = 0; AI.stopped = false;
   emit('ai-progress', AI);
-  log(T("разбор {0} функций ({1}/{2})…", (fns.length), (settings.ai.provider), (settings.ai.model)), 'dim');
+  log(T("разбор {0} единиц кода ({1}/{2})…", (plan.units.length), (settings.ai.provider), (settings.ai.model)), 'dim');
+  const env = await aiEnv(r.funcs);
+  let streak = 0;
   try {
-    for (const f of fns) {
-      if (AI.stop) { log(T('остановлено'), 'dim'); break; }
-      AI.current = f; AI.done++;
-      emit('ai-progress', AI);
-      try { await aiAnalyze(f.entry); }
-      catch (e) { log(`✗ ${f.name || 'sub_' + f.off.toString(16)}: ${e.message}`, 'err'); if (e.fatal) { AI.stop = true; break; } }            // по флагу, а не по русскому тексту сообщения
+    for (const f of plan.units) {
+      if (AI.stop) break;
+      AI.current = f; AI.done++; emit('ai-progress', AI);
+      try { await aiAnalyze(f.entry, { env }); AI.ok++; streak = 0; }
+      catch (e) {
+        if (e.aborted) { AI.done--; break; }
+        AI.failed++;
+        log(T("✗ {0}: {1}", (f.name || 'sub_' + f.off.toString(16)), (e.message)), 'err', f.entry);
+        if (e.fatal || ++streak >= 3) { if (!e.fatal) log(T('три ошибки подряд — разбор остановлен'), 'err'); AI.stop = true; break; }
+      }
       emit('ai-progress', AI);
     }
+    if (overview !== false && (pages === null || overview === true) && !AI.stop && AI.ok > 0) {
+      try { await aiOverview(env, { run: true }); } catch (e) { if (!e.aborted) log(T("✗ обзор программы: {0}", (e.message)), 'err'); }
+    }
   } finally {
-    AI.busy = false; AI.on = false; AI.current = null;
+    AI.busy = false; AI.on = false; AI.current = null; AI.phase = 'fn'; AI.stopped = AI.stop;
     emit('ai-progress', AI);
   }
-  toast(T("ИИ: разобрано {0} функций, предложений ожидает {1}", (AI.done), (P.ann.aiPending())));
+  const tail = AI.overview ? T(' · обзор готов') : '';
+  if (AI.stop) toast(T("ИИ: остановлено — разобрано {0} из {1}{2}", (AI.ok), (AI.total), (tail)), 'err');
+  else toast(T("ИИ: разобрано {0} единиц кода{1}{2}{3}", (AI.ok), (AI.failed ? T(", ошибок: {0}", (AI.failed)) : ''), (tail), (st.more ? T(" · ещё {0} за пределами лимита", (st.more)) : '')));
+  return { ok: AI.ok, failed: AI.failed, total: AI.total, stopped: AI.stop };
 }
+
+// обзор всей программы по разобранным частям; сохраняется в аннотациях (ann.ai.overview)
+export async function aiOverview(envIn = null, { run = false } = {}) {
+  if (!run && AI.busy) { toast(T('ИИ уже работает — дождитесь окончания или нажмите «Стоп»'), 'err'); return null; }
+  if (!settings.ai.model) { toast(T('выберите модель ИИ в окне «ИИ-ассистент»'), 'err'); emit('open-ai'); return null; }
+  const units = [...P.ann.functions].filter(([, f]) => f.source === 'ai' && (f.title || f.summary)).map(([entry, f]) => ({ entry, name: f.name, title: f.title, kind: f.kind || '' })).sort((a, b) => a.entry - b.entry);
+  if (!units.length) { toast(T('сначала разберите хотя бы одну функцию')); return null; }
+  const prev = { busy: AI.busy, stop: AI.stop, total: AI.total, done: AI.done, phase: AI.phase, t0: AI.t0 };
+  if (!run) { AI.busy = true; AI.stop = false; AI.on = true; AI.total = 1; AI.done = 0; AI.t0 = Date.now(); AI.tokens = 0; AI.elapsed = 0; }
+  AI.phase = 'overview'; AI.current = null;
+  emit('ai-progress', AI);
+  log(T("обзор программы: частей {0}…", (units.length)), 'dim');
+  try {
+    const env = envIn || await aiEnv();
+    const { j, res } = await askJson(systemPromptOverview(), buildOverviewPrompt(env, units), OVERVIEW_SCHEMA, 0.3);
+    const o = overviewOf(j, res.model, { units: units.length });
+    if (!o.text) throw new Error(T('ИИ вернул пустой обзор'));
+    o.model = res.model;
+    P.ann.ai.overview = o; P.ann.touch(); P.push(); P.markDirty();
+    AI.overview = o; AI.done = 1;
+    log(T("✓ обзор программы — «{0}» ({1} мс)", (o.title || T('без названия')), (res.ms)), 'ok');
+    emit('ann', P.ann.rev);
+    emit('ai-overview', o);
+    if (!run) toast(T("ИИ: обзор программы готов"));
+    return o;
+  } catch (e) {
+    if (!run && !e.aborted) toast(T('ИИ: обзор не получен — ') + e.message, 'err');
+    throw e;
+  } finally {
+    if (!run) { AI.busy = prev.busy; AI.on = prev.busy; AI.stop = prev.stop; AI.phase = prev.phase; AI.total = prev.total; AI.done = prev.done; AI.t0 = prev.t0; }
+    emit('ai-progress', AI);
+  }
+}
+
 // принять/отклонить предложения
 export function aiAccept(phys) { if (P.ann.acceptAi(phys)) { P.push(); P.markDirty(); emit('ann', P.ann.rev); emit('ai-progress', AI); } }
 export function aiAcceptAll() { let n = 0; for (const [p, f] of P.ann.functions) if (f.source === 'ai' && !f.accepted && P.ann.acceptAi(p)) n++; P.push(); P.markDirty(); emit('ann', P.ann.rev); emit('ai-progress', AI); toast(T("принято предложений: {0}", (n))); }
 export function aiReject(phys) { P.ann.rejectAi(phys); P.push(); P.markDirty(); emit('ann', P.ann.rev); emit('ai-progress', AI); }
-function log(text, kind = '') {
+export { isDone as aiIsDone };
+// адрес, где нет распознанного кода: ИИ нечего разбирать — предложить отметить его как код (анализ пойдёт
+// дальше от него) и разобрать; у отказа — подсказка, как вызвать ИИ из окна дизасемблера
+export async function aiMarkCodeAndAnalyze(phys) {
+  P.ann.markCode(phys); P.push(); P.markDirty(); emit('ann', P.ann.rev);
+  await requestAnalysis(S.map).catch(() => {});
+  try { return await aiAnalyze(phys); }
+  catch (e) {
+    // нули или данные: обход никуда не ушёл, функции не появилось
+    if (e.noCode !== undefined) throw new Error(T('после пометки кода здесь ничего не нашлось — тут нули или данные; отметьте первый байт настоящего кода'));
+    throw e;
+  }
+}
+// прогресс: доля, скорость и оценка остатка
+export function aiStats() {
+  const el = Date.now() - AI.t0;
+  const per = AI.done > 0 ? el / AI.done : 0;
+  return { elapsed: el, per, eta: AI.busy ? per * Math.max(0, AI.total - AI.done) : 0, tps: AI.elapsed > 0 ? Math.round(AI.tokens / (AI.elapsed / 1000)) : 0 };
+}
+const fmtT = ms => { const s = Math.round(ms / 1000); return s < 60 ? T("{0} с", (s)) : T("{0} мин {1} с", (Math.floor(s / 60)), (String(s % 60).padStart(2, '0'))); };
+export { fmtT as aiFmtT };
+function log(text, kind = '', phys = undefined) {
   const t = new Date().toTimeString().slice(0, 8);
-  AI.log.push({ t, text, kind });
+  AI.log.push({ t, text, kind, phys });
   if (AI.log.length > 400) AI.log.splice(0, AI.log.length - 300);
   emit('ai-log', AI.log);
 }

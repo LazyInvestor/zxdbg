@@ -153,7 +153,7 @@ export class Session {
       let any = false;
       for (let off = 0; off < PAGE && !any; off++) if (dbg.hits[base + off]) any = true;
       const labels = [], forceCode = [], forceData = [];
-      if (!any) for (const s of syms) if (s.value >= 0x4000 && (!s.pages || s.pages.includes(page))) { labels.push(0x8000 | (s.value & PM)); any = true; }
+      if (!any) for (const s of syms) if (!s.sys && s.value >= 0x4000 && (!s.pages || s.pages.includes(page))) { labels.push(0x8000 | (s.value & PM)); any = true; }
       for (const p of this.ann.code) if ((p >> 14) === page) { forceCode.push(p); any = true; }
       if (!any && page < m.romBase) return null;
       for (const p of this.ann.data) if ((p >> 14) === page) forceData.push(p);
@@ -314,9 +314,11 @@ export class Session {
   fnSummary(f, prog) {
     const dbg = this.dbg;
     const name = this.labelAt(f.entry) || null;
+    const sym = name ? dbg.symbols.resolve(name) : null;
     const fi = this.ann.functions.get(f.entry);
     return { entry: f.entry, page: f.page, off: f.off, end: f.end, kind: f.kind, insns: f.insns.length, calls: f.calls.length, tailCalls: f.tailCalls.length,
       callers: prog.callersOf(f.entry).length, indirect: f.indirect, name, ai: fi ? { title: fi.title, summary: fi.summary, accepted: fi.accepted } : null,
+      sys: !!(sym && sym.sys),                   // имя из встроенной таблицы (рутины редактора 128K в ОЗУ) — служебный код, не программа
       guess: name ? [] : prog.guess(f).slice(0, 3).map(g => ({ name: g.name, why: g.why, score: g.score })),
       hits: dbg.hits[f.entry] || 0, ts: Math.round(dbg.ts[f.entry] || 0) };
   }
@@ -664,6 +666,7 @@ export class Session {
         return { ...liftText(f, prog, { name: this.labelAt(f.entry) || undefined, where: T("страница {0}:${1}", (f.page), (f.off.toString(16).padStart(4, '0'))) }), entry: f.entry };
       }
       case 'context': return this.aiContext(msg.phys, msg);
+      case 'aifacts': return this.aiFacts();
       case 'export': return this.doExport(msg);
       case 'basic': return this.basicInfo(msg);
       case 'tape': return this.tapeOp(msg);
@@ -958,21 +961,36 @@ export class Session {
     return this.diskState();
   }
 
+  // сведения о программе для запроса к ИИ: что загружено и куда, где вход
+  aiFacts() {
+    const L = this.tapeInfo && this.tapeInfo.loaded, p = this.profileInfo();
+    const blocks = L ? Object.values(L.data).map(d => ({ name: d.name || '', type: d.typeCode, page: d.page, start: d.start, length: d.length })) : [];
+    return { name: this.loadedName || (this.loaded && this.loaded.name) || '', kind: this.loaded ? this.loaded.kind : null, machine: p.name, hasAy: p.hasAy, blocks, entry: this.entry, ramPages: this.m.ramPages };
+  }
+
   // контекст для ИИ: листинг + псевдокод + прототип + особенности + аргументы вызовов + сведения о callee
   aiContext(phys, msg = {}) {
     const prog = this.program(), m = this.m, dbg = this.dbg;
     const f = prog.functionAt(phys) || (phys !== undefined ? prog.page(phys >> 14).funcs.find(x => x.off === (phys & PM)) : null);
-    if (!f) return { error: T('функция не найдена') };
+    if (!f) return { error: T('функция не найдена'), phys };
     const info = this.fnInfo(f, prog);
+    // в листинге для модели — и предложенные (ещё не принятые) имена функций: иначе она видит sub_61ff вместо SET_BANK
+    const F = this.ann.functions;
+    const aiName = ph => { const r = F.get(ph); return r && r.source === 'ai' && r.name ? r.name : null; };
     const la = a => { const w = f.win; return (w << 14) | (a & PM); };
     // адреса в листинге — логические (окно функции), в том же виде, что требует схема ответа ИИ (0x8000)
-    const listing = info.asm.map(l => `  0x${la(l.phys).toString(16).padStart(4, '0')}: ${l.bytes.map(b => b.toString(16).padStart(2, '0')).join(' ').padEnd(11)}  ${l.text}${l.comment ? '   ; ' + l.comment : ''}`);
+    const nameAt = ph => this.labelAt(ph) || aiName(ph);
+    const listing = info.asm.map(l => {
+      const d = decode(la(l.phys), a => m.mem[(f.page << 14) | (a & PM)]);
+      const text = fmtText(d, { label: a => nameAt(prog.resolve(a, f.win, f.page)) });
+      return `  0x${la(l.phys).toString(16).padStart(4, '0')}: ${l.bytes.map(b => b.toString(16).padStart(2, '0')).join(' ').padEnd(11)}  ${text}${l.comment ? '   ; ' + l.comment : ''}`;
+    });
     const callees = info.callees.map(c => { const cf = prog.functionAt(c.phys); const cr = cf ? prog.regs(cf) : null; const fi = this.ann.functions.get(c.phys);
-      return { phys: c.phys, name: c.name || (cf ? prog.bestName(cf) : null) || `sub_${(c.phys & PM).toString(16)}`, n: c.n, proto: cr ? `IN ${cr.in.join(',') || '-'} → OUT ${cr.out.join(',') || '-'}; MOD ${cr.mod.join(',') || '-'}` : null, title: fi ? fi.title : null, summary: fi ? fi.summary : null }; });
+      return { phys: c.phys, name: c.name || aiName(c.phys) || (cf ? prog.bestName(cf) : null) || `sub_${(c.phys & PM).toString(16)}`, n: c.n, proto: cr ? `IN ${cr.in.join(',') || '-'} → OUT ${cr.out.join(',') || '-'}; MOD ${cr.mod.join(',') || '-'}` : null, title: fi ? fi.title : null, summary: fi ? fi.summary : null }; });
     const vars = [...this.ann.vars.values()].filter(v => v.phys >= f.entry && v.phys <= f.end).map(v => ({ phys: v.phys, name: v.name, type: v.type, size: v.size, comment: v.comment }));
     return { entry: f.entry, page: f.page, off: f.off, win: f.win, end: f.end, kind: f.kind, where: T("страница {0} (банк), окно ${1} — смещение ${2}", (f.page), ((f.win * PAGE).toString(16)), (f.off.toString(16).padStart(4, '0'))),
-      name: info.name, title: msg.title || null, regs: { in: info.regs.in, out: info.regs.out, mod: info.regs.mod, keep: info.regs.keep },
-      features: info.features, asm: listing.join('\n'), addrs: info.asm.map(l => la(l.phys)), pseudo: liftText(f, prog, { name: info.name || undefined }).text,
+      name: info.name || aiName(f.entry), title: msg.title || null, map: [...m.map], regs: { in: info.regs.in, out: info.regs.out, mod: info.regs.mod, keep: info.regs.keep },
+      features: info.features, asm: listing.join('\n'), addrs: info.asm.map(l => la(l.phys)), leaders: f.blocks.map(b => la(b.start)), pseudo: liftText(f, prog, { name: info.name || undefined }).text,
       callees, callers: info.callers.slice(0, 8), vars, runtime: info.runtime, hits: info.hits, ts: info.ts, profile: this.profileInfo() };
   }
 

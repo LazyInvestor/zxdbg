@@ -3,7 +3,7 @@
 // функции, начинающейся с ld hl,nn); сохраняемые push/pop регистры попадали во «входы» (bc у обёртки портов AY).
 import { Spectrum } from '../js/machine.js';
 import { analyze } from '../js/analyze.js';
-import { Program, effect } from '../js/funcs.js';
+import { Program, effect, describeFeatures } from '../js/funcs.js';
 import { decode, text } from '../js/disasm.js';
 import { Symbols } from '../js/symbols.js';
 import { PAGE } from '../js/consts.js';
@@ -110,5 +110,15 @@ ok(pg2.funcs.every(f => f.insns.every((x, i) => !i || x.off > f.insns[i - 1].off
   const g = fs.length ? pr.guess(fs[0]) : '(функций: ' + fs.length + ')';
   const gTxt = typeof g === 'object' ? JSON.stringify(g) : String(g);
   ok(/move_hl_de/.test(gTxt), `guessName push hl/pop de: ${gTxt}`); }
+// v1.10.0: out ($fe),a / in a,($fe) — порт ULA независимо от старшего байта A (здесь A — выводимое значение бордюра);
+// раньше попадание порта считалось только при известном A, и «запись #FE» не попадала в признаки и имена-догадки
+{ const mem = new Uint8Array(PAGE).fill(0xC9); mem.set([0x3E, 0x05, 0xD3, 0xFE, 0xDB, 0xFE, 0xC9], 0x200);
+  const code = new Uint8Array(PAGE >> 3); for (let o = 0x200; o < 0x207; o++) code[o >> 3] |= 1 << (o & 7);
+  const pr = new Program({ mem, romBase: 1, ramPages: 1, map: () => [0, 0, 0, 0], label: () => null });
+  pr.setCode(0, code);
+  const f = pr.page(0).funcs.find(x => x.off === 0x200);
+  const feats = f ? describeFeatures(f, pr).join(' | ') : '(нет функции)';
+  ok(/запись #FE: 1/.test(feats) && /чтение #FE: 1/.test(feats), `порт ULA в out ($fe),a / in a,($fe): ${feats}`);
+  ok(f && /read_keys/.test(JSON.stringify(pr.guess(f))), `имя-догадка по порту ULA: ${f ? JSON.stringify(pr.guess(f).slice(0, 2)) : ''}`); }
 console.log(fails ? `funcs: ${fails} FAIL` : 'funcs: ok');
 process.exit(fails ? 1 : 0);

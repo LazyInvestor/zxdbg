@@ -160,7 +160,7 @@ export function openWizard(item, { companions = [] } = {}) {
         case 'ai': {
           if (!settings.ai.model) throw new Error(T('выберите модель ИИ в окне «ИИ»'));
           const u = on('ai-progress', () => progress(a, T('{0} из {1}', (AI.done), (AI.total)))); off(u);
-          try { await aiAnalyzeAll({ pages: a.pages === 'pc' ? [S.pcPhys >> 14] : null, limit: a.max }); } finally { u(); }
+          try { await aiAnalyzeAll({ pages: a.pages === 'pc' ? [S.pcPhys >> 14] : null, maxUnits: a.max }); } finally { u(); }
           return T('разобрано {0} · предложений: {1}', (AI.done), (P.ann.aiPending()));
         }
         case 'open': {

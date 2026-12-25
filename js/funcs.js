@@ -546,8 +546,9 @@ function extractFeatures(f, prog) {
     }
     if (d.mnem === 'out' && d.ops[0].k === 'mreg' && d.ops[0].text === '(c)' && K.bc !== null) portHit(K.bc, 'w');
     if (d.mnem === 'in' && d.ops[1] && d.ops[1].k === 'mreg' && d.ops[1].text === '(c)' && K.bc !== null) portHit(K.bc, 'r');
-    if (d.mnem === 'out' && d.ops[0].k === 'port' && K.a !== null) portHit(K.a << 8 | d.ops[0].val, 'w');
-    if (d.mnem === 'in' && d.ops[1] && d.ops[1].k === 'port' && K.a !== null) portHit(K.a << 8 | d.ops[1].val, 'r');
+    // out (n),a / in a,(n): старший байт номера порта — A; чётный порт — всегда ULA #FE (бордюр / клавиатура), его A не меняет
+    if (d.mnem === 'out' && d.ops[0].k === 'port') { if (K.a !== null) portHit(K.a << 8 | d.ops[0].val, 'w'); else if ((d.ops[0].val & 1) === 0) portHit(d.ops[0].val, 'w'); }
+    if (d.mnem === 'in' && d.ops[1] && d.ops[1].k === 'port') { if (K.a !== null) portHit(K.a << 8 | d.ops[1].val, 'r'); else if ((d.ops[1].val & 1) === 0) portHit(d.ops[1].val, 'r'); }
     if (d.flow === 'block' && BLOCK[d.mnem] && d.mnem.startsWith('ld') && K.bc !== null) {
       const r = { len: K.bc, op: d.mnem, from: base + off };
       if (K.hl !== null) r.src = K.hl; if (K.de !== null) r.dst = K.de;

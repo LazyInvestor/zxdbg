@@ -34,7 +34,7 @@ export class Annotations {
     this.data = new Set();
     this.vars = new Map();                    // phys → { name, type, size, comment, src }
     this.functions = new Map();               // phys входа → запись функции (см. FunctionInfo)
-    this.ai = { provider: '', model: '', runs: 0, updated: '' };
+    this.ai = { provider: '', model: '', runs: 0, updated: '', overview: null };      // overview — обзор программы от ИИ {title, text, parts, model, time}
     this.rejected = new Set();                // phys функций, разбор которых пользователь отверг (не предлагать снова)
     this.rev = 0;                             // счётчик изменений (для UI)
   }
@@ -139,7 +139,8 @@ export class Annotations {
       else if (!mine.accepted && f.accepted) mine.accepted = true;
     }
     for (const p of other.rejected) this.rejected.add(p);
-    if (other.ai.model && (!this.ai.model || overwrite)) this.ai = { ...other.ai };
+    if (other.ai.model && (!this.ai.model || overwrite)) this.ai = { ...other.ai, overview: this.ai.overview || other.ai.overview };
+    else if (other.ai.overview && !this.ai.overview) this.ai.overview = other.ai.overview;
     return this.touch();
   }
   stats() {
@@ -152,6 +153,7 @@ export class Annotations {
 function serializeFn(f) {
   const o = { name: f.name || '', source: f.source || 'ai' };
   if (f.title) o.title = f.title;
+  if (f.kind) o.kind = f.kind;                        // sub — подпрограмма, block — код вне подпрограмм, part — вход в середину
   if (f.summary) o.summary = f.summary;
   if (f.proto) o.proto = f.proto;
   if (f.notes) o.notes = f.notes;
@@ -166,7 +168,7 @@ function serializeFn(f) {
   return o;
 }
 function deserializeFn(o, entry) {
-  const f = { entry, name: o.name || '', source: o.source || 'ai', title: o.title || '', summary: o.summary || '', proto: o.proto || '', notes: o.notes || '',
+  const f = { entry, name: o.name || '', source: o.source || 'ai', kind: o.kind || '', title: o.title || '', summary: o.summary || '', proto: o.proto || '', notes: o.notes || '',
     inputs: o.inputs || {}, outputs: o.outputs || {}, comments: (o.comments || []).map(c => Array.isArray(c) ? c : [c.addr, c.text]),
     vars: (o.vars || []).map(v => Array.isArray(v) ? { phys: v[0], name: v[1], type: v[2], size: v[3], comment: v[4] } : v),
     callees: o.callees || [], accepted: !!o.accepted, model: o.model || '', time: o.time || 0 };

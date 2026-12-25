@@ -709,7 +709,9 @@ export class Debugger {
     const N = this.m.mem.length;
     const exec = new Uint8Array(N >> 3);
     for (let p = 0; p < N; p++) if (this.hits[p]) exec[p >> 3] |= 1 << (p & 7);
-    const labels = this.symbols.list.filter(s => s.value >= 0x4000 && s.value < 0x10000).map(s => s.value);
+    // кандидаты в код после ret/jp/halt — метки пользователя и из .sym, но не встроенные имена $5B00–$5CB5 (рутины
+    // редактора 128K в ОЗУ и системные переменные): это по большей части данные, и от них обход расходился по ним как по коду
+    const labels = this.symbols.list.filter(s => !s.sys && s.value >= 0x4000 && s.value < 0x10000).map(s => s.value);
     const toLogical = p => { const w = map.indexOf(p >> PAGE_SHIFT); return w >= 0 ? (w << PAGE_SHIFT) | (p & (PAGE - 1)) : -1; };
     const forceCode = (opts.forceCode || []).map(toLogical).filter(a => a >= 0);
     const forceData = (opts.forceData || []).map(toLogical).filter(a => a >= 0);

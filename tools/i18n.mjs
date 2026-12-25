@@ -8,6 +8,7 @@
 //   node tools/i18n.mjs check   — ненулевой код, если есть строки без перевода или не обёрнутые строки (для pre-commit/CI)
 // Строки в таблицах уровня модуля (константы) не оборачиваются: они вычисляются при загрузке, до смены языка, — переводить
 // нужно в месте использования: T(ТАБЛИЦА[ключ]). Такие строки scan перечисляет отдельно.
+// Строки между /* i18n:ignore */ и /* i18n:end */ — не тексты интерфейса (служебные списки слов): словарь их не содержит.
 import fs from 'node:fs';
 import path from 'node:path';
 import { fileURLToPath } from 'node:url';
@@ -123,9 +124,15 @@ function keyOf(t) {
   t.parts.forEach((s, i) => { pat += s; if (i < t.exprs.length) pat += '{' + i + '}'; });
   return pat;
 }
+// /* i18n:ignore */ … /* i18n:end */ — строки между маркерами не тексты интерфейса (служебные списки слов, образцы)
+function ignoredRanges(src) {
+  const r = [];
+  for (const m of src.matchAll(/\/\*\s*i18n:ignore\s*\*\/[\s\S]*?(?:\/\*\s*i18n:end\s*\*\/|$)/g)) r.push([m.index, m.index + m[0].length]);
+  return pos => r.some(([a, b]) => pos >= a && pos < b);
+}
 function analyse(file, src) {
   const flat = [], { toks } = lex(src, 0, false, flat);
-  const out = [];
+  const out = [], ign = ignoredRanges(src);
   // таблицы уровня модуля: const/let/var X = {…}|[…] без тел функций внутри — строки там не оборачиваем
   const table = new Set();
   let decl = false, fnSeen = false, depth = 0, declDepth = -1;
@@ -143,6 +150,7 @@ function analyse(file, src) {
   }
   for (const t of flat) {
     if (t.k !== 'str' && t.k !== 'tpl') continue;
+    if (ign(t.start)) continue;                                       // служебная строка между i18n:ignore и i18n:end
     const key = keyOf(t);
     if (!CYR.test(key)) continue;
     if (t.k === 'tpl' && !t.parts.some(p => CYR.test(p))) { out.push({ t, key, why: 'punct' }); continue; }   // только пунктуация между значениями — переводить нечего

@@ -430,10 +430,10 @@ export function diskToast(r, name) {
   toast(T("диск: {0}, файлов {1}", (name), (d.files.length)) + ' · ' + (d.bootWhy || T('запуск — кнопка «Загрузиться с дискеты»')));
 }
 
-export function toast(text, kind = '') {
+export function toast(text, kind = '', ms = 0) {
   const t = h('div.toast' + (kind ? ' ' + kind : ''), { text });
   $('#toasts').append(t);
-  setTimeout(() => { t.style.opacity = '0'; setTimeout(() => t.remove(), 300); }, kind === 'err' ? 6000 : 3200);
+  setTimeout(() => { t.style.opacity = '0'; setTimeout(() => t.remove(), 300); }, ms || (kind === 'err' ? 6000 : 3200));   // ms — для тостов с кнопкой
   return t;
 }
 export function modal(title, build, wide = false) {

@@ -1,6 +1,7 @@
 #!/usr/bin/env python3
 """Тест сервера (server.py): запуск с --root/--rom, /api/config, отдача ПЗУ только через /abs/ и только *.rom,
-журнал без строки запроса (ключи ИИ не должны попадать в лог), /api/ai/models принимает ключ в теле POST.
+журнал без строки запроса (ключи ИИ не должны попадать в лог), /api/ai/models принимает ключ в теле POST.;
+/api/ai к Ollama — потоком, с JSON-схемой и отменой по rid (/api/ai/cancel) — на поддельном Ollama без настоящей модели.
 
   python3 test/server_test.py          (или python3 -m unittest test/server_test.py)
 """
@@ -12,8 +13,10 @@ import socket
 import subprocess
 import sys
 import tempfile
+import threading
 import time
 import unittest
+from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
 import urllib.error
 import urllib.request
 
@@ -217,6 +220,86 @@ class ServerTest(unittest.TestCase):
                 self.assertIn('/usr/share/zesarux/roms/' + n, srv.ROM_SETS[rid])
                 self.assertIn(os.path.expanduser('~/.zesarux/roms/' + n), srv.ROM_SETS[rid])
 
+
+    def test_13_ai_stream_schema_cancel(self):
+        # поддельный Ollama: /api/chat отвечает потоком NDJSON по строке раз в 40 мс; обрыв соединения замечает (как настоящий —
+        # он перестаёт генерировать). Записывает, что ему пришло: stream, format, keep_alive
+        seen, state = [], {'disconnected': False}
+
+        class Fake(BaseHTTPRequestHandler):
+            def log_message(self, *a):
+                pass
+
+            def do_POST(self):
+                req = json.loads(self.rfile.read(int(self.headers.get('Content-Length') or 0)))
+                seen.append(req)
+                try:
+                    self.send_response(200)
+                    self.send_header('Content-Type', 'application/x-ndjson')
+                    self.end_headers()
+                    for i in range(60):                               # ~2.4 с — хватает, чтобы успеть отменить
+                        part = {'model': 'fake:1b', 'message': {'role': 'assistant', 'content': '{' if i == 0 else ''}, 'done': False}
+                        if i >= 30:
+                            part = {'model': 'fake:1b', 'message': {'role': 'assistant', 'content': '"name": "X"}'}, 'done': True, 'prompt_eval_count': 12, 'eval_count': 34}
+                        self.wfile.write((json.dumps(part) + '\n').encode())
+                        self.wfile.flush()
+                        if part['done']:
+                            break
+                        time.sleep(0.04)
+                except (BrokenPipeError, ConnectionResetError):
+                    state['disconnected'] = True
+
+        fake = ThreadingHTTPServer(('127.0.0.1', 0), Fake)
+        threading.Thread(target=fake.serve_forever, daemon=True).start()
+        base = f'http://127.0.0.1:{fake.server_address[1]}'
+        schema = {'type': 'object', 'required': ['name'], 'properties': {'name': {'type': 'string'}}}
+        hdr = {'Content-Type': 'application/json'}
+
+        # обычный запрос: схема ушла в format, ответ собран из строк потока, расход токенов — из последней строки
+        body = json.dumps({'provider': 'ollama', 'base_url': base, 'model': 'fake:1b', 'system': 's', 'prompt': 'p', 'schema': schema, 'rid': 'r-ok', 'num_ctx': 9999}).encode()
+        st, resp, _ = self.get('api/ai', data=body, headers=hdr)
+        r = json.loads(resp)
+        self.assertEqual(st, 200)
+        self.assertTrue(r['ok'] and r['text'] == '{"name": "X"}' and r['model'] == 'fake:1b' and r['usage'] == {'in': 12, 'out': 34}, r)
+        self.assertTrue(seen[-1]['stream'] is True and seen[-1]['format'] == schema and seen[-1]['options']['num_ctx'] == 9999 and seen[-1]['keep_alive'], seen[-1])
+        body = json.dumps({'provider': 'ollama', 'base_url': base, 'model': 'fake:1b', 'prompt': 'p', 'rid': 'r-plain'}).encode()
+        st, _, _ = self.get('api/ai', data=body, headers=hdr)
+        self.assertEqual(st, 200)
+        self.assertEqual(seen[-1]['format'], 'json')                  # без схемы — просто JSON
+        # отмена: ответ приходит сразу, соединение с провайдером закрыто
+        out = {}
+
+        def slow():
+            body = json.dumps({'provider': 'ollama', 'base_url': base, 'model': 'fake:1b', 'prompt': 'p', 'rid': 'r-cancel'}).encode()
+            out['r'] = self.get('api/ai', data=body, headers=hdr)
+
+        th = threading.Thread(target=slow); th.start()
+        for _ in range(50):                                           # ждём, пока поддельный Ollama начнёт отвечать
+            if len(seen) >= 3:
+                break
+            time.sleep(0.05)
+        t0 = time.time()
+        st, resp, _ = self.get('api/ai/cancel', data=b'{"rid": "r-cancel"}', headers=hdr)
+        self.assertEqual((st, json.loads(resp)), (200, {'ok': True}))
+        th.join(timeout=5)
+        self.assertFalse(th.is_alive(), 'отмененный запрос не завершился')
+        self.assertEqual(out['r'][0], 200)
+        self.assertEqual(json.loads(out['r'][1]), {'ok': False, 'cancelled': True})
+        self.assertLess(time.time() - t0, 1.5)
+        for _ in range(40):                                           # провайдер заметил обрыв (перестал генерировать)
+            if state['disconnected']:
+                break
+            time.sleep(0.05)
+        self.assertTrue(state['disconnected'], 'соединение с провайдером не закрыто')
+        st, resp, _ = self.get('api/ai/cancel', data=b'{"rid": "no-such"}', headers=hdr)
+        self.assertEqual(json.loads(resp)['ok'], False)          # неизвестный rid — ничего не выполнялось, но флаг взведён
+        # отмена раньше, чем запрос дошёл до провайдера — без обращения к нему
+        st, resp, _ = self.get('api/ai/cancel', data=b'{"rid": "r-early"}', headers=hdr)
+        n = len(seen)
+        body = json.dumps({'provider': 'ollama', 'base_url': base, 'model': 'fake:1b', 'prompt': 'p', 'rid': 'r-early'}).encode()
+        st, resp, _ = self.get('api/ai', data=body, headers=hdr)
+        self.assertEqual((json.loads(resp).get('cancelled'), len(seen) - n), (True, 0))
+        fake.shutdown()
 
 if __name__ == '__main__':
     unittest.main(verbosity=2)

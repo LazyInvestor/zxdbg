@@ -46,7 +46,11 @@ window.__err = function (text) {
   t.onclick = function () { alert(t.title); };
   document.getElementById('toasts').appendChild(t);
 };
-window.addEventListener('error', e => window.__err(e.message + (e.filename ? ' @' + e.filename + ':' + e.lineno : '') + (e.error && e.error.stack ? '\n' + e.error.stack : '')));
+// «ResizeObserver loop completed with undelivered notifications» — предупреждение браузера о перерисовке в кадре, не ошибка программы
+window.addEventListener('error', e => {
+  if (/^ResizeObserver loop/.test(e.message || '')) return;
+  window.__err(e.message + (e.filename ? ' @' + e.filename + ':' + e.lineno : '') + (e.error && e.error.stack ? '\n' + e.error.stack : ''));
+});
 window.addEventListener('unhandledrejection', e => window.__err('unhandled rejection: ' + (e.reason && e.reason.stack || e.reason)));
 </script>
 <script type="module" src="js/ui/app.js"></script>
