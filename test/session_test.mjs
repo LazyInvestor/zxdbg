@@ -3,7 +3,7 @@
 import { Session, SENT } from '../js/session.js';
 import { T } from '../js/i18n.js';
 import { PAGE } from '../js/consts.js';
-import { ROM48, ROM128, SNA, SNA48, SYM, sym, HAS_REAL_ROM, skip } from './lib/res.mjs';
+import { ROM48, ROM128, SNA, SNA48, SYM, sym, HAS_REAL_ROM, HAS_TRDOS, TRDOS, skip } from './lib/res.mjs';
 const rom = ROM128().buffer;
 const sna = SNA().buffer;
 const symText = SYM();
@@ -337,6 +337,7 @@ ok(Array.isArray(r.lines), `trace: ${r.lines.length} строк`);
     r = await call({ type: 'load', name: 'track.tap', data: tape4.slice().buffer, tapeLoad: false });
     ok(r.tapeInfo.loaded && typeof r.tapeInfo.loaded.data === 'object' && r.tapeInfo.loaded.headers.length === 0 && dbg.probes.length === 3, 'учёт ленты: зонды стоят (LD-BYTES, USR, конец блока), список пуст');
     await call({ type: 'reset' });
+    const lrT = S.landRev;
     r = await call({ type: 'tape', op: 'load' });
     if (!HAS_REAL_ROM[128]) { skip('учёт ленты: нужно настоящее ПЗУ 128K (LOAD "" через редактор)'); dbg.pause(); await call({ type: 'tape', op: 'eject' }); }
     else {
@@ -350,6 +351,10 @@ ok(Array.isArray(r.lines), `trace: ${r.lines.length} строк`);
         `учёт ленты: код «${cd && cd.name}» → банк ${cd && cd.page}:$${(cd && cd.start || 0).toString(16)}, ${cd && cd.length} байт`);
       ok(L.headers.join() === '0,2' && L.entries.length === 1 && L.entries[0].page === 2 && L.entries[0].addr === 0x8000 && L.entries[0].n === 1,
         `учёт ленты: заголовки ${L.headers.join(',')} · USR → ${L.entries.map(e => e.page + ':$' + e.addr.toString(16)).join(' ')}`);
+      const se = last('state') && last('state').msg;           // v1.8.0: что загружено и точка старта — от ядра, в каждом state
+      ok(S.loaded && S.loaded.kind === 'tape' && S.loaded.name === 'track.tap' && S.entry && S.entry.page === 2 && S.entry.addr === 0x8000 && (S.entry.why === 'tape' || S.entry.why === 'usr') && S.landRev > lrT
+        && !!se && !!se.entry && se.entry.addr === 0x8000 && !!se.loaded && se.loaded.kind === 'tape',
+        `точка старта: загружено «${S.loaded && S.loaded.name}» (${S.loaded && S.loaded.kind}), вход ${S.entry && (S.entry.page + ':$' + S.entry.addr.toString(16))} (${S.entry && S.entry.why})`);
       ok(m.map[m.cpu.pc >> 14] >= m.romBase && m.mem[5 * 16384 + 0x1C3A] === 0xFF, `учёт ленты: после USR программа закончилась — машина в редакторе без ошибки (ERR_NR $${m.mem[5 * 16384 + 0x1C3A].toString(16)})`);
       // вторая часть многочастной ленты: LOAD "" с выбранного блока (#4 «part2»: другой загрузчик и код на $9C40) — учёт начинается заново
       const body2 = [0xEF, 0x22, 0x22, 0xAF, 0x3A, 0xF9, 0xC0, ...D('40000'), 0x0E, 0, 0, 0x40, 0x9C, 0], prog2 = [0, 1, (body2.length + 1) & 255, (body2.length + 1) >> 8, ...body2, 0x0D];
@@ -380,6 +385,81 @@ ok(Array.isArray(r.lines), `trace: ${r.lines.length} строк`);
   await call({ type: 'machine', model: 's128' });
   r = await call({ type: 'load', name: 'zxtest.sna', data: SNA().buffer, sym: symText });
 }
+// v1.8.0: что записано в память и с чего программа начинается — знает только ядро (state.loaded, state.entry, landRev): после
+// перезагрузки страницы машина пустая, а по экрану и регистрам этого не видно. Свежая машина — null; снимок — его PC; сброс память
+// сохраняет — отметка остаётся; бинарник (UI пишет его порциями через poke и сообщает «loaded»); слот возвращает отметку на момент
+// сохранения; сеанс (session save/restore) переносит машину, отметку и точку старта в другой worker с другой моделью; «новый сеанс» чистит ОЗУ
+{
+  r = await call({ type: 'session', op: 'new' });
+  ok(r && r.cleared === true && S.loaded === null && S.entry === null && !m.mem.subarray(0, m.ramPages * PAGE).some(v => v) && m.tape === null && S.disk === null && dbg.reason === 'new',
+    `новый сеанс: ОЗУ нулями (${m.ramPages} банков), загружено ${S.loaded}, лента ${m.tape === null ? '—' : 'есть'}, диск ${S.disk === null ? '—' : 'есть'}`);
+  const st0 = last('state').msg;
+  ok(!!st0 && st0.loaded === null && st0.entry === null && typeof st0.landRev === 'number', 'свежая машина: state.loaded и state.entry — null (память пуста)');
+  r = await call({ type: 'load', name: 'zxtest.sna', data: SNA().buffer, sym: symText });
+  const st = last('state').msg, lr = S.landRev;
+  ok(S.loaded && S.loaded.kind === 'snap' && S.loaded.name === 'zxtest.sna' && S.entry && S.entry.page === 2 && S.entry.addr === 0x8000 && S.entry.why === 'pc' && lr >= 1
+    && !!st && !!st.loaded && st.loaded.kind === 'snap' && !!st.entry && st.entry.addr === 0x8000 && st.landRev === lr,
+    `снимок: загружено ${JSON.stringify(S.loaded)}, точка старта ${S.entry && (S.entry.page + ':$' + S.entry.addr.toString(16))} (${S.entry && S.entry.why}), landRev ${lr}; в state: ${!!(st && st.loaded)}/${!!(st && st.entry)}`);
+  await call({ type: 'reset' });
+  ok(S.loaded && S.loaded.kind === 'snap' && S.entry && S.entry.addr === 0x8000 && S.landRev === lr, 'сброс: память на месте — «загружено» и точка старта остаются');
+  await call({ type: 'slots', op: 'save', i: 1 });                                 // слот снят, когда был загружен снимок
+  r = await call({ type: 'loaded', kind: 'bin', name: 'code.bin', page: 3, addr: 0xC000 });
+  ok(!!r && !!r.loaded && r.loaded.kind === 'bin' && S.loaded.name === 'code.bin' && S.entry && S.entry.page === 3 && S.entry.addr === 0xC000 && S.entry.why === 'bin' && S.landRev === lr + 1
+    && !!last('state') && !!last('state').msg.loaded,
+    `бинарник: загружено ${S.loaded && S.loaded.kind} «${S.loaded && S.loaded.name}», точка старта 3:$${(S.entry && S.entry.addr || 0).toString(16)} (${S.entry && S.entry.why})`);
+  await call({ type: 'slots', op: 'load', i: 1 });
+  ok(S.loaded && S.loaded.kind === 'snap' && S.loaded.name === 'zxtest.sna' && S.entry && S.entry.page === 2 && S.entry.addr === 0x8000 && S.landRev === lr + 2,
+    `слот: «загружено» (${S.loaded && S.loaded.kind}) и точка старта ($${(S.entry && S.entry.addr || 0).toString(16)}) — как на момент сохранения`);
+  // сеанс: снять состояние и восстановить в новом worker с другой моделью (снимок 128K, новый worker — 48K)
+  const nSnaps = S.dbg.snaps.length;
+  const w = await call({ type: 'session', op: 'save' });
+  ok(!!w && w.v === 1 && w.profile === m.prof.id && !!w.loaded && w.loaded.kind === 'snap' && !!w.entry && w.entry.addr === 0x8000 && !!w.snap && w.snap.ram.length === m.ramPages * PAGE
+    && w.snap.ram.buffer !== m.mem.buffer && S.dbg.snaps.length === nSnaps && w.tape === null && w.disk === null,
+    `session save: профиль ${w.profile}, ОЗУ ${w.snap && w.snap.ram.length} байт (копия), загружено ${w.loaded && w.loaded.kind}, без записи в историю (${nSnaps} → ${S.dbg.snaps.length})`);
+  const out2 = [], T2 = new Session(msg => out2.push(msg));
+  let rid2 = 9000;
+  const call2 = async (m2) => { out2.length = 0; await T2.dispatch({ rid: ++rid2, ...m2 }); const x = [...out2].reverse().find(y => y.type === 'id'); return x && ('result' in x ? x.result : x); };
+  await call2({ type: 'init', roms: { 128: rom, 48: ROM48().buffer, trdos: TRDOS() ? TRDOS().buffer : undefined }, profile: 's48', autoModel: false });
+  const wasProfile = T2.m.prof.id;
+  T2.m.mem[5 * PAGE] ^= 0xFF;                                 // мусор в памяти нового worker'а — восстановление должно его затереть
+  r = await call2({ type: 'session', op: 'restore', snap: w.snap, profile: w.profile, loaded: w.loaded, entry: w.entry, snapName: 'zxtest.sna' });
+  const st2 = [...out2].reverse().find(y => y.type === 'state'), same = w.snap.ram.every((v, i) => v === T2.m.mem[i]);
+  ok(!!r && r.restored === true && wasProfile !== w.profile && T2.m.prof.id === w.profile && T2.loaded && T2.loaded.kind === 'snap' && T2.entry && T2.entry.addr === 0x8000 && T2.landRev === 1
+    && T2.dbg.reason === 'session' && !T2.dbg.running && same && w.snap.regs.pc === T2.m.cpu.pc && T2.loadedName === 'zxtest.sna' && !!st2 && !!st2.loaded && !!st2.entry && st2.entry.addr === 0x8000,
+    `session restore: модель ${wasProfile} → ${T2.m.prof.id}, память совпадает (${same}), PC $${T2.m.cpu.pc.toString(16)}, загружено ${T2.loaded && T2.loaded.kind}, точка старта $${(T2.entry && T2.entry.addr || 0).toString(16)}, причина «${T2.dbg.reason}»`);
+  // сеанс с лентой: восстановленная точка старта — уже найденная; пересчёт по ленте при сохранении сеанса не заменяет её текущим PC
+  {
+    const crc = b => b.reduce((a, x) => a ^ x, 0), tb = (flag, d) => { const b = [flag, ...d]; return [b.length + 1 & 255, (b.length + 1) >> 8, ...b, crc(b)]; };
+    const nm = [...'p        '].map(c => c.charCodeAt(0)), prg = [0, 1, 2, 0, 0xF9, 0xC0, 0, 0x80, 0x0D];          // «RANDOMIZE USR 32768» без числа после USR — лента не играет
+    const tp = new Uint8Array([...tb(0, [0, ...nm, prg.length & 255, prg.length >> 8, 1, 0, prg.length & 255, prg.length >> 8]), ...tb(255, prg)]);
+    await call2({ type: 'load', name: 't.tap', data: tp.slice().buffer, tapeLoad: false, tapeLoaded: { data: { 1: { name: 'p', start: 0x5CB0, length: prg.length, page: 5 } }, headers: [0], entries: [{ page: 2, addr: 0x8042, n: 1 }] } });
+    r = await call2({ type: 'session', op: 'restore', snap: w.snap, profile: w.profile, loaded: { kind: 'tape', name: 't.tap' }, entry: { page: 2, addr: 0x8042, why: 'usr' }, snapName: '' });
+    const w2 = await call2({ type: 'session', op: 'save' });
+    ok(!!w2 && !!w2.entry && w2.entry.addr === 0x8042 && w2.entry.why === 'usr' && T2.landRev === 2 && !!w2.tape && !!w2.tape.loaded && !!w2.tape.loaded.data[1] && w2.loaded.kind === 'tape',
+      `сеанс с лентой: точка старта ${w2 && w2.entry && (w2.entry.page + ':$' + w2.entry.addr.toString(16))} (${w2 && w2.entry && w2.entry.why}) осталась как была, а не текущим PC $${T2.m.cpu.pc.toString(16)}; прочитанное с ленты — в записи`);
+    await call2({ type: 'tape', op: 'eject' });
+  }
+  await call2({ type: 'bp', op: 'add', page: 2, addr: 0x8000 });
+  r = await call2({ type: 'session', op: 'new' });
+  ok(!!r && r.cleared === true && T2.loaded === null && T2.entry === null && T2.dbg.bps.size === 0 && T2.m.tape === null && T2.disk === null && T2.loadedName === ''
+    && !T2.m.mem.subarray(0, T2.m.ramPages * PAGE).some(v => v) && T2.dbg.reason === 'new' && !T2.dbg.running,
+    `новый сеанс (второй worker): ОЗУ чистое, загружено ${T2.loaded}, брейкпоинтов ${T2.dbg.bps.size}, причина «${T2.dbg.reason}»`);
+}
+// загрузка с дискеты: «загружено: диск», точка старта код-файла boot — его старт; с настоящим TR-DOS первая команда в ОЗУ — после
+// его системных заглушек в $5C92/$5F10 (банк 5), они точкой старта не считаются
+if (HAS_REAL_ROM[48] && HAS_TRDOS) {
+  const out3 = [], T3 = new Session(msg => out3.push(msg)); let rid3 = 12000;
+  const call3 = async (m3) => { out3.length = 0; await T3.dispatch({ rid: ++rid3, ...m3 }); const x = [...out3].reverse().find(y => y.type === 'id'); return x && ('result' in x ? x.result : x); };
+  await call3({ type: 'init', roms: { 48: ROM48().buffer, 128: rom, trdos: TRDOS().buffer }, profile: 's48' });
+  const D = t => [...t].map(c => c.charCodeAt(0)), ent = (name, type, p1, p2, nsec) => [...[...name.padEnd(8)].slice(0, 8)].map(c => c.charCodeAt(0)).concat(type, p1 & 255, p1 >> 8, p2 & 255, p2 >> 8, nsec);
+  const sec = new Uint8Array(256); sec.set([0x3E, 0x02, 0xD3, 0xFE, 0x18, 0xFE]);             // ld a,2; out ($fe),a; jr $
+  const scl = new Uint8Array([...D('SINCLAIR'), 1, ...ent('boot', 0x43, 0xC000, 6, 1), ...sec]);
+  await call3({ type: 'load', name: 'boot.scl', data: scl.slice().buffer, boot: false });
+  await call3({ type: 'disk', op: 'boot' });
+  ok(T3.loaded && T3.loaded.kind === 'disk' && T3.loaded.name === 'boot.scl' && T3.entry && T3.entry.page === 0 && T3.entry.addr === 0xC000 && T3.entry.why === 'boot' && T3.landRev === 1,
+    `загрузка с дискеты: загружено «${T3.loaded && T3.loaded.name}», точка старта ${T3.entry && (T3.entry.page + ':$' + T3.entry.addr.toString(16))} (${T3.entry && T3.entry.why})`);
+  T3.dbg.pause();
+} else skip('загрузка с дискеты: нужны настоящие 48.rom и trdos.rom');
 // неизвестное сообщение → ошибка
 let threw = false;
 try { await S.handle({ type: 'nope' }); } catch (e) { threw = true; }

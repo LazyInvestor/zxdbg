@@ -2,7 +2,7 @@
 // короткое замыкание && / ||, ошибки.
 // Регрессы: «5 % 2» разбиралось как двоичный литерал %10; 0FFh не разбиралось; правая часть && / ||
 // вычислялась даже при известном результате (лишние «неизвестное имя»).
-import { evaluate, tokenize, fmtHex, splitAddr } from '../js/expr.js';
+import { evaluate, tokenize, fmtHex, splitAddr, latinKeys } from '../js/expr.js';
 let fails = 0;
 const ok = (c, msg) => { console.log((c ? '  ok   ' : '  FAIL ') + msg); if (!c) fails++; };
 const ev = (src, ctx = {}) => evaluate(src, ctx);
@@ -47,6 +47,15 @@ ok(/нужен аргумент/.test(throws(undefined)) && /нужен аргу
     `префикс страницы: «2:$9500» → ${sp.prefix}:${sp.rest}, «R0:$0d6b» → ${r.prefix}, «T:3D2F» → ${t.prefix}:${t.rest}, «trdos:10» → ${d.prefix}:${d.rest}, «ROM:$0000» → ${rom.prefix}`);
   const a = splitAddr('$8000'), n = splitAddr('32768'), l = splitAddr('MAIN_LOOP');
   ok(a.prefix === null && a.rest === '$8000' && n.prefix === null && n.rest === '32768' && l.prefix === null && splitAddr('').rest === '', `без префикса: «$8000», «32768», «MAIN_LOOP», пустая строка → prefix null`);
+}
+// v1.8.0: адрес, набранный в русской раскладке, читается как напечатанный на тех же клавишах в английской — «К0:3Ф42» → R0:3a42
+// (поле «перейти»: щёлкнул по нему, набрал адрес, не глядя на индикатор раскладки). Без кириллицы — null, менять нечего
+{
+  const L = latinKeys;
+  ok(L('К0:3Ф42') === 'R0:3A42' && L('3ф42') === '3a42' && L('кls') === 'rls' && L('ФЫВА') === 'ASDF' && L('лд') === 'kl' && L('запуск') === 'pfgecr' && L('СLS') === 'CLS',
+    `русская раскладка: «К0:3Ф42» → ${L('К0:3Ф42')}, «3ф42» → ${L('3ф42')}, «ФЫВА» → ${L('ФЫВА')}, «лд» → ${L('лд')}, «запуск» → ${L('запуск')}`);
+  ok(L(';8000') === '$8000' && L('8000') === null && L('CLS') === null && L('R0:3a42') === null && L('') === null && L('a;b') === null && L('main') === null,
+    `русская раскладка: «;8000» → ${L(';8000')}; без кириллицы и без «;» перед числом — ${L('8000')}, ${L('CLS')}, ${L('a;b')}`);
 }
 console.log(fails ? `expr: ${fails} FAIL` : 'expr: ok');
 process.exit(fails ? 1 : 0);

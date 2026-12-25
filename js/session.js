@@ -17,7 +17,7 @@ import { PROFILES, PROFILE_ORDER, defaultProfileForSnapshot } from './profiles.j
 import { tapeFromTAP, tapeFromTZX, tapeFromPZX, parseTRD, parseSCL, sclToTrd, detectFormat, describeTapeBlocks } from './formats.js';
 import { parseSZX } from './szx.js';
 import { writeCodeMap } from './codemap.js';
-import { fileGroup, romIdFor } from './openplan.js';
+import { fileGroup, romIdFor, tapeReport } from './openplan.js';
 
 const PM = PAGE - 1;
 const SENT = { __sent: true }, SENT_RUN = { __sent: true, fx: 'run' };   // ответ уже отправлен; второй — машина запущена, worker будит свой квант
@@ -37,6 +37,11 @@ export class Session {
     this.m.autoRender = false;
     this.m.needRender = true;
     this.loadedName = '';
+    this.loaded = null;                          // что записано в память машины: { kind: 'snap'|'tape'|'disk'|'bin', name }; null — память пуста, никто ничего не грузил
+    this.entry = null;                           // точка старта загруженного: { page, addr, why: 'pc'|'tape'|'usr'|'boot'|'file'|'bin'|'code' }
+    this.landRev = 0;                            // выросло — точка старта новая, дизасемблер один раз показывает её
+    this.entryWhy = 'code'; this.entryTape = false;
+    this.dbg.onEntry = phys => this.entryFound(phys);
     this.romRev = 0;                           // счётчик смены набора образов ПЗУ (для кэша доступности по моделям)
     this.autoModel = true;                     // модель выбирается по снимку, пока пользователь не выберет сам
     this.lastAnalysis = null;                 // код/данные последних 4 окон (логические карты)
@@ -101,6 +106,7 @@ export class Session {
       st.romLabels = { pages, sysExtra: this.dbg.symbols.extra.map(s => [s.value, s.name]), fx };
     }
     st.tape = this.tapeNow();                      // лента — с именем и полной длительностью (tapeNow)
+    st.loaded = this.loaded; st.entry = this.entry; st.landRev = this.landRev;
     if (this.mediaRev !== this._mediaSent) {       // состав ленты/диска — только когда он изменился
       this._mediaSent = this.mediaRev;
       st.tapeInfo = this.tapeInfo; st.disk = this.disk ? this.diskState().disk : null;
@@ -246,6 +252,31 @@ export class Session {
     }
     return this._romStat.by[id];
   }
+  // ---------- что загружено и с чего программа начинается ----------
+  // «загружено» знает только ядро: снимок, блоки ленты, загрузка с дискеты, бинарник (UI пишет его порциями через poke и сообщает отдельным
+  // сообщением). Вставленная лента или диск — ещё не «загружено»: память они не трогают. Сброс и смена модели память сохраняют — отметка остаётся
+  markLoaded(kind, name) {
+    if (!this.loaded || this.loaded.kind !== kind || this.loaded.name !== name) this.loaded = { kind, name };
+  }
+  setEntry(page, addr, why) {
+    const old = this.entry;
+    this.entry = { page, addr, why };
+    if (!old || old.page !== page || old.addr !== addr) this.landRev++;      // тот же адрес (зонд USR подтвердил найденный) — не дёргаем лишний раз
+  }
+  armEntry(why) { this.dbg.entryArm = true; this.entryWhy = why; }
+  entryFound(phys) {
+    const page = phys >> PAGE_SHIFT, off = phys & PM, w = this.m.map.indexOf(page);      // адрес — логический: окно страницы + смещение
+    this.entryTape = this.entryWhy === 'tape';
+    this.setEntry(page, w >= 0 ? (w << PAGE_SHIFT) | off : off, this.entryWhy);
+  }
+  // лента дочитана или остановлена, а точка старта не встретилась (BASIC без USR, блоки загружены без запуска): как в отчёте мастера —
+  // выполняемый код в ОЗУ, вход USR или первый код-блок
+  tapeSettle() {
+    const t = this.m.tape, L = this.tapeInfo && this.tapeInfo.loaded, m = this.m;
+    if (!t || !L || this.entryTape || !Object.keys(L.data).length) return;
+    const rep = tapeReport(L, { pcPage: m.map[m.cpu.pc >> 14], pcAddr: m.cpu.pc, ramPages: m.ramPages, errNr: m.mem[(5 << PAGE_SHIFT) | 0x5C3A] });
+    if (rep.target) { this.entryTape = true; this.setEntry(rep.target.page, rep.target.addr, rep.why); }
+  }
   loadSnapshot(name, u8, model = null) {
     const m = this.m, dbg = this.dbg;
     const kind = this.kindOf(name, u8);
@@ -262,6 +293,10 @@ export class Session {
     this.loadedName = name;
     dbg.afterLoad();
     dbg.stop('load');
+    this.markLoaded('snap', name);
+    this.entry = null; this.entryTape = false;
+    const pg = m.map[m.cpu.pc >> 14];
+    if (pg < m.ramPages) this.setEntry(pg, m.cpu.pc, 'pc'); else this.armEntry('pc');      // PC в ПЗУ (снимок из редактора) — точка старта будет первой командой в ОЗУ
     this.invalidate();
     this.lastAnalysis = null;
     m.needRender = true;
@@ -430,8 +465,8 @@ export class Session {
       case 'load': {
         if (msg.name.endsWith('.sym') || this.kindOf(msg.name, u8of(msg.data)) === 'sym') { const n = dbg.symbols.loadSym(msg.text || new TextDecoder().decode(u8of(msg.data))); this.invalidate(); return { n, __fx: 'light' }; }
         if (msg.name.endsWith('.lst') || this.kindOf(msg.name, u8of(msg.data)) === 'lst') { const n = dbg.symbols.loadLst(msg.text || new TextDecoder().decode(u8of(msg.data)), m.mem, m.ramPages); this.invalidate(); return { n, files: dbg.symbols.lstFiles, __fx: 'light' }; }
-        const kind = this.kindOf(msg.name, u8of(msg.data));
-        if (kind === 'tap' || kind === 'tzx' || kind === 'pzx') { const r = this.insertTape(msg.name, u8of(msg.data), kind, msg.tapeLoad); this.post({ type: 'id', rid: msg.rid, result: r }); this.postState(false); return r.auto ? SENT_RUN : SENT; }
+        const kind = msg.kind || this.kindOf(msg.name, u8of(msg.data));
+        if (kind === 'tap' || kind === 'tzx' || kind === 'pzx') { const r = this.insertTape(msg.name, u8of(msg.data), kind, msg.tapeLoad, msg.tapeLoaded); this.post({ type: 'id', rid: msg.rid, result: r }); this.postState(false); return r.auto ? SENT_RUN : SENT; }
         if (kind === 'trd' || kind === 'scl') {
           const d = this.insertDisk(msg.name, u8of(msg.data), kind);
           this.post({ type: 'id', rid: msg.rid, result: d });
@@ -574,9 +609,32 @@ export class Session {
       case 'mark': return { bytes: dbg.memMark() };
       case 'diff': return dbg.memDiff() || { ranges: [], total: 0, missing: true };
       case 'slots': {
-        if (msg.op === 'save') { const r = dbg.slotSave(msg.i); this.postState(false); return { ...r, slots: this.dbg.slots.map(s => s ? { seq: s.seq, frame: s.frame, pc: s.regs.pc } : null) }; }
-        if (msg.op === 'load') { const r = dbg.slotLoad(msg.i); if (r) this.stoppedAll(msg, r); return r ? SENT : { error: T('слот пуст') }; }
+        if (msg.op === 'save') { const r = dbg.slotSave(msg.i); if (dbg.slots[msg.i]) dbg.slots[msg.i].ctx = { loaded: this.loaded, entry: this.entry }; this.postState(false); return { ...r, slots: this.dbg.slots.map(s => s ? { seq: s.seq, frame: s.frame, pc: s.regs.pc } : null) }; }
+        if (msg.op === 'load') {                                 // вместе с машиной возвращаются «что загружено» и точка старта на момент слота
+          const ctx = dbg.slots[msg.i] && dbg.slots[msg.i].ctx, r = dbg.slotLoad(msg.i);
+          if (r) { this.loaded = ctx ? ctx.loaded : this.loaded; if (ctx && ctx.entry) { this.entry = ctx.entry; this.landRev++; } this.stoppedAll(msg, r); }
+          return r ? SENT : { error: T('слот пуст') };
+        }
         return { slots: dbg.slots.map(s => s ? { seq: s.seq, frame: s.frame, pc: s.regs.pc } : null) };
+      }
+      case 'loaded': {                                         // бинарник записан в память с UI (порциями через poke): в памяти что-то есть, и точка старта — его начало
+        this.markLoaded(msg.kind || 'bin', msg.name || 'binary');
+        if (Number.isInteger(msg.page) && msg.page >= 0 && msg.page < m.ramPages && Number.isInteger(msg.addr)) this.setEntry(msg.page, msg.addr & 0xFFFF, 'bin');   // адрес — логический (как у PC и у входов USR)
+        this.postState(false);
+        return { loaded: this.loaded, entry: this.entry };
+      }
+      case 'session': {
+        // сеанс между перезагрузками страницы: состояние машины целиком (capture — то же, что слот, но без истории), «что загружено», точка старта.
+        // Носители UI вставляет следом обычными сообщениями load (байты и имена хранит оно)
+        if (msg.op === 'save') {
+          this.tapeSettle();
+          return { v: 1, profile: m.prof.id, snap: dbg.capture(), loaded: this.loaded, entry: this.entry,
+            tape: this.m.tape && this.tapeInfo ? { loaded: this.tapeInfo.loaded } : null,        // что уже прочитано с ленты — после восстановления список на месте
+            disk: this.disk ? { data: this.disk.img.slice(0).buffer } : null };                  // образ как он есть теперь, вместе с записями программы
+        }
+        if (msg.op === 'new') return this.sessionNew(msg);
+        if (msg.op === 'restore') return this.sessionRestore(msg);
+        throw new Error(T('неизвестное сообщение ') + 'session ' + msg.op);
       }
       case 'callargs': return dbg.callArgs(msg.phys, msg.max || 12);
       case 'hot': return { hot: dbg.hot(msg.n || 40, msg.page) };
@@ -634,14 +692,60 @@ export class Session {
     return { kind: 'mem', prog: A.prog, varsAddr: A.vars, eLine: A.eLine, lines: listProgram(rd, A.prog, A.progTo), vars: listVars(rd, A.vars, A.varsTo) };   // vars — список; адрес области — varsAddr
   }
 
+  // ---------- сеанс между перезагрузками страницы ----------
+  // восстановить сеанс, сохранённый до перезагрузки: модель, память, регистры, «что загружено» и точка старта.
+  // Машина стоит — как стояла; точка старта объявляется новой (landRev), дизасемблер один раз показывает её
+  sessionRestore(msg) {
+    const m = this.m, dbg = this.dbg, s = msg.snap;
+    if (!s || !s.ram || !s.regs) throw new Error(T('сохранённый сеанс не читается'));
+    if (PROFILES[msg.profile] && msg.profile !== m.prof.id) {       // как при смене модели из меню: образы ПЗУ — заново
+      dbg.setMachine(msg.profile);
+      this.autoModel = false;
+      for (const [id, d] of this.romImgs) m.setRomImage(id, d);
+      dbg.syncRomLabels();
+      this.romDirty = true;
+    }
+    if (s.ram.length > m.ramPages * PAGE) throw new Error(T("сеанс от машины с большим ОЗУ ({0} банков, у текущей {1})", (s.ram.length / PAGE), (m.ramPages)));
+    dbg.pause(); dbg.clearTempBp(); dbg.restore(s); dbg.afterLoad();
+    this.loadedName = msg.snapName || '';
+    this.loaded = msg.loaded || null;
+    this.entry = msg.entry || null;
+    this.entryTape = !!msg.entry;                       // точка старта уже найдена: запасной расчёт по ленте (tapeSettle) её не заменит на текущий PC
+    this.landRev++;
+    this.tapeTurbo = false; dbg.fast = false; this.tapeTrackStop();
+    this.invalidate(); this.lastAnalysis = null;
+    dbg.stop('session');
+    this.stoppedAll(msg, { restored: true, profile: this.profileInfo(), loaded: this.loaded, entry: this.entry, pc: m.cpu.pc });
+    return SENT;
+  }
+  // новый сеанс: чистая машина — ОЗУ нулями, без ленты и диска, ничего не загружено
+  sessionNew(msg) {
+    const m = this.m, dbg = this.dbg;
+    dbg.pause();
+    m.reset(true); dbg.clearRam();
+    if (m.tape) m.tape.pause();
+    this.tapeTrackStop(); m.tape = null; this.tapeInfo = null;
+    if (m.fdc && m.fdc.eject) m.fdc.eject();
+    this.disk = null; this.mediaRev++;
+    this.tapeTurbo = false; dbg.fast = false;
+    this.loadedName = ''; this.loaded = null; this.entry = null; this.landRev++;
+    dbg.afterLoad();
+    dbg.clearBps(); dbg.wps.clear(); dbg.clearPortBps(); dbg.rebuildMasks();      // чистая машина — и без точек останова
+    dbg.stop('new');
+    this.invalidate(); this.lastAnalysis = null;
+    this.stoppedAll(msg, { cleared: true, profile: this.profileInfo(), loaded: null, entry: null, pc: m.cpu.pc });
+    return SENT;
+  }
+
   // ---------- лента ----------
   // вставить ленту. На свежей машине — ничего не загружено и не запускалось после сброса — сразу грузить её:
   // тот, кто открыл .tap, ждёт программу на экране, а не пустой экран с коротким сообщением
-  insertTape(name, u8, kind, wantLoad = undefined) {
+  insertTape(name, u8, kind, wantLoad = undefined, tapeLoaded = undefined) {
     const t = kind === 'tap' ? tapeFromTAP(u8) : kind === 'pzx' ? tapeFromPZX(u8) : tapeFromTZX(u8);
     this.m.tape = t; this.mediaRev++; this.tapeTurbo = false;
     this.tapeInfo = { name, kind, blocks: this.tapeBlocks(t), loaded: TAPE_LOADED() };
     this.tapeTrackStart();
+    if (tapeLoaded) this.tapeInfo.loaded = tapeLoaded;              // восстановленный сеанс: список «что прочитано с ленты» — как был
     // грузить сразу? wantLoad — явное решение мастера открытия; без него — только на свежей машине
     if (wantLoad === undefined ? !this.loadedName && !this.dbg.running && this.m.cpu.frame === 0 : wantLoad) {
       if (!this.tapeLoadBlock()) { const r = this.tapeLoad(); delete r.__fx; return { ...r, auto: true }; }
@@ -676,6 +780,7 @@ export class Session {
     t.play();
     tap([[6, 0]], 4, 12);
     dbg.afterLoad(); dbg.fast = true; this.invalidate(); this.lastAnalysis = null;
+    this.entry = null; this.entryTape = false; this.armEntry('tape');   // точка старта — первая команда программы в ОЗУ (обычно вход USR)
     this.tapeTurbo = true; dbg.resume();
     m.needRender = true; this.postFrame(true); this.postState(true);
     return { ...this.tapeState(), __fx: 'run' };
@@ -687,6 +792,7 @@ export class Session {
     if (this.m.tape && this.m.tape.playing) { this.dbg.fast = true; return true; }   // без журнала: у ленты темп максимальный, журнал всё равно не влезет
     this.tapeTurbo = false; this.dbg.fast = false;
     this.dbg.log(this.m.tape && !this.m.tape.playing && this.m.tape.done ? T('лента дочитана до конца — темп прежний') : T('лента остановлена — темп прежний'));
+    this.tapeSettle();
     return false;
   }
   // состояние ленты в сообщениях (frame, state, tape): с именем и полной длительностью — суммой блоков (с паузами)
@@ -754,6 +860,8 @@ export class Session {
     const hb = this.tapeInfo.blocks[+k - 1], h = hb && hb.type === 'header' ? hb : null;
     if (h && !L.headers.includes(+k - 1)) L.headers.push(+k - 1);
     L.data[k] = { name: h ? h.name : '', typeCode: h ? h.typeCode : undefined, length: p.len, start: p.start, page: p.page, declared: h ? h.start : undefined };
+    this.markLoaded('tape', this.tapeInfo.name);
+    if (!this.entryTape) this.entry = null;                          // лента переписала память — прежняя точка старта устарела
     this.dbg.log(T('лента: «{0}» → {1}, {2} байт', (h ? h.name : '?'), (this.dbg.fmtPhys((p.page << PAGE_SHIFT) | (p.start & PM))), (p.len)));
     this.mediaRev++;
   }
@@ -762,6 +870,7 @@ export class Session {
     if (!L || !this.basicRomAt0()) return;
     const a = c.b << 8 | c.c, page = m.map[a >> 14];
     if (page >= m.romBase) return;          // USR на адрес в ПЗУ — не код программы
+    this.entryTape = true; this.setEntry(page, a, 'usr');             // программа пошла: её вход и есть точка старта
     const last = L.entries[L.entries.length - 1];
     if (last && last.page === page && last.addr === a) last.n++;
     else {
@@ -773,7 +882,8 @@ export class Session {
   tapeOp(msg) {
     const t = this.m.tape;
     if (msg.op === 'state') return this.tapeState();
-    if (msg.op === 'eject') { if (t) t.pause(); this.tapeTrackStop(); this.m.tape = null; this.tapeInfo = null; this.mediaRev++; this.tapeTurbo = false; return { ...this.tapeState(), __fx: 'light' }; }
+    if (msg.op === 'pause' || msg.op === 'stop') this.tapeSettle();
+    if (msg.op === 'eject') { if (t) t.pause(); this.tapeSettle(); this.tapeTrackStop(); this.m.tape = null; this.tapeInfo = null; this.mediaRev++; this.tapeTurbo = false; return { ...this.tapeState(), __fx: 'light' }; }
     if (msg.op === 'load') return this.tapeLoad(msg.i);
     if (!t) throw new Error(T('лента не вставлена'));
     if (msg.op === 'play') t.play();
@@ -810,6 +920,9 @@ export class Session {
     if (m.fdc) m.fdc.attach(this.disk.img);
     m.bootDisk();
     dbg.afterLoad(); this.romDirty = true; this.invalidate(); this.lastAnalysis = null;
+    this.markLoaded('disk', this.disk.name); this.entry = null; this.entryTape = false; this.armEntry('boot');   // TR-DOS загрузит и запустит boot — первая команда в ОЗУ
+    const bf = this.disk.info.files[0];                      // boot — код-файл: он грузится по своему старту и с него начинается выполнение
+    if (bf && bf.name === 'boot' && bf.type === 'C' && m.map[bf.start >> 14] < m.ramPages) this.setEntry(m.map[bf.start >> 14], bf.start, 'boot');
     dbg.resume();
     m.needRender = true; this.postFrame(true); this.postState(true);
     return { ...this.diskState(), __fx: 'run' };
@@ -835,6 +948,8 @@ export class Session {
       let skipped = 0;                                      // байты, ушедшие под ПЗУ (старт < $4000), — как на машине: их не записать
       for (let i = 0; i < data.length; i++) { const a = (start + i) & 0xFFFF; const pg = m.map[a >> 14]; if (pg < m.ramPages) m.mem[(pg << 14) | (a & 0x3FFF)] = data[i]; else skipped++; }
       for (let w = start >> 14; w <= ((start + data.length - 1) >> 14) && w < 4; w++) if (m.map[w] < m.ramPages) m.touchPage(m.map[w]);
+      this.markLoaded('disk', d.name);
+      if (m.map[start >> 14] < m.ramPages) this.setEntry(m.map[start >> 14], start & PM, 'file');
       this.invalidate(); this.m.needRender = true;
       this.postState(true);
       return { name: f.name, start, length: data.length, skipped };

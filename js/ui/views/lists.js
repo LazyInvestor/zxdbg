@@ -60,7 +60,7 @@ const escH = s => String(s).replace(/[&<>]/g, c => ({ '&': '&amp;', '<': '&lt;',
 
 // ---------- watches ----------
 export class WatchesView extends View {
-  static TYPE = 'watches'; static TITLE = 'Watches'; static ICON = 'eye'; static INK = 'var(--yellow)';
+  static TYPE = 'watches'; static get TITLE() { return T('Вотчпоинты'); } static ICON = 'eye'; static INK = 'var(--yellow)';
   static SIZE = { w: 420, h: 240 };
   init() {
     this.tbl = h('table.list');

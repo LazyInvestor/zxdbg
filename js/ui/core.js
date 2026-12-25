@@ -6,7 +6,7 @@ export { atomPairs, romFxHint };
 import { Annotations } from '../annotations.js';
 import { PAGE, PAGE_SHIFT, W, H, SR } from '../consts.js';
 import { decode, format, text as disText, hx } from '../disasm.js';
-import { evaluate, splitAddr } from '../expr.js';
+import { evaluate, splitAddr, latinKeys } from '../expr.js';
 import { detectFormat } from '../formats.js';
 import { fileGroup, wizardWanted, pickWizardItem, romIdFor } from '../openplan.js';
 export { romIdFor, fileGroup };
@@ -62,6 +62,10 @@ export const S = {
   romFx: new Map(),                                    // эффекты рутин ПЗУ (js/romfx.js): страница → { адрес: { in, out, keep } }
   analysis: null, anaMap: '', autoLabels: new Map(), pageCode: {}, pageData: {},
   snapName: '', snapPath: null, version: 0, frameImg: null, beamRow: H, loaded: false, lastStopPc: -1,
+  // что записано в память машины и с чего программа начинается — знает ядро (state): loaded = { kind: snap|tape|disk|bin, name } | null;
+  // entry = { page, addr, why }; landRev выросло — точка старта новая, дизасемблер показывает её один раз
+  loadedInfo: null, entry: null, landRev: 0,
+  srcSym: null, srcLst: null, mediaSrc: {},          // чем загружались: тексты .sym/.lst снимка и байты ленты/диска — для восстановления сеанса
 };
 S.memPage = page => S.pages.get(page) || (S.pages.set(page, new Uint8Array(PAGE)), S.pages.get(page));
 S.memAt = (page, off) => { const p = S.pages.get(page); return p ? p[off & (PAGE - 1)] : 0; };
@@ -76,6 +80,7 @@ export const settings = Object.assign({
   theme: 'zx', opacity: 1, uiScale: 1, lang: 'ru',
   ai: { provider: 'ollama', model: '', baseUrl: '', key: '' },
   openWizard: true, openWizardSkip: {},                  // мастер открытия: показывать; по каким группам «больше не спрашивать»
+  resume: true,                                         // возвращать сеанс (память машины, носители, брейкпоинты) после перезагрузки страницы
 }, (() => {
   try { return JSON.parse(localStorage.getItem('zxdbg.settings') || '{}'); } catch { return {}; }   // повреждены — настройки по умолчанию
 })());
@@ -154,6 +159,7 @@ function applyState(msg) {
     cdVersion: msg.cdVersion || 0, cdOn: !!msg.cdOn, trace: msg.trace || S.trace, tape: msg.tape === undefined ? S.tape : msg.tape,
     slots: msg.slots || S.slots });
   if (S.regs) S.pc = S.regs.pc;
+  S.loadedInfo = msg.loaded || null; S.loaded = !!S.loadedInfo; S.entry = msg.entry || null; S.landRev = msg.landRev || 0;
   S.version++;
   if (msg.tapeInfo !== undefined) S.tapeInfo = msg.tapeInfo;
   if (msg.disk !== undefined) S.disk = msg.disk;
@@ -257,6 +263,12 @@ export const pageFromPrefix = p => {
 };
 // метка/адрес из выражения: «$8000», «2:$8000», «R0:$0d6b», «T:3d2f», имя метки проекта, символа или процедуры ПЗУ (CLS)
 export function resolveAddr(q, map = S.map) {
+  const r = resolveAddrOf(q, map);
+  if (r) return r;
+  const en = latinKeys(q);                                                    // набрано в русской раскладке («К0:3Ф42») — ищем как в английской
+  return en ? resolveAddrOf(en, map) : null;
+}
+function resolveAddrOf(q, map) {
   const { prefix, rest } = splitAddr(q);
   if (!rest) return null;
   let page = prefix === null ? null : pageFromPrefix(prefix);
@@ -478,7 +490,12 @@ export async function loadSnapshot({ name, data = null, path = null, sym = null,
   return r;
 }
 async function afterLoad(name, path, r, s, l) {
-  S.snapName = name; S.snapPath = path; S.loaded = true; S.autoLabels = new Map(); S.analysis = null; S.lastStopPc = -1;
+  return applyLoaded(name, path, r, s, l);
+}
+// состояние UI после загрузки снимка: память и регистры уже в S (сообщение state пришло раньше) — символы, проект, событие load.
+// То же — при восстановлении сеанса после перезагрузки страницы (тогда снимок не грузится, quiet — без тоста «загружен»)
+export async function applyLoaded(name, path, r, s, l, opts = {}) {
+  S.snapName = name; S.snapPath = path; S.srcSym = s || null; S.srcLst = l || null; S.autoLabels = new Map(); S.analysis = null; S.lastStopPc = -1;
   S.journal = null;
   if (s) S.symbols.loadSym(s); else { S.symbols.list = S.symbols.list.filter(x => x.sys); S.symbols.reindex(); }
   if (l) { try { S.symbols.loadLst(l, S.memFlat(), S.ramPages); } catch (e) { console.warn(e); } } else { S.symbols.lst = []; S.symbols.haveLst = false; }
@@ -488,7 +505,7 @@ async function afterLoad(name, path, r, s, l) {
   P.push();
   $('#drop-file')?.classList.add('hidden');
   emit('load', { name, path, ...r });
-  toast(T("загружен {0}: PC={1}{2}{3}", (name), (hex(r.pc)), (r.symCount > 69 ? T(", меток: {0}", (r.symCount - 69)) : ''), (r.lstLines ? T(", строк листинга: {0}", (r.lstLines)) : '')));
+  if (!opts.quiet) toast(T("загружен {0}: PC={1}{2}{3}", (name), (hex(r.pc)), (r.symCount > 69 ? T(", меток: {0}", (r.symCount - 69)) : ''), (r.lstLines ? T(", строк листинга: {0}", (r.lstLines)) : '')));
   return r;
 }
 // автоматические «соседи»: demo.sna → demo.sym / demo.lst; для имя_часть.sna — общие имя.sym / имя.lst
@@ -510,16 +527,17 @@ const kindOfItem = (name, buf) => { try { return detectFormat(name, new Uint8Arr
 
 // шаги открытия — их же по порядку исполняет мастер; quiet — без тостов и без открытия окон носителей (мастер показывает ход сам)
 export async function insertTapeFile(it, o = {}) {
-  const r = await send('load', { name: it.name, data: await itemBuf(it), tapeLoad: o.load }, true);
+  const data = await itemBuf(it);
+  S.mediaSrc.tape = { name: it.name, data };              // для восстановления сеанса: лента вставится той же
+  const r = await send('load', { name: it.name, data, tapeLoad: o.load, tapeLoaded: o.tapeLoaded }, true);
   if (r.tape) { S.tape = r.tape; S.tapeInfo = r.tapeInfo; }
-  S.loaded = true;                                   // на рабочем поле уже что-то есть — подсказка «перетащите снимок» не нужна
   if (!o.quiet) { tapeToast(r, it.name); emit('media-inserted', { tab: 'tape' }); }
   return r;
 }
 export async function insertDiskFile(it, o = {}) {
-  const r = await send('load', { name: it.name, data: await itemBuf(it), boot: o.boot === true }, true);
+  S.mediaSrc.disk = { name: it.name };
+  const r = await send('load', { name: it.name, data: await itemBuf(it), boot: o.boot === true, kind: o.kind }, true);
   if (r.disk) S.disk = r.disk;
-  S.loaded = true;
   if (!o.quiet) { diskToast(r, it.name); emit('media-inserted', { tab: 'disk' }); }
   return r;
 }
@@ -548,7 +566,6 @@ export function waitState(cond, timeoutMs = 15000) {
 export async function loadBinAt(name, u8, v, { code = false, quiet = false } = {}) {
   const r = resolveAddr(v);
   if (!r) { toast(T('не понял адрес'), 'err'); return null; }
-  S.loaded = true;
   const page = r.page !== null && r.page < S.ramPages ? r.page : S.map[3];
   let off = r.addr & (PAGE - 1), pos = 0, pg = page;
   const jobs = [], marks = [];
@@ -560,6 +577,7 @@ export async function loadBinAt(name, u8, v, { code = false, quiet = false } = {
   }
   await Promise.all(jobs);
   if (marks.length) { for (const phys of marks) { P.ann.data.delete(phys); P.ann.code.add(phys); } annChanged(); }
+  await send('loaded', { kind: 'bin', name, page, addr: r.addr });       // ядро узнаёт, что в памяти что-то есть, и точку старта
   await refreshState();
   if (!quiet) toast(T("{0}: {1} байт → {2}:${3}", (name), (u8.length), (pageShort(page)), ((r.addr & (PAGE - 1)).toString(16).padStart(4, '0'))));
   return { page, addr: r.addr };

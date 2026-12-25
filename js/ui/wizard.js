@@ -164,8 +164,9 @@ export function openWizard(item, { companions = [] } = {}) {
           return T('разобрано {0} · предложений: {1}', (AI.done), (P.ann.aiPending()));
         }
         case 'open': {
-          // после загрузки с ленты показать точку входа программы (PC в коде, вход USR или первый код-блок), а не редактор BASIC
-          const t = report && report.target, focus = t ? physOf(t.page, t.addr) : null;
+          // после загрузки показать точку старта программы, а не редактор BASIC: её знает ядро (S.entry — вход USR, первая команда в ОЗУ
+          // или первый код-блок); иначе — как в отчёте (PC в коде, вход USR, код-блок)
+          const t = S.entry || (report && report.target), focus = t ? physOf(t.page, t.addr) : null;
           openViews(a.views, focus);
           if (focus !== null) gotoPhys(focus);
           return focus === null ? '' : T('показано: {0}', (pageShort(t.page) + ':' + hex(t.addr)));   // названия окон уже в заголовке строки

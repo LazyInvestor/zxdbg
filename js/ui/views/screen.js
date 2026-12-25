@@ -1,6 +1,6 @@
 import { T } from '../../i18n.js';
 // Экран ZX Spectrum: растр с положением луча, «остановиться на строке» кликом, метки строк, скриншот.
-import { S, settings, $, h, on, emit, send, hex, W, H, download, showMenu, toast, clamp, padN , icon } from '../core.js';
+import { S, settings, $, h, on, emit, send, hex, W, H, download, showMenu, toast, clamp, padN, icon, esc } from '../core.js';
 import { WM } from '../wm.js';
 import { DISP_X, DISP_Y, LINE_T } from '../../consts.js';
 import { View } from '../view.js';
@@ -62,7 +62,7 @@ export class ScreenView extends View {
   syncKeys() {
     if (!this.keysToMachine) this.releaseAll();
     if (this.capEl) { this.capEl.classList.toggle('on', this.keysToMachine); this.capEl.querySelector('span').textContent = this.keysToMachine ? T('клавиатура → машине') : T('клавиатура → отладчику'); }
-    if (this.visible) this.draw(); WM.tickTitles();
+    if (this.visible) this.draw(); else this.syncOsd(); WM.tickTitles();
   }
   // точка щелчка в координатах окна экрана (320×240): пиксель и масштаб
   pos(e) {
@@ -142,7 +142,10 @@ export class ScreenView extends View {
     this.osdRun = h('button', { type: 'button', html: icon('play', 11) + '<span>F5</span>', title: T('Запустить машину (F5)'), on: { click: e => { e.stopPropagation(); send('run').catch(() => {}); } } });
     this.osdPause = h('div.chip.pause', {}, h('span', { text: '⏸ ' + T('машина остановлена') }), this.osdRun);
     this.osdKeys = h('div.chip.keys', {}, h('span', { text: '⌨ ' + T('клавиатура → машине') }));
-    this.wrap.append(this.osd = h('div.screen-osd', {}, this.osdPause, this.osdKeys));
+    // в памяти ничего нет — после перезагрузки страницы экран и регистры выглядят как обычно, и не понять, что машина пустая
+    this.osdEmpty = h('button.chip.empty', { type: 'button', html: icon('folder-open', 11) + '<span>' + esc(T('ничего не загружено — открыть файл')) + '</span>', title: T('Память машины пуста: файл ещё не открывали. Открыть: Ctrl+O или перетащите файл в окно'),
+      on: { click: e => { e.stopPropagation(); emit('pick-files'); } } });
+    this.wrap.append(this.osd = h('div.screen-osd', {}, this.osdPause, this.osdKeys, this.osdEmpty));
     this.bar = h('div.view-toolbar');
     this.body.append(this.bar, this.wrap, this.buildKbd());
     this._onKey = e => {
@@ -199,8 +202,8 @@ export class ScreenView extends View {
     });
     this._offs = [
       on('frame', () => this.draw()),
-      on('state', () => this.draw()),
-      on('load', () => { this.marks = []; this.drawMarks(); }),
+      on('state', () => { this.syncOsd(); this.draw(); }),
+      on('load', () => { this.marks = []; this.drawMarks(); this.syncOsd(); }),
       // фокус перешёл на экран: клавиатура — машине (и щелчок, которым это случилось, только фокусирует); ушёл с экрана — отладчику
       on('focus', v => { if (v === this) { this.keysOff = false; this._focusAt = performance.now(); } else if (!this.params.capture) this.releaseAll(); this.syncKeys(); }),
     ];
@@ -213,7 +216,14 @@ export class ScreenView extends View {
     this.releaseAll();
     for (const f of this._offs || []) f(); if (this._ro2) this._ro2.disconnect(); document.removeEventListener('keydown', this._onKey, true); document.removeEventListener('keyup', this._onKey, true); removeEventListener('blur', this._onBlur);
   }
-  show() { this.visible = true; this.layout(); this.draw(); }
+  show() { this.visible = true; this.layout(); this.syncOsd(); this.draw(); }
+  // таблички в углу экрана — и для спрятанного за вкладкой окна: «машина остановлена», «клавиатура → машине», «ничего не загружено»
+  syncOsd() {
+    if (!this.osd) return;
+    this.osdPause.classList.toggle('hidden', !!S.running);
+    this.osdKeys.classList.toggle('hidden', !this.keysToMachine);
+    this.osdEmpty.classList.toggle('hidden', !!S.loadedInfo);
+  }
   resized() { this.layout(); this.draw(); }
   get subtitle() { return T("рамка {0} · {1}{2}", (S.border), (S.running ? T('выполняется') : T('остановлен')), (this.keysToMachine ? T(' · клавиатура → машине') : '')); }
   buildBar() {
@@ -262,7 +272,7 @@ export class ScreenView extends View {
     // луч
     const s = this.scale || 1, row = S.t / LINE_T - S.screenLine;
     if (settings.beam && row >= 0 && row < 192) { this.line.classList.remove('hidden'); this.line.style.top = row * s + 'px'; } else this.line.classList.add('hidden');
-    if (this.osd) { this.osdPause.classList.toggle('hidden', !!S.running); this.osdKeys.classList.toggle('hidden', !this.keysToMachine); }
+    this.syncOsd();
     this.setFoot(T("frame <b>{0}</b> · T <b>{1}</b> · строка <b>{2}</b>/{3} · рамка <b>{4}</b>{5}{6}", (padN(S.frame, 7)), (padN(S.t, 5)), (padN(Math.floor(S.t / LINE_T), 3)), (S.lines), (S.border), (S.tape && S.tape.playing ? T(' · ▶ лента') : ''), (S.disk ? T(' · диск') : '')));
   }
   drawMarks() {

@@ -24,7 +24,7 @@ export class DisasmView extends View {
   constructor(params) {
     super(params);
     this.d = { map: [...S.map], rows: [], winStart: [0, 0, 0, 0], winKey: ['', '', '', ''], sel: null, selPhys: 0, nav: [], navIdx: -1, pool: [], selTargets: null,
-      expand: new Map(), pin: [false, false, false, false], lastPcPhys: -1, freeRun: false, ana: null, mmKey: '', decLines: null, decEntry: 0 };
+      expand: new Map(), pin: [false, false, false, false], lastPcPhys: -1, freeRun: false, ana: null, mmKey: '', decLines: null, decEntry: 0, landRev: S.landRev };
     this.arrHl = -1;
     this.aiCmt = new Map();
   }
@@ -34,6 +34,10 @@ export class DisasmView extends View {
 
   init() {
     const d = this.d, self = this;
+    // строка над списком, пока в памяти ничего нет: после перезагрузки страницы список стоит на $0000 ПЗУ, и не понять, что машина пустая
+    this.emptyNote = h('div.empty-note.hidden', {}, h('span', { text: T('Память машины пуста — ничего не загружено. Откройте файл: Ctrl+O или перетащите его в окно.') }),
+      h('button', { type: 'button', text: T('Открыть файл…'), on: { click: () => emit('pick-files') } }));
+    this.body.append(this.emptyNote);
     this.chips = h('div.view-toolbar');
     this.body.append(this.chips);
     // поле адреса в панели: пока в него не смотрят — показывает адрес выделенной строки; набрал адрес или имя — переход в этом окне
@@ -93,10 +97,14 @@ export class DisasmView extends View {
     this.mm.addEventListener('pointerdown', e => { e.preventDefault(); mmSeek(e); this.mm.onpointermove = ev => ev.buttons && mmSeek(ev); });
     this.mm.addEventListener('pointerup', () => { this.mm.onpointermove = null; }); this.mm.addEventListener('pointercancel', () => { this.mm.onpointermove = null; });
     this._offs = [
-      on('state', () => { this.syncMap(); this.followPc(); this.updateChips(); this.render(); }),
+      on('state', () => { this.syncMap(); this.followPc(); this.updateChips(); this.render(); this.landOnEntry(); this.syncEmpty(); }),
       on('frame', () => { if (S.running) { d.freeRun = true; this.followPc(); this.render(); } else { this.syncMap(); this.updateChips(); } }),   // freeRun — машина шла свободно: останов «дальним»
       on('analysis', res => { if (res.key === d.map.join(',')) { d.ana = res; d.winKey = ['', '', '', '']; this.graph.invalidate(); this.rebuild(true); this.render(); } }),
-      on('load', () => { d.map = [...S.map]; d.pin.fill(false); d.expand.clear(); d.nav = []; d.navIdx = -1; d.sel = null; d.selTargets = null; d.lastPcPhys = -1; d.freeRun = false; d.ana = null; d.decLines = null; this.winKeyReset(); this.applyCols(); this.graph.reset(); this.requestAna(); setTimeout(() => { this.followPc(true); this.render(); }, 60); }),
+      on('load', () => {
+        d.map = [...S.map]; d.pin.fill(false); d.expand.clear(); d.nav = []; d.navIdx = -1; d.sel = null; d.selTargets = null; d.lastPcPhys = -1; d.freeRun = false; d.ana = null; d.decLines = null;
+        this.winKeyReset(); this.applyCols(); this.graph.reset(); this.requestAna(); this.syncEmpty();
+        setTimeout(() => { if (S.entry) { d.landRev = S.landRev; this.gotoAddr(S.entry.page, S.entry.addr, { nav: false }); } else this.followPc(true); this.render(); }, 60);   // точка старта известна — на неё, иначе на PC
+      }),
       on('ann', () => this.onAnn()),
       on('settings', () => { this.applyCols(); this.graph.restyle(); }),
       on('goto', ({ page, addr }) => this.gotoAddr(page, addr, { show: true })),
@@ -110,6 +118,24 @@ export class DisasmView extends View {
     if (!d.ana) this.requestAna();
     // восстановленная позиция (раскладка сохранена со строкой `sel` — переключение языка пересоздаёт окна): применять, когда список размечен
     this.pendingSel = Array.isArray(this.params.sel) ? this.params.sel : null;
+    this._empty = null; this.syncEmpty();
+  }
+  // подсказка «память пуста» — пока ядро не сообщило, что в машину что-то загружено
+  syncEmpty() {
+    const empty = !S.loadedInfo;
+    if (empty === this._empty) return;
+    this._empty = empty;
+    this.emptyNote.classList.toggle('hidden', !empty);
+  }
+  // новая точка старта (загрузка с ленты пошла, восстановлен сеанс): показать её один раз, каким бы ни был курсор.
+  // Окно спрятано за вкладкой — отложенно: список размечается только у видимого окна
+  landOnEntry() {
+    const d = this.d, e = S.entry;
+    if (S.landRev === d.landRev) return;
+    d.landRev = S.landRev;
+    if (!e || !S.regs) return;
+    if (!this.visible) { this.pendingSel = [e.page, e.addr]; return; }
+    this.gotoAddr(e.page, e.addr, { nav: false });
   }
   destroy() { for (const f of this._offs || []) f(); clearTimeout(this.flashT); }
   show() { this.visible = true; if (this.mode === 'graph' && !this.graph.visible()) this.graph.show(); this.applyCols(); if (!this.d.ana && S.analysis && S.analysis.key === this.d.map.join(',')) { this.d.ana = S.analysis; this.winKeyReset(); this.rebuild(true); } this.rebuild(true); this.render();
@@ -117,8 +143,10 @@ export class DisasmView extends View {
       const sel = this.pendingSel; this.pendingSel = null;
       const idx = this.rowOfAddr(sel[0], sel[1]);
       if (idx >= 0) this.select(this.d.rows[idx], { center: true });
+      else if (Number.isInteger(sel[0]) && sel[0] >= 0) this.gotoAddr(sel[0], sel[1], { center: true, nav: false });   // страницы нет в окнах дизасемблера (после перезагрузки машина другая) — подключить её, иначе окно остаётся на $0000
     } else if (!this.shown && this.params.followPc && S.regs) this.followPc(true, true);   // новое окно — на PC, а не на начале ПЗУ
     this.shown = true;
+    this.syncEmpty();
   }
   hide() { this.visible = false; }
   resized() { if (!this.rebuild(false) && this.mode !== 'decompile') this.sizeSpacers(); this.render(); }
@@ -291,7 +319,8 @@ export class DisasmView extends View {
   }
   toggleFill(row) {
     const d = this.d;
-    if (d.expand.has(row.phys)) d.expand.delete(row.phys); else d.expand.set(row.phys, d.selPhys >= row.phys && d.selPhys < row.phys + row.len ? d.selPhys & (PAGE - 1) : row.addr);
+    // точка разворота — логический адрес строки (окно $C000: смещение страницы 0x0123 дало бы разворот в начале банка, а не у курсора)
+    if (d.expand.has(row.phys)) d.expand.delete(row.phys); else d.expand.set(row.phys, d.sel && d.sel.addr >= row.addr && d.sel.addr < row.addr + row.len ? d.sel.addr : row.addr);
     this.rebuild(true); this.render();
   }
   autoComment(row) {
@@ -519,10 +548,17 @@ export class DisasmView extends View {
       if (opts.nav !== false) { d.nav = d.nav.slice(0, d.navIdx + 1); d.nav.push({ page, addr }); d.navIdx = d.nav.length - 1; }
       return true;
     }
+    if (!this.visible) { this.pendingSel = [page, addr]; return false; }   // окно спрятано за вкладкой — список не размечается, строки устарели: перейдём при показе
     let w = d.map.indexOf(page);
     if (w < 0) { if (page >= S.romBase) { d.map[0] = page; w = 0; } else { d.map[3] = page; w = 3; } d.pin[w] = true; this.winKeyReset(); this.updateChips(); this.requestAna(); }
     this.rebuild(true);
-    const idx = this.rowOfAddr(page, addr);
+    let idx = this.rowOfAddr(page, addr);
+    const hitRow = idx >= 0 ? d.rows[idx] : null;
+    if (hitRow && hitRow.kind === 'fill' && (addr & (PAGE - 1)) !== (hitRow.addr & (PAGE - 1))) {   // адрес внутри свёрнутого заполнения (пустой банк после перезагрузки страницы):
+      d.expand.set(hitRow.phys, addr);                                                              // развернуть вокруг него — иначе строка та же и переход незаметен
+      this.rebuild(true);
+      idx = this.rowOfAddr(page, addr);
+    }
     if (idx < 0) { if (!this.visible) this.pendingSel = [page, addr]; return false; }   // спрятанное окно без строк: выберем при показе
     this.select(d.rows[idx], { center: opts.center !== false });
     if (opts.nav !== false) { d.nav = d.nav.slice(0, d.navIdx + 1); d.nav.push({ page, addr }); d.navIdx = d.nav.length - 1; }

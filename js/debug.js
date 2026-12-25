@@ -51,6 +51,8 @@ export class Debugger {
     this.history = true;
     this.fast = false;                               // свободный бег без журнала и снапшотов (грузится лента): +30 % темпа, шаг назад за это время невозможен
     this.probes = [];                                // «зонды» — [{pc, fn(cpu, machine)}]: вызываются перед командой по адресу pc, машину не останавливают (учёт загрузки с ленты)
+    this.entryArm = false;                           // ждём точку старта: первая команда в ОЗУ после загрузки (лента, загрузка с дискеты, снимок с PC в ПЗУ) — onEntry(физ. адрес)
+    this.onEntry = null;
     this.jbuf = new Uint32Array(J_CAP * 8);
     this.jcount = 0;
     // снапшоты
@@ -314,13 +316,18 @@ export class Debugger {
   }
 
   // ---------- снапшоты ----------
-  snapshot() {
+  capture() {
     const m = this.m, c = this.cpu;
     const s = { seq: this.seq, ram: m.mem.slice(0, m.ramPages * PAGE), map: m.map.slice(), port7ffd: m.port7ffd, port1ffd: m.port1ffd, trdosOn: !!m.trdosOn, ulaLast: m.ulaLast, border: m.border,
       keys: m.keys.slice(), ay: m.ay.regs.slice(), aySel: m.ay.sel, ayEnv: { ...m.ay.env }, toneCnt: m.ay.toneCnt.slice(), toneOut: m.ay.toneOut.slice(), nCnt: m.ay.nCnt, lfsr: m.ay.lfsr,
       bipLevel: m.bipLevel, bipStart: m.bipStart, t: c.t, frame: c.frame, frames: m.frames, mt: this.mt,
       regs: { pc: c.pc, sp: c.sp, a: c.a, f: c.f, b: c.b, c: c.c, d: c.d, e: c.e, h: c.h, l: c.l, ix: c.ix, iy: c.iy, a2: c.a2, f2: c.f2, b2: c.b2, c2: c.c2, d2: c.d2, e2: c.e2, h2: c.h2, l2: c.l2,
         i: c.i, r: c.r, iff1: c.iff1, iff2: c.iff2, im: c.im, halted: c.halted, wz: c.wz, q: c.q, eiLock: c.eiLock, iff2Read: c.iff2Read, lastQ: c.lastQ, pendingInt: c.pendingInt } };
+    return s;
+  }
+  // то же состояние — ещё и в кольцо истории (обратная отладка). capture() без побочных эффектов: сеанс для восстановления после перезагрузки страницы
+  snapshot() {
+    const s = this.capture();
     this.snaps.push(s);
     if (this.snaps.length > this.snapMax) this.snaps.shift();
     return s;
@@ -389,6 +396,9 @@ export class Debugger {
     const c = this.cpu, m = this.m, md = this.stopMode;
     if (m.nmiPending && (c.pc >= 0x4000 || m.map[0] < m.ramPages)) m.nmiFire();   // Scorpion: запрос NMI ждёт первой выборки команды из ОЗУ
     const pcPhys = (m.map[c.pc >> 14] << PAGE_SHIFT) | (c.pc & (PAGE - 1));
+    // точка старта: первая команда в ОЗУ после загрузки. Область $5B00–$5FFF — системная, не в счёт: редактор 128K вызывает там свои
+    // перехватчики (ret), TR-DOS держит там заглушки ($5C92, $5F10), которые исполняются сразу после загрузки с дискеты
+    if (this.entryArm && pcPhys < this.ramBytes && !(c.pc >= 0x5B00 && c.pc < 0x6000)) { this.entryArm = false; if (this.onEntry) this.onEntry(pcPhys); }
     if (this.bpMask[pcPhys]) { if (this.checkBp(pcPhys)) return 'bp'; }
     if (this.probes.length && !this.silent) { const ps = this.probes; for (let i = 0; i < ps.length; i++) if (c.pc === ps[i].pc) ps[i].fn(c, m); }
     if (this.trace.on || this.traceN > 0) this.traceLine();
@@ -628,6 +638,7 @@ export class Debugger {
   // сброс после загрузки снапшота/сброса машины: журнал, снапшоты, профайлер, слоты, трасса
   afterLoad() {
     this.pause();
+    this.entryArm = false;
     this.seq = 0; this.mt = 0; this.jcount = 0; this.snaps = []; this.nextSnap = 0;
     this.hits.fill(0); this.ts.fill(0); this.totalTs = 0;
     this.pendingStop = null; this.stopMode = null; this.clearTempBp();
@@ -867,6 +878,12 @@ export class Debugger {
     this.slotBps[i] = [...this.bps.values()].map(b => ({ ...b }));
     const s = this.slots[i];
     return { i, seq: s.seq, frame: s.frame, pc: s.regs.pc };
+  }
+  // новый сеанс: ОЗУ чистое (ПЗУ не трогаем), все страницы — изменённые
+  clearRam() {
+    this.m.mem.fill(0, 0, this.m.ramPages * PAGE);
+    this.m.dirtyAll();
+    this.m.needRender = true;
   }
   // запись в память из консоли: страницы ОЗУ помечаются изменёнными (иначе зеркало в UI не обновится)
   pokeBytes(page, addr, bytes) {

@@ -122,6 +122,16 @@ input.edit { position: absolute; z-index: 8; height: calc(var(--row) - 2px); fon
 .pill.bp { color: var(--red); }
 .pill.step, .pill.time { color: var(--cyan); }
 .pill.paused { color: var(--yellow); }
+/* «что загружено» (строка состояния): пустая машина — серая пилюля с полым кружком, загруженная — синяя; щелчок ведёт к точке старта или открывает файл */
+#statusbar button.pill { flex: none; border: 0; cursor: pointer; font-family: inherit; max-width: 300px; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+.pill.empty { color: var(--dim); }
+.pill.empty::before { background: transparent; box-shadow: inset 0 0 0 1.5px currentColor; }
+.pill.load { color: var(--blue); }
+#statusbar button.pill:hover { color: var(--text); }
+/* строка «память пуста» над списком дизасемблера */
+.empty-note { display: flex; align-items: center; gap: 10px; padding: 3px 10px; font-size: 11.5px; color: var(--dim); background: var(--panel2); border-bottom: 1px solid var(--border); white-space: nowrap; overflow: hidden; }
+.empty-note span { overflow: hidden; text-overflow: ellipsis; }
+.empty-note button { height: 18px; padding: 0 8px; font-size: 11px; }
 
 /* ---------- общий вид «списка» (дамп, трасса, журнал, стек, точки) ---------- */
 .list { position: relative; overflow: auto; flex: 1; min-height: 0; font-size: var(--font-list); outline: none; user-select: text; }
@@ -423,6 +433,8 @@ pre.code { margin: 0; padding: 8px 10px; font-size: var(--font-list); line-heigh
 .screen-osd .chip { display: inline-flex; align-items: center; gap: 6px; padding: 2px 8px; border-radius: 12px; background: rgba(8, 12, 18, .82); border: 1px solid var(--border2); color: var(--text); font-size: 11.5px; white-space: nowrap; }
 .screen-osd .chip.pause { color: var(--yellow); border-color: color-mix(in srgb, var(--yellow) 45%, transparent); padding-right: 4px; }
 .screen-osd .chip.keys { color: var(--green); border-color: color-mix(in srgb, var(--green) 45%, transparent); }
+.screen-osd button.chip.empty { color: var(--dim); cursor: pointer; }                  /* в памяти ничего нет */
+.screen-osd button.chip.empty:hover { color: var(--text); }
 .screen-osd button { pointer-events: auto; height: 18px; padding: 0 7px; font-size: 11px; font-weight: 600; }
 
 /* ---------- мастер открытия файла («подготовка к работе») ---------- */

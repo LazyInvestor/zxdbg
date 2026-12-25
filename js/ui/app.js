@@ -5,6 +5,7 @@ import { S, P, settings, saveSettings, $, h, on, emit, send, hex, clamp, toast, 
   physName, logicalAddr, pageShort, pageName, saveSna, saveZ80, boot, PAGE, PAGE_SHIFT, hideMenu, showMenu, closeModal, scheduleAnalysis, fpath, siblingCandidates,
   resolveAddr, loadBinToMem, setVolume, padN, icon, esc, hideTip, refreshState } from './core.js';
 import { makeGoto } from './goto.js';
+import { scheduleSessionSave, resumeSession, forgetSession, entryText } from './resume.js';
 import { WM, PRESETS } from './wm.js';
 import { VIEWS } from './views/index.js';
 import { AI, aiAnalyzeAll, aiAccept, aiAcceptAll, aiReject } from './ai.js';
@@ -26,6 +27,14 @@ const activeDisasm = () => {
 };
 const cursorPhys = () => { const d = activeDisasm(); return d && d.d && d.d.sel ? d.d.sel.phys : S.pcPhys; };
 const baseName = () => (S.snapName || 'snapshot').replace(/\.(sna|z80|szx)$/i, '');
+// строка состояния: что записано в память машины (знает ядро) и с чего программа начинается; щелчок — показать точку старта
+const LOADED_KIND = { snap: 'снимок', tape: 'лента: блоки в памяти', disk: 'диск', bin: 'бинарник' };
+function gotoEntry() {
+  const e = S.entry;
+  if (!e) return;
+  const d = activeDisasm() || WM.open('disasm');
+  if (d && d.gotoAddr) d.gotoAddr(e.page, e.addr, { show: true });
+}
 
 // ==========================================================================================
 // панель инструментов
@@ -101,6 +110,23 @@ function switchMachine(id) {
   go('machine', { model: id });
 }
 function resetMachine() { go('reset'); }
+// новый сеанс: чистая машина без ленты и диска, ничего не загружено; сохранённый сеанс забывается
+function newSession() {
+  modal(T('Новый сеанс'), (box, api) => {
+    box.append(h('p', { text: T('Память машины очищается, лента и диск извлекаются, загруженная программа будет потеряна. Брейкпоинты и вотчпоинты снимаются; метки и комментарии остаются в проекте.') }));
+    box.append(h('div.btns', {}, h('button', { type: 'button', text: T('Отмена'), on: { click: () => api.close() } }),
+      h('button.pri', { type: 'button', text: T('Очистить память'), on: { click: async () => {
+        api.close();
+        await forgetSession();
+        try {
+          await send('session', { op: 'new' });
+          S.snapName = ''; S.snapPath = null; S.srcSym = S.srcLst = null; S.mediaSrc = {}; S.tape = null; S.tapeInfo = null; S.disk = null;
+          emit('load', { name: '', path: null, cleared: true });
+          toast(T('память очищена — ничего не загружено'));
+        } catch (e) { toast(e.message, 'err'); }
+      } } })));
+  }, true);
+}
 function runToCursor() {
   const d = activeDisasm();
   if (d && d.d && d.d.sel) go('runto', { page: d.d.sel.page, addr: d.d.sel.addr & 0xFFFF });
@@ -137,14 +163,16 @@ function fitToolbar() {
 const REASONS = { bp: ['bp', 'брейкпоинт'], wp: ['bp', 'вотчпоинт'], port: ['bp', 'порт'], runto: ['bp', 'запуск до адреса'], step: ['step', 'шаг'], frame: ['step', 'кадр'],
   until: ['bp', 'запуск до адреса'], int: ['step', 'INT'], raster: ['time', 'строка развёртки'], tbreak: ['time', 'такты'], time: ['time', 'время'], back: ['step', 'шаг назад'], backover: ['step', 'шаг назад через'],
   backrun: ['step', 'назад к остановке'], pause: ['paused', 'пауза'], user: ['paused', 'пауза'],
-  load: ['paused', 'останов'], reset: ['paused', 'сброс'], nmi: ['bp', 'NMI'], machine: ['paused', 'смена модели'], slot: ['paused', 'слот'], halt: ['step', 'HALT'] };
+  load: ['paused', 'останов'], reset: ['paused', 'сброс'], nmi: ['bp', 'NMI'], machine: ['paused', 'смена модели'], slot: ['paused', 'слот'], halt: ['step', 'HALT'],
+  session: ['paused', 'сеанс восстановлен'], new: ['paused', 'новый сеанс'] };
 function buildStatus() {
   const sb = $('#statusbar');
   sb.innerHTML = '';
   ui.pill = h('span.pill.paused', { text: T('ПАУЗА') });
+  ui.sbLoaded = h('button.pill.empty', { type: 'button', on: { click: () => { if (S.loadedInfo) gotoEntry(); else emit('pick-files'); } } });
   ui.sbPc = h('span'); ui.sbT = h('span'); ui.sbMap = h('span'); ui.sbMedia = h('span'); ui.sbProj = h('span'); ui.sbHint = h('span.dim', { title: T('Полный список клавиш — меню «Файл → Клавиши» или консольная команда help'),
     text: T('F5 запуск · F10 через · F11 внутрь · ⇧F10 до курсора · F9 брейкпоинт · Ctrl+B назад · Ctrl+K команды') });
-  sb.append(ui.pill, ui.sbPc, ui.sbT, ui.sbMap, h('span.grow'), ui.sbMedia, ui.sbProj, ui.sbHint);
+  sb.append(ui.pill, ui.sbLoaded, ui.sbPc, ui.sbT, ui.sbMap, h('span.grow'), ui.sbMedia, ui.sbProj, ui.sbHint);
 }
 let lastStatus = 0, statusTimer = null;
 // перерисовка не чаще ~15 раз/с при потоке кадров; последнее состояние всегда будет показано (отложенный вызов)
@@ -162,6 +190,14 @@ function updateStatus(force) {
     ui.pill.title = T('Причина остановки: ') + txt + (S.detail ? ' — ' + S.detail : '');
   }
   ui.sbPc.innerHTML = S.regs ? `PC <b>${hex(S.pc)}</b> <span class="dim">${pageName(S.page)} · ${physName(S.pcPhys)}</span>` : T('программа не загружена');
+  const L = S.loadedInfo, en = S.entry;                        // «память пуста» видно сразу — и на свежей машине после перезагрузки страницы
+  if (L) {
+    ui.sbLoaded.className = 'pill load'; ui.sbLoaded.textContent = T('загружено: {0}', (L.name));
+    ui.sbLoaded.title = T('{0} · {1}{2}', (T(LOADED_KIND[L.kind] || L.kind)), (en ? T('точка старта {0}', (entryText(en))) : T('точка старта пока неизвестна')), (en ? T(' · щелчок — показать её') : ''));
+  } else {
+    ui.sbLoaded.className = 'pill empty'; ui.sbLoaded.textContent = T('НИЧЕГО НЕ ЗАГРУЖЕНО');
+    ui.sbLoaded.title = T('Память машины пуста: файл ещё не открывали. Открыть: Ctrl+O, перетащите файл в окно или выберите его в окне «Файлы»');
+  }
   ui.sbT.innerHTML = T("T <b>{0}</b> · кадр <b>{1}</b>{2}", (padN(S.t, 5)), (padN(S.frame, 7)), (S.speed && !(S.tape && S.tape.fast) ? '' : ' · MAX'));   // MAX — и пока грузится лента
   ui.sbMap.innerHTML = `7FFD <b>${hex(S.port7ffd, 2)}</b>${S.profile && (S.profile.paging === 'plus3' || S.profile.paging === 'scorpion') ? ` · 1FFD <b>${hex(S.port1ffd, 2)}</b>` : ''}`;
   let media = '';
@@ -285,6 +321,7 @@ function fileMenu() {
     { label: T('Открыть с параметрами…'), icon: 'wand-sparkles', on: openWithWizard },
     { label: T('Загрузить образ ПЗУ…'), icon: 'memory-stick', on: () => pickFiles('.rom') },
     { label: T('Импорт меток / аннотаций…'), icon: 'tag', on: () => pickFiles('.sym,.lst,.sld,.skool,.ctl,.ref,.zxdbg.json,.json') },
+    { label: T('Новый сеанс (очистить память)…'), icon: 'eraser', on: newSession },
     { sep: true },
     { label: T('Снимок .sna'), icon: 'camera', key: 'Ctrl+S', on: () => saveSna().catch(e => toast(e.message, 'err')) },
     { label: T('Снимок .z80 (все банки)'), icon: 'camera', key: 'Ctrl+⇧S', on: () => saveZ80(true).catch(e => toast(e.message, 'err')) },
@@ -512,6 +549,8 @@ function settingsModal() {
     chk('showAuto', T('Автоматические метки sub_XXXX / loc_XXXX'), T('для целей call/jp без имени'));
     chk('beam', T('Луч развёртки на экране'), '');
     chk('openWizard', T('Мастер при открытии файла'), T('снимок, лента, диск, ПЗУ, бинарник: машина, параметры, подготовка к работе; «Открыть с параметрами…» спрашивает всегда'));
+    const rc = h('input', { type: 'checkbox', checked: !!settings.resume, onchange: () => { settings.resume = rc.checked; saveSettings(); if (!rc.checked) forgetSession(); } });   // выключили — сохранённый сеанс удаляется: иначе вернётся при повторном включении
+    row(T('Восстанавливать сеанс после перезагрузки страницы'), rc, T('память машины, лента, диск и брейкпоинты — как были; дизасемблер встаёт на точку старта. «Файл → Новый сеанс» очищает память'));
     const skipped = () => Object.keys(settings.openWizardSkip || {}).filter(g => settings.openWizardSkip[g]);
     if (skipped().length) row(T('«Больше не спрашивать»'), h('button', { type: 'button', text: T('Сбросить ({0})', (skipped().length)), on: { click: e => { settings.openWizardSkip = {}; saveSettings(); e.target.closest('.row2').querySelector('.dim').textContent = T('сброшено — мастер снова спрашивает для всех файлов'); e.target.disabled = true; } } }),
       T('запомнено для: {0}', (skipped().map(groupGen).join(', '))));
@@ -600,10 +639,10 @@ function runAi(phys) {
 }
 function wireEvents() {
   // отладчик → окна
-  on('state', () => { WM.broadcast('state'); updateStatus(); updateToolbar(); WM.tickTitles(); });
+  on('state', () => { WM.broadcast('state'); updateStatus(); updateToolbar(); WM.tickTitles(); scheduleSessionSave(); });
   on('frame', () => { WM.broadcast('frame'); updateStatus(); });
   on('analysis', res => WM.broadcast('analysis', res));
-  on('load', r => { WM.broadcast('load', r); updateStatus(true); updateToolbar(); fillMachines(); if (P.path) localStorage.setItem('zxdbg.lastProject', P.path); if (S.snapPath) localStorage.setItem('zxdbg.lastSnap', S.snapPath); });
+  on('load', r => { WM.broadcast('load', r); updateStatus(true); updateToolbar(); fillMachines(); if (P.path) localStorage.setItem('zxdbg.lastProject', P.path); if (S.snapPath) localStorage.setItem('zxdbg.lastSnap', S.snapPath); if (!r.restored) scheduleSessionSave(); });
   on('settings', () => { WM.broadcast('settings'); updateToolbar(); });
   on('ann', rev => WM.broadcast('ann', rev));
   on('ann-loaded', () => WM.broadcast('ann-loaded'));
@@ -670,7 +709,7 @@ async function autoLoad() {
   // адрес строки запроса (?sna=…&sym=…&lst=… от run.sh) важнее конфигурации сервера
   const q = new URLSearchParams(location.search);
   const rel = q.get('sna') || config.sna;
-  if (!rel) return;
+  if (!rel) return false;               // явного файла нет — страницу открывает сохранённый сеанс (resumeSession)
   const cands = [{ rel, sym: q.get('sym') || config.sym || null, lst: q.get('lst') || config.lst || null }];
   // run.sh считает путь относительно корня своего сервера; если порт уже занят сервером с другим корнем,
   // файла там нет — тогда открываем последний проект (и поправляем адрес, чтобы перезагрузка находила его же)
@@ -693,9 +732,10 @@ async function autoLoad() {
     try {
       await loadSnapshot({ name, path: c.rel, symPath, lstPath });
       if (c.fallback) { const u = new URL(location.href); for (const k of ['sym', 'lst']) u.searchParams.delete(k); u.searchParams.set('sna', c.rel); history.replaceState(null, '', u); }
-      return;
+      return true;
     } catch (e) { toast(T('не загрузил ') + name + ': ' + e.message, 'err'); }
   }
+  return false;
 }
 // язык интерфейса: словарь общий с worker'ом; окна пересоздаются (их панели собраны в конструкторах), статический HTML переводится на месте
 function setUiLang(lang) {
@@ -731,7 +771,9 @@ async function main() {
   WM.load();
   if (booted) refreshState().catch(e => console.error(e));     // свежий старт без снимка: ПЗУ с метками и регистры — сразу, а не после первой остановки
   setInterval(() => WM.tickTitles(), 1500);
-  if (booted) await autoLoad();
+  // файл из адреса строки (run.sh) важнее; иначе — сеанс с прошлого раза: машина, носители, брейкпоинты; дизасемблер — на точке старта
+  if (booted && !(await autoLoad())) await resumeSession();
+  setInterval(() => { if (S.running && S.loadedInfo) scheduleSessionSave(); }, 1500);      // на ходу сеанс обновляется, чтобы перезагрузка не теряла прогресс
 }
 window.zxdbgWM = WM;          // для диагностики из консоли
 

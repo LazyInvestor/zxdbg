@@ -175,6 +175,25 @@ export function splitAddr(q) {
   const m = /^(?:(\d+|rom\d*|r\d*|trdos|t):)(.+)$/i.exec(s);
   return m ? { prefix: m[1], rest: m[2] } : { prefix: null, rest: s };
 }
+// строка, набранная в русской раскладке (ЙЦУКЕН), — как она выглядела бы в английской: «К0:3Ф42» → «R0:3a42».
+// Буквы — по клавишам (три строки раскладки и ё), «;» (Shift+4 в русской раскладке) → «$», «№» → «#».
+// null — кириллицы в строке нет, менять нечего. Буквы заданы кодами символов (String.fromCodePoint): генератор словаря (tools/i18n.mjs)
+// собирает все кириллические литералы, а это не тексты интерфейса — поэтому коды букв, а не сами буквы
+// й ц у к е н г ш щ з х ъ | ф ы в а п р о л д ж э | я ч с м и т ь б ю | ё
+// q w e r t y u i o p [ ] | a s d f g h j k l ; ' | z x c v b n m , . | `
+const RU_LETTERS = String.fromCodePoint(0x0439, 0x0446, 0x0443, 0x043A, 0x0435, 0x043D, 0x0433, 0x0448, 0x0449, 0x0437, 0x0445, 0x044A, 0x0444, 0x044B, 0x0432, 0x0430, 0x043F, 0x0440, 0x043E, 0x043B, 0x0434, 0x0436, 0x044D, 0x044F, 0x0447, 0x0441, 0x043C, 0x0438, 0x0442, 0x044C, 0x0431, 0x044E, 0x0451), EN_KEYS = 'qwertyuiop[]asdfghjkl;\'zxcvbnm,.`';
+const RU_KEYS = Object.fromEntries([...RU_LETTERS].map((ch, i) => [ch, EN_KEYS[i]]));
+export function latinKeys(s) {
+  let out = '', cyr = false;
+  for (const ch of String(s ?? '')) {
+    const lo = ch.toLowerCase(), en = RU_KEYS[lo];
+    if (!en) { out += ch; continue; }
+    cyr = true;
+    out += ch === lo ? en : en.toUpperCase();
+  }
+  if (!cyr) return /^\s*[;№][0-9a-f]/i.test(out) ? out.replace(';', '$').replace('№', '#') : null;   // «$8000», набранное без буквы: Shift+4 в русской раскладке даёт «;»
+  return out.replace(/;/g, '$').replace(/№/g, '#');
+}
 export function fmtHex(v, style = '$') {
   v = Number(v);
   if (!Number.isFinite(v)) return '—';
