@@ -10,6 +10,53 @@ versions follow [Semantic Versioning](https://semver.org/). The Russian version 
 The version is stored in three places and checked by `bash test/run.sh`:
 the `VERSION` file, `js/version.js` (shown in the toolbar and the Help window) and the `## [X.Y.Z]` heading below.
 
+## [1.8.0] — 2026-12-25
+
+A fresh page always opened at `$0000` over a black screen, and it was impossible to tell whether a program was in
+the memory or not; after a reload of the page everything was gone, and an address typed by hand did not take the
+listing anywhere. Now «loaded / nothing loaded» is always in sight, the disassembler opens at the entry point of
+the program, the session survives the reload, and the go-to field works.
+
+### Added
+
+- **The indicator «loaded / nothing loaded».** The status bar has a new pill: «nothing loaded» while the memory
+  is empty (a click opens a file) and «loaded: rainbow.sna» once a program is in the memory — the tooltip tells
+  what exactly (a snapshot, a tape with the blocks it has read, a disk or a binary) and where its entry point is;
+  a click shows the entry point in the disassembler. The *Screen* window gets the chip «nothing loaded — open a
+  file», and the disassembler, instead of bare zeros, shows a note «The machine's memory is empty — nothing is
+  loaded» with the *Open file…* button. A reset of the machine does not unload the program: the pill stays.
+- **The entry point of the program.** After a file is loaded the disassembler opens where the program starts,
+  not at `$0000`: the PC of a snapshot — or the first instruction the machine executes in RAM, when the PC is in
+  ROM; for a tape the address of the first `USR`, otherwise the first code block; for a boot from a disk the
+  `boot` file, otherwise the first instruction in RAM; for a file loaded from a disk the place it was written to;
+  for a binary the address it was loaded at. The system area `$5B00–$5FFF` is skipped — the 128K editor hooks
+  and the TR-DOS stubs that run right after the boot are not the program. The entry point is shown in the tooltip
+  of the pill, and the wizard opens the windows at it («shown: 2:$8000»).
+- **The session survives a page reload.** The machine lives in a Web Worker and used to begin from scratch with
+  every reload. Now after every stop — and every 1.5 seconds while it runs — the state of the machine (memory,
+  registers, ports), what is loaded, the entry point, the bytes of the tape and of the disk image (as they are
+  now, with what the program has written), breakpoints, watchpoints, port breakpoints and the symbols of the
+  snapshot are put into the IndexedDB storage of the browser — one record, `zxdbg` → `session` → `last`. The
+  next time the page opens, the session returns as it was («session restored: rainbow.sna · entry point
+  2:8000») and the disassembler opens at the entry point. A link with `?sna=` or `run.sh file.sna` opens that
+  file instead of the saved session. *Settings → Restore the session after a page reload* turns it off — the
+  saved session is deleted at once; in the private mode of a browser, or when the storage is unavailable,
+  nothing is stored and zxdbg starts with an empty machine, as before.
+- **File → New session (clear memory)….** Starts from scratch: the RAM is cleared, the tape and the disk are
+  ejected, breakpoints, watchpoints and port breakpoints are removed, the pill returns to «nothing loaded».
+  Labels and comments stay in the project.
+
+### Fixed
+
+- **The go-to field takes an address typed by hand.** A click in the field left the old address unselected, so
+  the typed text was appended to it and «nothing happened». Now a click selects the whole address and typing
+  replaces it. An address typed in the Russian keyboard layout is understood (`к0:3ф42` → `R0:3A42`,
+  `;8000` → `$8000`). An address inside a collapsed fill — a whole empty bank is one line `db $00 × 16162` —
+  expands the fill around the target, so the line is really shown; when the *Disassembler* window is hidden
+  behind another tab, the jump is done as soon as the window is shown. An unknown name is reported with
+  «not found: …» instead of silence.
+- The tab and the menu item of the *Watches* window are translated in the Russian interface («Вотчпоинты»).
+
 ## [1.7.1] — 2026-12-24
 
 In the listing of the 128K ROM the code after a table began with `and $01`: the rows of unknown bytes hid the
@@ -571,6 +618,7 @@ First public release. Before it the whole code base went through a review; the f
   `mksna.py` is fixed, the snapshot is rebuilt, and the tape test now checks that the example really runs
   both from the tape and from the snapshot.
 
+[1.8.0]: https://github.com/LazyInvestor/zxdbg/releases/tag/v1.8.0
 [1.7.1]: https://github.com/LazyInvestor/zxdbg/releases/tag/v1.7.1
 [1.7.0]: https://github.com/LazyInvestor/zxdbg/releases/tag/v1.7.0
 [1.6.0]: https://github.com/LazyInvestor/zxdbg/releases/tag/v1.6.0

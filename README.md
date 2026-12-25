@@ -1,7 +1,7 @@
 # zxdbg — ZX Spectrum disassembler and debugger in the browser
 
 [![CI](https://github.com/LazyInvestor/zxdbg/actions/workflows/ci.yml/badge.svg)](https://github.com/LazyInvestor/zxdbg/actions/workflows/ci.yml)
-[![Version](https://img.shields.io/badge/version-1.7.1-blue)](CHANGELOG.md)
+[![Version](https://img.shields.io/badge/version-1.8.0-blue)](CHANGELOG.md)
 [![License: MIT](https://img.shields.io/badge/license-MIT-green)](LICENSE)
 
 **[Русская версия этого файла](README.ru.md)**
@@ -18,6 +18,7 @@ No build step and no dependencies: the only thing you need is Python 3 for the s
 
 * [Quick start](#quick-start)
 * [Opening a file: the preparation wizard](#opening-a-file-the-preparation-wizard)
+* [What is loaded, the entry point and the session](#what-is-loaded-the-entry-point-and-the-session)
 * [Interface language](#interface-language)
 * [Windows and layouts](#windows-and-layouts)
 * [Disassembler](#disassembler)
@@ -160,6 +161,37 @@ parts are loaded from their own headers. If a tape has more than one header, ste
 list — choose the part. Later, the ▶ button next to a header in the Tape panel resets the machine, types `LOAD ""`
 and starts the tape from that block.
 
+## What is loaded, the entry point and the session
+
+**Is anything loaded?** The status bar always says so. «Nothing loaded» — the memory is empty, no file has been
+opened yet; a click on the pill opens a file. «loaded: rainbow.sna» — the program is in the memory; the tooltip
+tells what exactly (a snapshot, a tape with the blocks it has read, a disk, a binary) and where its entry point
+is. The same chip «nothing loaded — open a file» sits in the corner of the *Screen* window, and the disassembler,
+instead of bare zeros, shows the note «The machine's memory is empty — nothing is loaded» with the *Open file…*
+button. A reset of the machine does not unload the program.
+
+![Nothing loaded: the pill in the status bar, the chip on the screen and the note in the disassembler](docs/img/loaded-en.png)
+
+**The entry point.** After a file is loaded the disassembler opens where the program starts, not at `$0000`:
+the PC of a snapshot — or the first instruction the machine executes in RAM, when the PC is in ROM; for a tape
+the address of the first `USR`, otherwise the first code block; for a boot from a disk the `boot` file, otherwise
+the first instruction in RAM; for a file loaded from a disk the place it was written to; for a binary the address
+it was loaded at. The pill «loaded: …» shows the entry point in its tooltip; a click on it returns the
+disassembler there.
+
+**The session survives a page reload.** The machine lives in a Web Worker and used to begin from scratch with
+every reload of the page. Now, after every stop — and every 1.5 seconds while the machine runs — the state of the
+machine (memory, registers, ports), what is loaded and the entry point, the bytes of the tape and of the disk
+image (as they are now, with what the program has written), breakpoints, watchpoints, port breakpoints and the
+symbols of the snapshot are stored in the IndexedDB storage of the browser (one record: `zxdbg` → `session` →
+`last`). The next time the page opens, the session returns as it was — «session restored: rainbow.sna · entry
+point 2:8000» — and the disassembler opens at the entry point. A link with `?sna=` or `run.sh file.sna` opens
+that file instead of the saved session. *Settings → Restore the session after a page reload* turns it off (the
+saved session is deleted at once); in the private mode of a browser, or when the storage is unavailable, nothing
+is stored and zxdbg starts with an empty machine. **File → New session (clear memory)…** starts from scratch:
+the RAM is cleared, the tape and the disk are ejected, breakpoints are removed; labels and comments stay in the
+project.
+
 ## Interface language
 
 The interface is **Russian or English**. The `RU`/`EN` button at the right end of the toolbar (or
@@ -202,7 +234,9 @@ Functions, Pseudocode, Source, AI assistant, BASIC.
   label, a symbol or a ROM routine (`CLS`, `KEY-SCAN`), an expression (`CLS+3`). While you type, suggestions come
   as a list: `↑`/`↓`, `Enter`. An address without a prefix opens in the bank this window shows now. When not being
   edited, the field shows the address of the selected line. `G` or `Ctrl+G` in the listing go to this field,
-  `Ctrl+G` outside the disassembler — to the shared box.
+  `Ctrl+G` outside the disassembler — to the shared box. A click in the field selects the whole address and typing
+  replaces it; an address typed in the Russian keyboard layout is understood (`к0:3ф42` → `R0:3A42`). An address
+  inside a collapsed fill expands the fill around the target, so the line is really shown.
 * Labels are a separate column before the instruction (its width is the longest label; can be turned off in ⚙,
   then the label stands before the instruction).
 * Labels from sjasmplus `.sym`, automatic labels `sub_XXXX`/`loc_XXXX`, user labels (`:`), comments (`;`),
@@ -298,6 +332,9 @@ the keyboard; the chip's button (or `F5`) starts it. The [preparation wizard](#o
 leaves the machine stopped after a tape or a disk has loaded and offers «Run the machine» at the end. A click on
 the picture only focuses the screen; to run until a scanline use Shift+click, Ctrl+click, a double click or the
 right-click menu.
+
+When nothing is loaded, the screen also shows the chip «nothing loaded — open a file»: a click opens a file —
+see [What is loaded, the entry point and the session](#what-is-loaded-the-entry-point-and-the-session).
 
 ## Booting from a disk
 
