@@ -185,6 +185,7 @@ export class FunctionsView extends View {
       info && info.runtime && info.runtime.calls ? h('div.feat', { text: T("за время выполнения: вызовов {0}, разные наборы регистров: {1}", (info.runtime.calls), (info.runtime.args.slice(0, 3).map(x => `A=${hex(x.a, 2)} BC=${hex(x.bc)} DE=${hex(x.de)} HL=${hex(x.hl)}`).join(' | '))) }) : null,
       callees ? h('div.feat', { html: T("вызывает: {0}", (callees)) }) : null,
       callers ? h('div.feat', { html: T("вызывают: {0}", (callers)) }) : null,
+      fi && fi.labels && fi.labels.length ? h('div.feat', { html: T("метки от ИИ: {0}", (fi.labels.map(([p, n]) => `<span class="chip" data-phys="${p}" title="${escH(physName(p))}">${escH(n)}</span>`).join(' '))) }) : null,   // входы в середину кода и цели переходов: станут метками при принятии
       h('div.view-toolbar', { style: { paddingLeft: '0' } },
         h('button', { type: 'button', text: T('→ Дизасемблер'), on: { click: () => fnGoto(f.entry) } }),
         h('button', { type: 'button', text: T('Псевдокод'), on: { click: () => emit('decompile-show', f.entry) } }),

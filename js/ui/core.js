@@ -207,10 +207,13 @@ export function buildXrMap(arr) {
   for (let i = 0; i < arr.length;) { const k = arr[i], n = arr[i + 1]; m.set(k, arr.slice(i + 2, i + 2 + n)); i += 2 + n; }
   return m;
 }
-function buildAutoLabels(res) {
+// автометки — целям call/jp/jr без имени. «Уже есть имя» — только данное не автоматически: метка пользователя, имя функции,
+// символ; автометка прежнего анализа именем не считается — иначе при каждом следующем анализе все метки отбрасывались
+// («уже есть»), а через анализ появлялись снова
+export function buildAutoLabels(res) {
   const m = new Map();
   for (const [tp, list] of res.xrToMap) {
-    if (labelPhys(tp)) continue;
+    if (namedPhys(tp)) continue;
     let kind = 0;
     for (let i = 1; i < list.length; i += 2) { if (list[i] === 1) { kind = 1; break; } if (list[i] === 2 || list[i] === 3) kind = 3; }
     if (kind) m.set(tp, `${kind === 1 ? 'sub' : 'loc'}_${(tp & (PAGE - 1)).toString(16).padStart(4, '0')}${(tp >> PAGE_SHIFT) < S.romBase ? '_' + (tp >> PAGE_SHIFT) : ''}`);
@@ -228,16 +231,16 @@ export function logicalAddr(page, off, map = null) {
   if (w < 0) w = page >= S.romBase ? 0 : page === 5 ? 1 : page === 2 ? 2 : 3;
   return (w << PAGE_SHIFT) | (off & (PAGE - 1));
 }
-// цепочка меток: пользовательская → функция ИИ → символы (sjasmplus/ПЗУ/sysvars) → авто
-export function labelPhys(phys) {
+// имя, данное адресу не автоматически: метка пользователя → функция ИИ → символы (sjasmplus/ПЗУ/sysvars); null — такого нет
+export function namedPhys(phys) {
   const u = P.ann.labels.get(phys);
   if (u) return u;
   const fn = P.ann.fnName(phys);
   if (fn) return fn;
-  const s = S.symbols.label(phys >> PAGE_SHIFT, logicalAddr(phys >> PAGE_SHIFT, phys & (PAGE - 1)));
-  if (s) return s;
-  return S.autoLabels.get(phys) || null;
+  return S.symbols.label(phys >> PAGE_SHIFT, logicalAddr(phys >> PAGE_SHIFT, phys & (PAGE - 1))) || null;
 }
+// цепочка меток: пользовательская → функция ИИ → символы (sjasmplus/ПЗУ/sysvars) → авто
+export function labelPhys(phys) { return namedPhys(phys) || S.autoLabels.get(phys) || null; }
 export function label(page, addr, map = null) {
   const phys = physOf(page, addr);
   const u = P.ann.labels.get(phys);

@@ -135,6 +135,7 @@ export class Spectrum {
     if (P.trdos && !this.fdc) this.fdc = new BetaFdc();   // контроллер диска — у машин с Beta 128; образ в нём переживает смену модели
     this.mem = new Uint8Array((this.totalPages + (P.trdos ? 1 : 0)) * PAGE);
     this.dirty = new Uint8Array(P.ramPages);
+    this.wrev = new Uint32Array(P.ramPages);          // счётчик записей в страницу: по нему видно, менялось ли содержимое банка с прошлого анализа
     this.fillRoms();
     this.contStart = P.contStart !== undefined ? P.contStart : P.screenLine * LINE - 1;   // первый задержанный такт
     const CP = P.contPattern || [6, 5, 4, 3, 2, 1, 0, 0];
@@ -166,7 +167,7 @@ export class Spectrum {
     return true;
   }
   dirtyAll() { this.dirty.fill(1); }
-  touchPage(p) { if (p >= 0 && p < this.ramPages) this.dirty[p] = 1; }
+  touchPage(p) { if (p >= 0 && p < this.ramPages) { this.dirty[p] = 1; this.wrev[p]++; } }
   absT() { return this.cpu.frame * this.frameT + this.cpu.t; }
 
   // ---------- шина Z80 ----------
@@ -188,7 +189,7 @@ export class Spectrum {
       peek(a) { return M[(map[a >> PAGE_SHIFT] << PAGE_SHIFT) | (a & PM)]; },
       wr(a, v) {
         const pg = map[a >> PAGE_SHIFT];
-        if (pg < RP) { M[(pg << PAGE_SHIFT) | (a & PM)] = v; self.dirty[pg] = 1; }
+        if (pg < RP) { M[(pg << PAGE_SHIFT) | (a & PM)] = v; self.dirty[pg] = 1; self.wrev[pg]++; }
         const h = self.hook; if (h) h.mem(a, pg, v, true);
       },
       contend(a) { return cont[a >> PAGE_SHIFT] ? D[self.cpu.t] : 0; },

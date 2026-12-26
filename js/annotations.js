@@ -90,6 +90,7 @@ export class Annotations {
     if (f.name && validLabel(f.name)) this.labels.set(phys, f.name);
     for (const [p, t] of f.comments || []) if (!this.comments.has(p)) this.comments.set(p, t);
     for (const v of f.vars || []) if (v.name && validLabel(v.name)) this.vars.set(v.phys, { name: v.name, type: v.type || 'byte', size: v.size || 1, comment: v.comment || '', src: 'ai' });
+    for (const [p, n] of f.labels || []) if (validLabel(n) && !this.labels.has(p)) this.labels.set(p, n);   // входы в середину кода и цели переходов
     f.accepted = true;
     return this.touch(), true;
   }
@@ -160,6 +161,7 @@ function serializeFn(f) {
   if (f.inputs && Object.keys(f.inputs).length) o.inputs = f.inputs;
   if (f.outputs && Object.keys(f.outputs).length) o.outputs = f.outputs;
   if (f.comments && f.comments.length) o.comments = f.comments;
+  if (f.labels && f.labels.length) o.labels = f.labels;   // [[phys, имя], ...] — входы в середину кода, цели переходов
   if (f.vars && f.vars.length) o.vars = f.vars.map(v => [v.phys, v.name || '', v.type || 'byte', v.size || 1, v.comment || '']);
   if (f.callees && f.callees.length) o.callees = f.callees;
   if (f.accepted) o.accepted = true;
@@ -171,6 +173,7 @@ function deserializeFn(o, entry) {
   const f = { entry, name: o.name || '', source: o.source || 'ai', kind: o.kind || '', title: o.title || '', summary: o.summary || '', proto: o.proto || '', notes: o.notes || '',
     inputs: o.inputs || {}, outputs: o.outputs || {}, comments: (o.comments || []).map(c => Array.isArray(c) ? c : [c.addr, c.text]),
     vars: (o.vars || []).map(v => Array.isArray(v) ? { phys: v[0], name: v[1], type: v[2], size: v[3], comment: v[4] } : v),
+    labels: (o.labels || []).filter(l => Array.isArray(l) && l.length === 2).map(l => [l[0] | 0, String(l[1])]),
     callees: o.callees || [], accepted: !!o.accepted, model: o.model || '', time: o.time || 0 };
   // comments: [[phys, текст], ...]
   return f;

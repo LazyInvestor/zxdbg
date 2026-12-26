@@ -3,7 +3,7 @@ import { T } from './i18n.js';
 // инструкций и снапшоты для обратной отладки, профайлер, watches, консоль, выражения.
 import { decode, isCall, assemble, text as fmtText, MNEMONICS } from './disasm.js';
 import { evaluate, checkSyntax } from './expr.js';
-import { analyze } from './analyze.js';
+import { analyze, XR } from './analyze.js';
 import { Symbols } from './symbols.js';
 import { PAGE, PAGE_SHIFT } from './consts.js';
 import { profileOf, PROFILES, PROFILE_ORDER } from './profiles.js';
@@ -336,6 +336,7 @@ export class Debugger {
     const m = this.m, c = this.cpu, r = s.regs;
     m.mem.set(s.ram, 0);
     m.dirtyAll();
+    for (let p = 0; p < m.wrev.length; p++) m.wrev[p]++;   // содержимое банков вернулось назад: прежние входы из памяти ссылок недействительны
     m.map.set(s.map); m.updateCont();
     m.port7ffd = s.port7ffd; m.port1ffd = s.port1ffd || 0; m.trdosOn = !!s.trdosOn; m.ulaLast = s.ulaLast; m.border = s.border;
     m.keys.set(s.keys);
@@ -730,7 +731,16 @@ export class Debugger {
         forceData.push(la + i); lstData.push(la + i);
       }
     }
-    const r = analyze(this.m.mem, map, { seeds: [this.cpu.pc, ...opts.seeds || []], labels: [...new Set(labels)], executed: exec, forceCode, forceData, calc28: this.romCalc.has(map[0]), romBase: this.m.romBase });
+    // память ссылок по банкам-источникам: код банка, которого сейчас нет в окнах, не анализируется — но банк, пока он не
+    // выведен, и не меняется, и его вызовы/переходы не должны пропадать из листинга остальных банков при каждом
+    // переключении (так работают все демо: диспетчер банков сам меняет карту). Запись: [цель, источник, kind, wrev банка цели]
+    const memo = this.xrMemo || (this.xrMemo = new Map()), romBase = this.m.romBase, seeds = [this.cpu.pc, ...opts.seeds || []];
+    for (const arr of memo.values()) for (let i = 0; i < arr.length; i += 4) {
+      if (arr[i + 2] > XR.jcc || map.includes(arr[i + 1] >> PAGE_SHIFT)) continue;      // цели вызовов/переходов из невыведенных банков
+      const tp = arr[i] >> PAGE_SHIFT, w = map.indexOf(tp);
+      if (w >= 0 && tp < romBase && this.m.wrev[tp] === arr[i + 3]) seeds.push((w << PAGE_SHIFT) | (arr[i] & (PAGE - 1)));   // вход в код выведенного банка — содержимое его с тех пор не менялось
+    }
+    const r = analyze(this.m.mem, map, { seeds, labels: [...new Set(labels)], executed: exec, forceCode, forceData, calc28: this.romCalc.has(map[0]), romBase });
     for (const a of lstData) { r.data[a >> 3] |= 1 << (a & 7); r.code[a >> 3] &= ~(1 << (a & 7)); r.bytes[a >> 3] &= ~(1 << (a & 7)); }
     // code/data logger: исполнявшееся — код; читавшееся/писавшееся как данные — данные
     const cd = this.cdOn ? new Uint8Array(4 * PAGE) : null;
@@ -744,6 +754,22 @@ export class Debugger {
         else if (c & 6) { r.data[la0 + off >> 3] |= 1 << ((la0 + off) & 7); r.code[la0 + off >> 3] &= ~(1 << ((la0 + off) & 7)); r.bytes[la0 + off >> 3] &= ~(1 << ((la0 + off) & 7)); }
       }
     }
+    // ссылки банков текущей карты — только что посчитанные; остальных — из памяти
+    const xrefsTo = new Map();
+    const addX = (tp, src, k) => { if (!xrefsTo.has(tp)) xrefsTo.set(tp, []); xrefsTo.get(tp).push(src, k); };
+    for (let w = 0; w < 4; w++) memo.delete(map[w]);
+    for (const arr of memo.values()) for (let i = 0; i < arr.length; i += 4) addX(arr[i], arr[i + 1], arr[i + 2]);
+    const wrev = this.m.wrev;
+    for (const [tp, v] of r.xrefsTo) for (let i = 0; i < v.length; i += 2) {
+      addX(tp, v[i], v[i + 1]);
+      const pg = v[i] >> PAGE_SHIFT;
+      if (pg < romBase) { if (!memo.has(pg)) memo.set(pg, []); memo.get(pg).push(tp, v[i], v[i + 1], tp < romBase ? wrev[tp >> PAGE_SHIFT] : 0); }   // ОЗУ-банк может уйти из окон — запоминаем
+    }
+    r.xrefsTo = xrefsTo;
+    // цели вызовов из памяти — тоже функции: иначе список функций банка зависел бы от того, чьи вызовы сейчас видны
+    const fnSet = new Set(r.funcs);
+    for (const arr of memo.values()) for (let i = 0; i < arr.length; i += 4) if (arr[i + 2] === XR.call) { const w = map.indexOf(arr[i] >> PAGE_SHIFT); if (w >= 0) fnSet.add((w << PAGE_SHIFT) | (arr[i] & (PAGE - 1))); }
+    r.funcs = [...fnSet].sort((a, b) => a - b);
     // сериализация xrefs: Map → массивы
     const xrTo = [], xrFrom = [];
     for (const [k, v] of r.xrefsTo) { if (!v.length) continue; xrTo.push(k, v.length, ...v); }

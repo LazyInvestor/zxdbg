@@ -24,6 +24,11 @@ const B = p => p << 14;
   ok(buildPlan([]).units.length === 0 && buildPlan(funcs, { pages: [5] }).units.length === 0 && buildPlan(funcs, { pages: [2, 5] }).units.length === 4, 'план: пустой список, чужой банк');
   const p3 = buildPlan(funcs, { minInsns: 50 });
   ok(same(p3.units.map(f => f.off), [0x300]) && p3.stat.small === 5, 'план: minInsns отсекает мелкие подпрограммы');
+  // вход из двух команд, в который входят по call (одно из нескольких входов диспетчера банков), — тоже единица, после обычных функций
+  const tiny = [F(2, 0x700, 0x704, 2, 0), F(2, 0x710, 0x714, 2, 0), F(2, 0x100, 0x130, 20, 0)];
+  tiny[1].callers = 3;
+  const pt = buildPlan(tiny);
+  ok(same(pt.units.map(f => f.off), [0x100, 0x710]) && pt.stat.small === 1, 'план: короткий вход с вызовами разбирается после обычных функций, без вызовов — мелкий');
 }
 
 // ---------- листинг по частям ----------
@@ -66,6 +71,13 @@ const CTX = {
   ok(same(r.vars, [{ phys: B(5) | 0x1c78, name: 'FRAMES', type: 'byte', size: 1, comment: 'счётчик кадров' }, { phys: B(2) | 0x0101, name: 'PTR_SCREEN', type: 'ptr', size: 2, comment: '' }]), 'ответ: переменные — системная в банке 5, дубли, регистры и адреса без значения отброшены');
   const taken = normalize({ ...j, variables: [] }, CTX, 'm', { varTaken: (n, la) => n === 'FRAMES' });
   ok(taken.vars.length === 0, 'ответ: имя, занятое другим адресом, отбрасывается (varTaken)');
+  // метки входов в середину кода: только начала блоков листинга, не сам вход, годные и не занятые имена
+  const ctxL = { ...CTX, leaders: [0x8100, 0x8104, 0x8109] };
+  const rl = normalize({ name: 'WAIT_FRAME', labels: [
+    { addr: '0x8104', name: 'set counter' }, { addr: '0x8109', name: 'WAIT_FRAME' }, { addr: '0x8101', name: 'NOT_LEADER' }, { addr: '0x8100', name: 'ENTRY' },
+    { addr: '0x8109', name: 'hl' }, { addr: '0x8109', name: 'loc_x' }, { addr: 'zz', name: 'X' }, { addr: '0x8109', name: 'CLS' }, { addr: '0x109', name: 'WAIT_INTR' }] }, ctxL, 'm', { taken: new Set(['cls']) });
+  ok(same(rl.labels, [[B(2) | 0x0104, 'SET_COUNTER'], [B(2) | 0x0109, 'WAIT_INTR']]), `ответ: метки входов ${JSON.stringify(rl.labels)} (начало блока, не вход, без регистров/занятых/своего имени)`);
+  ok(FN_SCHEMA.properties.labels.items.required.join() === 'addr,name', 'схема: поле labels');
 }
 {
   // комментарии: к началу инструкции, только внутри функции, без пересказа ret/«начало функции»

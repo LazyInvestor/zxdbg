@@ -31,7 +31,8 @@ export const FN_SCHEMA = {
   type: 'object', required: ['name', 'title', 'description', 'comments'],
   properties: { name: { type: 'string' }, title: { type: 'string' }, description: { type: 'string' },
     inputs: { type: 'array', items: { type: 'string' } }, outputs: { type: 'array', items: { type: 'string' } },
-    comments: COMMENT, variables: VARIABLE, callees: { type: 'array', items: { type: 'object', required: ['name', 'role'], properties: { name: { type: 'string' }, role: { type: 'string' } } } } },
+    comments: COMMENT, variables: VARIABLE, callees: { type: 'array', items: { type: 'object', required: ['name', 'role'], properties: { name: { type: 'string' }, role: { type: 'string' } } } },
+    labels: { type: 'array', items: { type: 'object', required: ['addr', 'name'], properties: { addr: { type: 'string' }, name: { type: 'string' } } } } },
 };
 export const PART_SCHEMA = { type: 'object', required: ['part', 'comments'], properties: { part: { type: 'string' }, comments: COMMENT, variables: VARIABLE } };
 export const OVERVIEW_SCHEMA = { type: 'object', required: ['title', 'summary'],
@@ -42,7 +43,7 @@ const CHEAT = () => T("- out ($fe),a и in a,($fe) — порт ULA #FE: при 
 const COMMENT_RULES = () => T("- комментарии — только к инструкциям этого фрагмента и только там, где виден смысл строки: начало цикла, обращение к порту или системной переменной, вызов ради конкретной цели, неочевидный приём; НЕ комментируй ret, jp, jr, nop и не пересказывай инструкцию («загрузить A в B», «начало функции», «возврат»); не более 10, по одному на адресу, кратко, по-русски;\n- адреса в comments и variables записывай ровно так, как они напечатаны в листинге (шестнадцатеричные с 0x, целиком: 0x8012, а не 0x12);");
 
 // системные промпты вычисляются при запросе: язык интерфейса можно переключить после загрузки страницы
-export const systemPrompt = () => T("Ты — реверс-инженер программ для ZX Spectrum (процессор Z80). Тебе даны дизасемблированный листинг фрагмента кода, его псевдокод и сведения о вызовах.\nОпредели, что делает этот код, и верни СТРОГО один JSON-объект, без текста вне JSON:\n{\n \"name\": \"метка в стиле sjasmplus: заглавные буквы, цифры, подчёркивание, точка (например CLEAR_SCREEN, PLAY_MUSIC, CALC_SIN)\",\n \"title\": \"короткое название по-русски (до 6 слов)\",\n \"description\": \"что делает код, алгоритм, побочные эффекты (2–6 предложений по-русски)\",\n \"inputs\": [\"HL — указатель на ...\", \"A — ...\"],\n \"outputs\": [\"A — результат ...\", \"флаги: ...\"],\n \"comments\": [{\"addr\": \"0x8012\", \"text\": \"комментарий к этой инструкции\"}],\n \"variables\": [{\"addr\": \"0x5c78\", \"name\": \"FRAMES\", \"type\": \"u8|u16|i8|i16|ptr|bytes\", \"size\": 1, \"comment\": \"что хранит\"}],\n \"callees\": [{\"name\": \"имя или sub_XXXX\", \"role\": \"зачем вызывается\"}]\n}\nПравила:\n- опирайся только на листинг и сведения: чего в них не видно, не выдумывай; если назначение неясно — честно пиши «предположительно»;\n- в description перечисляй конкретные действия из листинга — что и куда пишется, какие порты и системные переменные, что происходит в цикле; общие слова («обрабатывает данные», «обновляет переменные») ничего не стоят;\n{0}\n- role у каждого вызова свой — зачем нужен именно этот вызов; если вызываемое уже названо в «Уже разобрано», бери имя оттуда;\n- переменные — только те, чьё назначение понятно из кода (системные переменные ZX: $5C00–$5CB5);\n- имя метки — осмысленное, уникальное (не повторяй уже занятые), не длиннее 24 символов; для кода, не являющегося подпрограммой (начало программы, главный цикл, обработчик прерывания), — по роли в программе: START, MAIN_LOOP, ISR…\n\nСтандартные приёмы ZX Spectrum — узнавай их по байтам:\n{1}", (COMMENT_RULES()), (CHEAT()));
+export const systemPrompt = () => T("Ты — реверс-инженер программ для ZX Spectrum (процессор Z80). Тебе даны дизасемблированный листинг фрагмента кода, его псевдокод и сведения о вызовах.\nОпредели, что делает этот код, и верни СТРОГО один JSON-объект, без текста вне JSON:\n{\n \"name\": \"метка в стиле sjasmplus: заглавные буквы, цифры, подчёркивание, точка (например CLEAR_SCREEN, PLAY_MUSIC, CALC_SIN)\",\n \"title\": \"короткое название по-русски (до 6 слов)\",\n \"description\": \"что делает код, алгоритм, побочные эффекты (2–6 предложений по-русски)\",\n \"inputs\": [\"HL — указатель на ...\", \"A — ...\"],\n \"outputs\": [\"A — результат ...\", \"флаги: ...\"],\n \"comments\": [{\"addr\": \"0x8012\", \"text\": \"комментарий к этой инструкции\"}],\n \"variables\": [{\"addr\": \"0x5c78\", \"name\": \"FRAMES\", \"type\": \"u8|u16|i8|i16|ptr|bytes\", \"size\": 1, \"comment\": \"что хранит\"}],\n \"callees\": [{\"name\": \"имя или sub_XXXX\", \"role\": \"зачем вызывается\"}],\n \"labels\": [{\"addr\": \"0x8009\", \"name\": \"DO_SET_BANK\"}]\n}\nПравила:\n- опирайся только на листинг и сведения: чего в них не видно, не выдумывай; если назначение неясно — честно пиши «предположительно»;\n- в description перечисляй конкретные действия из листинга — что и куда пишется, какие порты и системные переменные, что происходит в цикле; общие слова («обрабатывает данные», «обновляет переменные») ничего не стоят;\n{0}\n- role у каждого вызова свой — зачем нужен именно этот вызов; если вызываемое уже названо в «Уже разобрано», бери имя оттуда;\n- переменные — только те, чьё назначение понятно из кода (системные переменные ZX: $5C00–$5CB5);\n- labels — имена для входов в середину этого кода и целей переходов (в листинге они стоят с меткой sub_XXXX или loc_XXXX), если это отдельный осмысленный шаг: до 8, только адреса из этого листинга; таких нет — \"labels\": [];\n- имя метки — осмысленное, уникальное (не повторяй уже занятые), не длиннее 24 символов; для кода, не являющегося подпрограммой (начало программы, главный цикл, обработчик прерывания), — по роли в программе: START, MAIN_LOOP, ISR…\n\nСтандартные приёмы ZX Spectrum — узнавай их по байтам:\n{1}", (COMMENT_RULES()), (CHEAT()));
 export const systemPromptPart = () => T("Ты — реверс-инженер программ для ZX Spectrum (процессор Z80). Тебе дан листинг одной части большой функции; остальные части разбираются отдельно.\nВерни СТРОГО один JSON-объект, без текста вне JSON:\n{\n \"part\": \"что делает эта часть и какова её роль внутри функции (1–3 предложения по-русски)\",\n \"comments\": [{\"addr\": \"0x8012\", \"text\": \"комментарий к этой инструкции\"}],\n \"variables\": [{\"addr\": \"0x5c78\", \"name\": \"FRAMES\", \"type\": \"u8|u16|i8|i16|ptr|bytes\", \"size\": 1, \"comment\": \"что хранит\"}]\n}\nПравила:\n- опирайся только на листинг: чего в нём не видно, не выдумывай; если назначение неясно — честно пиши «предположительно»;\n{0}\n- переменные — только те, чьё назначение понятно из кода.", (COMMENT_RULES()));
 export const systemPromptOverview = () => T("Ты — реверс-инженер программ для ZX Spectrum (процессор Z80). Программа уже разобрана по частям: даны сведения о ней и таблица частей (имя, адрес, что делает).\nНапиши обзор всей программы и верни СТРОГО один JSON-объект, без текста вне JSON:\n{\n \"title\": \"название программы по-русски\",\n \"summary\": \"обзор программы (10–25 предложений по-русски)\",\n \"parts\": [{\"name\": \"имя из таблицы\", \"role\": \"роль этой части в программе\"}]\n}\nПравила:\n- обзор — связный текст по-русски: что это за программа и как устроена — запуск и инициализация, расположение по банкам памяти, главный цикл, прерывания и музыка, графика, ввод; адреса — «банк 5:$61a8»;\n- опирайся только на таблицу и сведения; чего в них не видно, не выдумывай, а пиши «предположительно»;\n- parts — 5–20 самых важных частей программы, имена только из таблицы.");
 
@@ -53,7 +54,10 @@ export const systemPromptOverview = () => T("Ты — реверс-инжене�
 //   единицы, done — уже разобрано (при isDone), more — не поместилось в maxUnits (0 — без лимита)
 export function buildPlan(funcs, { pages = null, minInsns = 4, isDone = () => false, maxUnits = 0, skip = f => !!f.sys } = {}) {
   const stat = { total: funcs.length, sys: 0, small: 0, covered: 0, done: 0, more: 0 };
-  let u = funcs.filter(f => f.insns >= minInsns && (!pages || pages.includes(f.page)));
+  // короткий вход (2–3 команды), в который реально входят по call, — тоже единица: у диспетчера банков по несколько
+  // таких входов на один код, и каждый заслуживает имени; без вызовов короткие осколки по-прежнему пропускаем
+  const wanted = f => (f.insns >= minInsns || (f.insns >= 2 && f.callers > 0)) && (!pages || pages.includes(f.page));
+  let u = funcs.filter(wanted);
   stat.small = funcs.length - u.length;
   const kept0 = u.filter(f => !skip(f));
   stat.sys = u.length - kept0.length;
@@ -69,7 +73,7 @@ export function buildPlan(funcs, { pages = null, minInsns = 4, isDone = () => fa
   let rest = kept.filter(f => !isDone(f));
   stat.done = kept.length - rest.length;
   // порядок: сначала вызываемые (листья) — к моменту разбора вызывающего его вызовы уже названы; при равенстве — по адресу
-  rest.sort((a, b) => a.calls - b.calls || a.entry - b.entry);
+  rest.sort((a, b) => (a.insns >= minInsns ? 0 : 1) - (b.insns >= minInsns ? 0 : 1) || a.calls - b.calls || a.entry - b.entry);   // короткие входы — после обычных функций
   const units = maxUnits > 0 ? rest.slice(0, maxUnits) : rest;
   stat.more = rest.length - units.length;
   return { units, stat };
@@ -127,7 +131,9 @@ export function buildPrompt(ctx, env = {}) {
   if (ctx.callees.length) L.push(T("Вызывает: {0}", (ctx.callees.map(c => `${c.name} (${c.n})${c.title ? ' — ' + c.title : ''}${c.proto ? ' [' + c.proto + ']' : ''}`).join('; '))));
   else L.push(T('Ничего не вызывает.'));
   if (ctx.callers.length) L.push(T("Вызывается из: {0}", (ctx.callers.slice(0, 6).map(c => (c.name || 'sub_' + (c.from & 0x3FFF).toString(16)) + ' @' + la(c.from & 0xFFFF | ctx.win << 14)).join(', '))));
+  else if (ctx.callersOther) { /* вызывающие есть — просто в другом банке: строка ниже */ }
   else L.push(ctx.kind === 'block' ? T('Статических вызовов нет — это часть основной программы.') : T('Вызывается через таблицу/указатель (статических вызовов нет).'));
+  if (ctx.callersOther) L.push(ctx.callers.length ? T("Вызывается также из других банков: {0}", (ctx.callersOther)) : T("Вызывается из других банков: {0}", (ctx.callersOther)));
   if (ctx.vars.length) L.push(T("Известные переменные: {0}", (ctx.vars.map(v => `${v.name}@${la(v.phys & 0xFFFF | ctx.win << 14)} (${v.type})`).join(', '))));
   L.push(ctx.hits > 0 ? T("Исполнялась: {0} попаданий.", (ctx.hits)) : T('Не исполнялась: код найден статически.'));
   if (ctx.runtime && ctx.runtime.calls) L.push(T("Во время выполнения: вызовов {0}, наблюдавшиеся аргументы: {1}", (ctx.runtime.calls), (ctx.runtime.args.slice(0, 3).map(x => `A=${x.a} BC=${hex(x.bc)} DE=${hex(x.de)} HL=${hex(x.hl)}`).join(' | '))));
@@ -228,10 +234,10 @@ export function normalize(j, ctx, model, env = {}) {
   const mn = mnemonics(ctx);
   const comments = [], seenP = new Set();
   addComments(comments, seenP, j.comments, ctx, mn);
-  const vars = varsOf(j.variables, ctx, env);
+  const vars = varsOf(j.variables, ctx, env), labels = labelsOf(j.labels, ctx, env, name);
   return { source: 'ai', model: model || '', name, title: String(j.title || '').slice(0, 80), summary: String(j.description || '').slice(0, 900),
     proto: `IN ${(j.inputs || []).join('; ') || '-'} → OUT ${(j.outputs || []).join('; ') || '-'}`, inputs: (j.inputs || []).slice(0, 8).map(String), outputs: (j.outputs || []).slice(0, 8).map(String),
-    comments, vars, callees: (j.callees || []).slice(0, 12).map(c => (typeof c === 'string' ? c : `${c.name || ''}${c.role ? ' — ' + c.role : ''}`)), accepted: false };
+    comments, vars, labels, callees: (j.callees || []).slice(0, 12).map(c => (typeof c === 'string' ? c : `${c.name || ''}${c.role ? ' — ' + c.role : ''}`)), accepted: false };
 }
 function addComments(comments, seenP, list, ctx, mn) {
   for (const c of list || []) {
@@ -240,6 +246,22 @@ function addComments(comments, seenP, list, ctx, mn) {
     const text = String(c.text).replace(/\s+/g, ' ').trim().slice(0, 160);
     if (p !== null && comments.length < 16 && !seenP.has(p) && !trivial(text, mn.get(p & 0xFFFF))) { seenP.add(p); comments.push([p, text]); }
   }
+}
+// метки от ИИ — входы в середину кода и цели переходов: адрес — начало инструкции листинга и начало базового блока,
+// имя — годное и не занятое; при принятии функции становятся метками проекта
+function labelsOf(list, ctx, env, fname) {
+  const out = [], seen = new Set(), lead = new Set((ctx.leaders || []).map(a => a & 0x3FFF)), ep = ctx.entry & 0x3FFF;
+  for (const l of list || []) {
+    if (!l || !l.addr || !l.name || out.length >= 8) continue;
+    const p = insnPhys(num(l.addr), ctx), off = p === null ? -1 : p & 0x3FFF;
+    if (p === null || off === ep || (lead.size && !lead.has(off))) continue;
+    const name = cleanName(l.name).replace(/\./g, '');
+    if (name === fname) continue;                                   // имя самой функции не дублируется меткой внутри
+    if (!name || name.length < 3 || REGNAME.test(name) || /^(SUB|LOC)_/.test(name) || !validLabel(name) || seen.has(name) || out.some(x => x[0] === p)) continue;
+    if (env.taken && env.taken.has(name.toLowerCase())) continue;
+    seen.add(name); out.push([p, name]);
+  }
+  return out;
 }
 // последующие части крупной функции: что делает часть — в notes, комментарии и переменные добавляются к первым
 export function mergePart(rec, j, ctx, env = {}) {

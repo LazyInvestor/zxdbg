@@ -4,7 +4,7 @@ import { T, setLang } from './i18n.js';
 import { Spectrum } from './machine.js';
 import { Debugger, J_MASK } from './debug.js';
 import { PAGE, PAGE_SHIFT, W, H } from './consts.js';
-import { analyze } from './analyze.js';
+import { autoLabel, analyze } from './analyze.js';
 import { decode, text as fmtText } from './disasm.js';
 import { Program, describeFeatures } from './funcs.js';
 import { lift, liftText } from './lift.js';
@@ -128,7 +128,7 @@ export class Session {
     this.postState(true, false, { journal: jt });
     this.flushConsole();
   }
-  invalidate() { this._prog = null; this._code.clear(); this._cdata.clear(); }
+  invalidate() { this._prog = null; this._code.clear(); this._cdata.clear(); this.dbg.xrMemo = null; }   // память менялась извне — ссылки по банкам начинаем заново
 
   // ---------- метки ----------
   // логический адрес страницы в «типовом» окне: банк 5 → $4000, банк 2 → $8000, ПЗУ → как есть, остальные → $C000
@@ -313,13 +313,31 @@ export class Session {
   }
 
   // ---------- функции ----------
+  // ссылки на адрес по последнему анализу: { calls, jmps } — цели call/jp/jr, в том числе из невыведенных банков
+  // (память ссылок); их не видит график страниц Program. Индекс строится один раз на результат анализа
+  xrefsTo(phys) {
+    const A = this.lastAnalysis;
+    if (!A || !A.xrTo) return null;
+    if (this._xrFor !== A) {
+      const m = this._xrIdx = new Map(), x = A.xrTo;
+      for (let i = 0; i < x.length;) {
+        const k = x[i], n = x[i + 1], e = { calls: 0, jmps: 0, from: [] };      // from — источники вызовов (до 12)
+        for (let j = 0; j < n; j++) { const t = x[i + 3 + 2 * j]; if (t === 1) { e.calls++; if (e.from.length < 12) e.from.push(x[i + 2 + 2 * j]); } else if (t === 2 || t === 3) e.jmps++; }
+        if (e.calls || e.jmps) m.set(k, e);
+        i += 2 + n;
+      }
+      this._xrFor = A;
+    }
+    return this._xrIdx.get(phys) || null;
+  }
   fnSummary(f, prog) {
     const dbg = this.dbg;
     const name = this.labelAt(f.entry) || null;
     const sym = name ? dbg.symbols.resolve(name) : null;
     const fi = this.ann.functions.get(f.entry);
-    return { entry: f.entry, page: f.page, off: f.off, end: f.end, kind: f.kind, insns: f.insns.length, calls: f.calls.length, tailCalls: f.tailCalls.length,
-      callers: prog.callersOf(f.entry).length, indirect: f.indirect, name, ai: fi ? { title: fi.title, summary: fi.summary, accepted: fi.accepted } : null,
+    const xcalls = (this.xrefsTo(f.entry) || { calls: 0 }).calls;   // вызовы из других банков график страниц Program не видит — берём из анализа
+    return { entry: f.entry, page: f.page, off: f.off, end: f.end, kind: f.kind === 'block' && xcalls > 0 ? 'sub' : f.kind, insns: f.insns.length, calls: f.calls.length, tailCalls: f.tailCalls.length,
+      callers: Math.max(prog.callersOf(f.entry).length, xcalls), indirect: f.indirect, name, ai: fi ? { title: fi.title, summary: fi.summary, accepted: fi.accepted } : null,
       sys: !!(sym && sym.sys),                   // имя из встроенной таблицы (рутины редактора 128K в ОЗУ) — служебный код, не программа
       guess: name ? [] : prog.guess(f).slice(0, 3).map(g => ({ name: g.name, why: g.why, score: g.score })),
       hits: dbg.hits[f.entry] || 0, ts: Math.round(dbg.ts[f.entry] || 0) };
@@ -982,18 +1000,28 @@ export class Session {
     const aiName = ph => { const r = F.get(ph); return r && r.source === 'ai' && r.name ? r.name : null; };
     const la = a => { const w = f.win; return (w << 14) | (a & PM); };
     // адреса в листинге — логические (окно функции), в том же виде, что требует схема ответа ИИ (0x8000)
-    const nameAt = ph => this.labelAt(ph) || aiName(ph);
+    // цели переходов и входы в середину без имени — как в дизасемблере, автометкой loc_XXXX: иначе модель не видит,
+    // какие адреса стоит назвать в labels
+    // (цели переходов из других входов того же кода в графике этой функции не блоки — берём из ссылок анализа)
+    const starts = new Set(f.blocks.map(b => b.start)), entryOff = f.off, inner = new Set();
+    for (const l of info.asm) if ((l.phys & PM) !== entryOff && this.xrefsTo(l.phys)) inner.add(l.phys);
+    const nameAt = ph => this.labelAt(ph) || aiName(ph) || ((starts.has(ph & PM) || inner.has(ph)) && (ph & PM) !== entryOff ? autoLabel(ph, (this.xrefsTo(ph) || { calls: 0 }).calls ? 'call' : 'jmp', this.m.romBase) : null);
     const listing = info.asm.map(l => {
       const d = decode(la(l.phys), a => m.mem[(f.page << 14) | (a & PM)]);
       const text = fmtText(d, { label: a => nameAt(prog.resolve(a, f.win, f.page)) });
-      return `  0x${la(l.phys).toString(16).padStart(4, '0')}: ${l.bytes.map(b => b.toString(16).padStart(2, '0')).join(' ').padEnd(11)}  ${text}${l.comment ? '   ; ' + l.comment : ''}`;
+      const own = inner.has(l.phys) || starts.has(l.phys & PM) || this.labelAt(l.phys) || aiName(l.phys) ? nameAt(l.phys) || null : null;   // имя строки (цель перехода, метка) — перед инструкцией; вход функции не повторяем: он назван выше
+      return `  0x${la(l.phys).toString(16).padStart(4, '0')}: ${l.bytes.map(b => b.toString(16).padStart(2, '0')).join(' ').padEnd(11)}  ${(own && (l.phys & PM) !== entryOff) ? own + ': ' : ''}${text}${l.comment ? '   ; ' + l.comment : ''}`;
     });
     const callees = info.callees.map(c => { const cf = prog.functionAt(c.phys); const cr = cf ? prog.regs(cf) : null; const fi = this.ann.functions.get(c.phys);
       return { phys: c.phys, name: c.name || aiName(c.phys) || (cf ? prog.bestName(cf) : null) || `sub_${(c.phys & PM).toString(16)}`, n: c.n, proto: cr ? `IN ${cr.in.join(',') || '-'} → OUT ${cr.out.join(',') || '-'}; MOD ${cr.mod.join(',') || '-'}` : null, title: fi ? fi.title : null, summary: fi ? fi.summary : null }; });
     const vars = [...this.ann.vars.values()].filter(v => v.phys >= f.entry && v.phys <= f.end).map(v => ({ phys: v.phys, name: v.name, type: v.type, size: v.size, comment: v.comment }));
-    return { entry: f.entry, page: f.page, off: f.off, win: f.win, end: f.end, kind: f.kind, where: T("страница {0} (банк), окно ${1} — смещение ${2}", (f.page), ((f.win * PAGE).toString(16)), (f.off.toString(16).padStart(4, '0'))),
+    // вызывающие из других банков график страниц не видит: берём из ссылок анализа — и код, в который входят по call, это подпрограмма
+    const xr = this.xrefsTo(f.entry) || { calls: 0, from: [] }, other = new Map();
+    for (const src of xr.from) { const pg = src >> PAGE_SHIFT; if (pg === f.page) continue; const k = `${pg}:$${(src & PM).toString(16).padStart(4, '0')}`; other.set(k, (other.get(k) || 0) + 1); }
+    const callersOther = [...other].slice(0, 8).map(([w, n]) => n > 1 ? `${w} ×${n}` : w).join(', ') || null;
+    return { entry: f.entry, page: f.page, off: f.off, win: f.win, end: f.end, kind: f.kind === 'block' && xr.calls ? 'sub' : f.kind, callersOther, where: T("страница {0} (банк), окно ${1} — смещение ${2}", (f.page), ((f.win * PAGE).toString(16)), (f.off.toString(16).padStart(4, '0'))),
       name: info.name || aiName(f.entry), title: msg.title || null, map: [...m.map], regs: { in: info.regs.in, out: info.regs.out, mod: info.regs.mod, keep: info.regs.keep },
-      features: info.features, asm: listing.join('\n'), addrs: info.asm.map(l => la(l.phys)), leaders: f.blocks.map(b => la(b.start)), pseudo: liftText(f, prog, { name: info.name || undefined }).text,
+      features: info.features, asm: listing.join('\n'), addrs: info.asm.map(l => la(l.phys)), leaders: [...new Set([...f.blocks.map(b => la(b.start)), ...[...inner].map(la)])], pseudo: liftText(f, prog, { name: info.name || undefined }).text,
       callees, callers: info.callers.slice(0, 8), vars, runtime: info.runtime, hits: info.hits, ts: info.ts, profile: this.profileInfo() };
   }
 
