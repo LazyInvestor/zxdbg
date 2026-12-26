@@ -8,7 +8,7 @@ import { FN_SCHEMA, PART_SCHEMA, OVERVIEW_SCHEMA, systemPrompt, systemPromptPart
 export const AI = {
   busy: false, total: 0, done: 0, ok: 0, failed: 0, current: null, stop: false, phase: 'fn',      // phase: fn | part | overview
   log: [], last: null, on: false, overview: null, stopped: false,
-  t0: 0, tokens: 0, elapsed: 0, abort: null, rid: null,
+  t0: 0, tokens: 0, elapsed: 0, abort: null, rid: null, stream: null,     // stream — ход текущего запроса {out, think, elapsed} от сервера
 };
 export const MAX_LINES = 200;                                 // строк листинга в одном запросе (~6 тыс. токенов)
 const hex = v => '$' + (v & 0xFFFF).toString(16).padStart(4, '0');
@@ -42,19 +42,27 @@ async function chat(system, prompt, { schema = null, temperature = 0.2 } = {}) {
   if (!a.model) throw fatal(new Error(T('не выбрана модель ИИ')));
   const rid = typeof crypto !== 'undefined' && crypto.randomUUID ? crypto.randomUUID() : 'r' + Date.now() + Math.random().toString(16).slice(2);
   const ac = new AbortController();
-  AI.abort = ac; AI.rid = rid;
+  AI.abort = ac; AI.rid = rid; AI.stream = null;
+  // ход ответа: локальная модель может размышлять минутами — раз в секунду спрашиваем сервер, сколько уже пришло
+  const poll = setInterval(() => {
+    if (a.provider !== 'ollama' || !AI.rid) return;
+    // ответ опроса может прийти позже конца запроса — принимаем его, только пока тот же запрос ещё идёт
+    fetch('/api/ai/progress?rid=' + encodeURIComponent(rid)).then(r => r.json()).then(p => { if (p && p.ok && AI.rid === rid) { AI.stream = p; emit('ai-stream', p); } }).catch(() => {});
+  }, 1000);
+  const done = () => { clearInterval(poll); AI.abort = null; AI.rid = null; AI.stream = null; emit('ai-stream', null); };
   let r;
   try {
     r = await fetch('/api/ai', { method: 'POST', signal: ac.signal, headers: { 'Content-Type': 'application/json' },
       body: JSON.stringify({ provider: a.provider, model: a.model, base_url: a.baseUrl || undefined, api_key: a.key || undefined, system, prompt, json: true,
-        schema: a.provider === 'ollama' ? schema || null : null, temperature, rid }) });
+        schema: a.provider === 'ollama' ? schema || null : null, think: a.provider === 'ollama' ? !!a.think : undefined, temperature, rid }) });
   } catch (e) {
+    done();
     if (ac.signal.aborted) throw aborted();
     throw fatal(new Error(T('сервер недоступен (') + e.message + ')'));
   }
   let j;
-  try { j = await r.json(); } catch { AI.abort = null; AI.rid = null; if (ac.signal.aborted) throw aborted(); throw fatal(new Error(T('сервер недоступен (') + r.status + ')')); }
-  AI.abort = null; AI.rid = null;
+  try { j = await r.json(); } catch { done(); if (ac.signal.aborted) throw aborted(); throw fatal(new Error(T('сервер недоступен (') + r.status + ')')); }
+  done();
   if (j.cancelled || ac.signal.aborted) throw aborted();
   if (!j.ok) {
     const e = new Error(j.error || T('ошибка ИИ'));
@@ -133,7 +141,18 @@ export async function aiAnalyzeAll({ pages = null, minInsns = 4, force = false, 
   const all = r.funcs.filter(f => f.page < S.romBase && (force || !P.ann.rejected.has(f.entry)));
   const plan = buildPlan(all, { minInsns, maxUnits, isDone, skip: force ? () => false : undefined });
   const st = plan.stat;
-  if (!plan.units.length) { toast(st.done ? T('все функции уже разобраны') : T('код для разбора не найден — загрузите программу или отметьте адрес как код')); return; }   // служебный код (редактор 128K) — не программа
+  if (!plan.units.length) {
+    // разбирать нечего, а обзора ещё нет (его не было в проекте или удалили) — «Всю программу» строит обзор
+    if (st.done && pages === null && overview !== false && !P.ann.ai.overview) {
+      AI.busy = true; AI.on = true; AI.stop = false; AI.phase = 'overview'; AI.total = 1; AI.done = 0; AI.overview = null; AI.t0 = Date.now(); AI.tokens = 0; AI.elapsed = 0; AI.stopped = false;
+      emit('ai-progress', AI);
+      try { const o = await aiOverview(null, { run: true }); if (o) toast(T('ИИ: обзор программы готов')); }            // нет модели — aiOverview уже показал тост
+      catch (e) { if (!e.aborted) toast(T('ИИ: обзор не получен — ') + e.message, 'err'); }
+      finally { AI.busy = false; AI.on = false; AI.phase = 'fn'; emit('ai-progress', AI); }
+      return;
+    }
+    toast(st.done ? T('все функции уже разобраны') : T('код для разбора не найден — загрузите программу или отметьте адрес как код')); return;   // служебный код (редактор 128K) — не программа
+  }
   if (!force && (st.done || st.covered || st.small || st.sys || st.more)) log(T("всего единиц кода {0}: уже разобрано {1}, осколки внутри других {2}, короче {3} команд {4}, служебного кода {5}{6}", (st.total), (st.done), (st.covered), (minInsns), (st.small), (st.sys), (st.more ? T(", за пределами лимита {0}", (st.more)) : '')), 'dim');
   AI.busy = true; AI.stop = false; AI.on = true; AI.phase = 'fn'; AI.part = 0;
   AI.total = plan.units.length; AI.done = 0; AI.ok = 0; AI.failed = 0; AI.current = null; AI.overview = null;

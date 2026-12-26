@@ -78,7 +78,7 @@ export const settings = Object.assign({
   sound: false, volume: 0.5, contention: true, history: true, profile: true, stopAtFrame: false, ayAddOn: false,
   showBytes: true, showXrefs: true, showProfile: true, showSrcLine: true, showAuto: true, showLabels: true, hexStyle: '$', fontSize: 12.5, followPc: true, beam: true,
   theme: 'zx', opacity: 1, uiScale: 1, lang: 'ru',
-  ai: { provider: 'ollama', model: '', baseUrl: '', key: '' },
+  ai: { provider: 'ollama', model: '', baseUrl: '', key: '', think: false },     // think — разрешить модели с размышлением думать перед ответом
   openWizard: true, openWizardSkip: {},                  // мастер открытия: показывать; по каким группам «больше не спрашивать»
   resume: true,                                         // возвращать сеанс (память машины, носители, брейкпоинты) после перезагрузки страницы
 }, (() => {

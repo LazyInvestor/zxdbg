@@ -38,17 +38,19 @@ export class AiView extends View {
       onchange: () => { a.key = this.key.value.trim(); saveSettings(); this.loadModels(); } });
     this.mSel = h('select', { style: { maxWidth: '240px' }, onchange: () => { a.model = this.mSel.value; saveSettings(); this.progress(); } });
     this.bar.append(h('span.hint', { text: T('ИИ') }), this.pSel, this.base, this.key, this.mSel, h('button', { type: 'button', html: icon('refresh-cw', 13) + T('<span>модели</span>'), title: T('Обновить список моделей'), on: { click: () => this.loadModels() } }));
+    // модель с размышлением (Qwen3, DeepSeek-R1…): по умолчанию думает минуты перед ответом; включаем только по желанию
+    this.bThink = h('button', { type: 'button', text: T('Размышление'), title: T('Разрешить модели рассуждать перед ответом (Qwen3, DeepSeek-R1…): дольше, иногда подробнее — ход виден в строке состояния'), on: { click: () => { a.think = !a.think; saveSettings(); this.progress(); } } });
     this.bStop = h('button', { type: 'button', text: T('■ Стоп'), class: 'danger', on: { click: () => aiStop() } });
     this.bAll = h('button', { type: 'button', text: T('✓ Принять всё'), on: { click: () => aiAcceptAll() } });
     this.bar2.append(
       h('button', { type: 'button', html: icon('sparkles', 13) + T('<span>Разобрать функцию под курсором</span>'), class: 'pri', title: T('Функция, где стоит курсор дизасемблера (Ctrl+I)'), on: { click: () => emit('ai-analyze', cursorPhys()) } }),
       h('button', { type: 'button', text: T('Банк PC'), title: T('Разобрать все функции банка, где сейчас PC'), on: { click: () => aiAnalyzeAll({ pages: [S.page] }) } }),
       h('button', { type: 'button', text: T('Всю программу'), title: T('Разобрать весь найденный код во всех банках (сначала вызываемые), затем составить обзор программы. Уже разобранное пропускается — после «Стоп» продолжит с того же места'), on: { click: () => aiAnalyzeAll({}) } }),
-      this.bStop, h('span.grow'), this.bAll,
+      this.bThink, this.bStop, h('span.grow'), this.bAll,
     );
     // запросы «разобрать/принять/отклонить» централизованы в app.js (работают и при закрытом окне)
     this._offs = [
-      on('ai-progress', () => this.progress()), on('ai-log', () => this.renderLog()), on('ai-result', r => { this.tab = 'fn'; this.showResult(r); }), on('ai-overview', () => { this.tab = 'overview'; this.renderTabs(); this.renderCard(); }),
+      on('ai-progress', () => this.progress()), on('ai-stream', () => this.progress()), on('ai-log', () => this.renderLog()), on('ai-result', r => { this.tab = 'fn'; this.showResult(r); }), on('ai-overview', () => { this.tab = 'overview'; this.renderTabs(); this.renderCard(); }),
       on('ann', () => { this.progress(); this.renderTabs(); this.renderCard(); }),
       on('ai-provider', () => { this.pSel.value = settings.ai.provider; this.loadModels(); }),
     ];
@@ -102,24 +104,37 @@ export class AiView extends View {
     this.status.textContent += LOCAL.has(settings.ai.provider) ? T(' · данные не покидают компьютер') : T(' · листинг функции отправляется облачному провайдеру');
     this.modelTip();
   }
-  // локальная модель не из «кодовых»: подсказка, какую поставить (загружать сами не будем — гигабайты)
+  // подсказка о модели: маленькой модели общего назначения предлагаем кодовую, модели с размышлением — включить его
   modelTip() {
     const a = settings.ai;
-    if (a.provider !== 'ollama' || !a.model || CODER.test(a.model) || a.tipOff) { this.tip.innerHTML = ''; return; }
-    this.tip.innerHTML = T('Для разбора кода точнее кодовая модель, например: <code>{0}</code>', (CODER_CMD)) + T('<span class="ai-tip-x" title="больше не показывать">✕</span>');
-    this.tip.querySelector('.ai-tip-x').onclick = () => { a.tipOff = true; saveSettings(); this.tip.innerHTML = ''; };
+    this.tip.innerHTML = '';
+    if (a.provider !== 'ollama' || !a.model || CODER.test(a.model) || a.tipOff) return;
+    const m = this.models.find(x => x.id === a.model) || {};
+    const off = T('<span class="ai-tip-x" title="больше не показывать">✕</span>');
+    if (m.thinking && !a.think) this.tip.innerHTML = T('Модель умеет размышлять: включите «Размышление» — будет рассуждать перед ответом; дольше, иногда подробнее') + off;
+    else if (!m.thinking && (m.size || 0) < 12e9) this.tip.innerHTML = T('Для разбора кода точнее кодовая модель, например: <code>{0}</code>', (CODER_CMD)) + off;   // большая модель общего назначения уже сильнее маленькой кодовой
+    const x = this.tip.querySelector('.ai-tip-x');
+    if (x) x.onclick = () => { a.tipOff = true; saveSettings(); this.tip.innerHTML = ''; };
   }
   progress() {
     if (!this.visible) return;
+    const a = settings.ai;
     this.prog.firstElementChild.style.width = AI.busy ? (100 * AI.done / Math.max(1, AI.total)) + '%' : '0%';
     this.prog.style.opacity = AI.busy ? '1' : '0';
     this.bStop.disabled = !AI.busy;
     const pend = P.ann.aiPending(), total = P.ann.aiCount();
     this.bAll.textContent = T("✓ Принять всё ({0})", (pend)); this.bAll.disabled = !pend;
+    // переключатель размышления — только для модели, которая это умеет (capabilities из Ollama)
+    const thinks = !!(this.models.find(m => m.id === a.model) || {}).thinking;
+    this.bThink.style.display = thinks ? '' : 'none';
+    this.bThink.classList.toggle('on', !!a.think);
     if (AI.busy) {
       const st = aiStats();
       const what = AI.phase === 'overview' ? T('обзор программы') : (AI.current ? escH(AI.current.name || physName(AI.current.entry)) + (AI.phase === 'part' ? T(' · часть {0}', (AI.part + 1)) : '') : '…');
-      this.status.innerHTML = T("работает: <b>{0}</b> / <b>{1}</b> · {2}{3}{4}", (AI.done), (AI.total), (what), (st.eta > 1500 ? ' · ' + T('осталось ≈ {0}', (aiFmtT(st.eta))) : ''), (st.tps ? ' · ' + T('{0} ток/с', (st.tps)) : ''));
+      // ход текущего запроса: модель с размышлением долго молчит — показываем, что она думает, а не зависла
+      const sr = AI.stream;
+      const live = !sr ? '' : sr.think && !sr.out ? T(' · размышляет: {0}', (aiFmtT(sr.elapsed))) : sr.out ? T(' · отвечает: {0} ток.', (sr.out)) : T(' · готовится: {0}', (aiFmtT(sr.elapsed)));   // модель грузится или читает запрос
+      this.status.innerHTML = T("работает: <b>{0}</b> / <b>{1}</b> · {2}{3}{4}{5}", (AI.done), (AI.total), (what), (live), (st.eta > 1500 ? ' · ' + T('осталось ≈ {0}', (aiFmtT(st.eta))) : ''), (st.tps ? ' · ' + T('{0} ток/с', (st.tps)) : ''));
     } else {
       this.status.innerHTML = T("функций с разбором ИИ: <b>{0}</b> · ждут решения: <b>{1}</b>", (total), (pend)) + (AI.stopped ? ' · ' + T('разбор остановлен — «Всю программу» продолжит с неразобранного') : '');
       this.modelTip();
@@ -148,12 +163,15 @@ export class AiView extends View {
     this.tabs.append(mk('overview', T('Обзор программы')), mk('fn', T('Функция')));
   }
   showResult(r) { this.lastR = r; if (this.visible) this.renderCard(); }
+  // карточка одна на обе вкладки: содержимое сменилось — показываем его с начала
+  scrollTop(key) { if (this.cardKey !== key) { this.cardKey = key; this.card.scrollTop = 0; } }
   renderCard() {
     if (!this.visible) return;
     if (this.tab === 'overview' && P.ann.ai.overview) return this.renderOverview();
     const C = this.card;
-    C.innerHTML = '';
     const { phys, rec } = this.lastR || {};
+    this.scrollTop('fn:' + phys);                             // другая функция — карточка с начала, та же (перерисовка после «принять») — прокрутка сохраняется
+    C.innerHTML = '';
     const cur = phys !== undefined ? P.ann.fnInfo(phys) : null;
     if (!rec || !cur) { C.append(h('div.empty', { text: T('Разобранная ИИ функция появится здесь: имя, описание, комментарии и переменные. Предложения можно принять (тогда они станут метками и комментариями проекта) или отклонить. Начните с «Разобрать функцию под курсором» или «Всю программу» — тогда по окончании появится и обзор программы.') })); return; }
     const addrOf = p => physName(p) + ' → $' + logicalAddr(p >> 14, p & 0x3FFF).toString(16).padStart(4, '0');
@@ -176,6 +194,7 @@ export class AiView extends View {
   // обзор программы: связный текст от ИИ по всем разобранным частям; сохраняется в файл проекта
   renderOverview() {
     const C = this.card, o = P.ann.ai.overview;
+    this.scrollTop(o);                                        // новый обзор — с начала (кнопка «Составить заново» прокручивает карточку вниз)
     C.innerHTML = '';
     const md = () => overviewMarkdown(o, { name: S.snapName || (S.loadedInfo && S.loadedInfo.name), machine: S.profile ? S.profile.name : '', hasAy: !!(S.profile && S.profile.hasAy) });
     C.append(h('div.fn-card.ai-ov', {},

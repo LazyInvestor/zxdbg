@@ -12,6 +12,7 @@
           POST /api/annotations — {path, text}: сохранить <снапшот>.zxdbg.json внутри root (единственная запись на диск)
           POST /api/ai          — {provider, model, prompt, system, json, schema?, rid?, base_url?, api_key?} → {text, model}
           POST /api/ai/cancel   — {rid}: прервать запрос к Ollama (соединение с ним закрывается — модель перестаёт генерировать)
+          GET  /api/ai/progress?rid= — ход выполнения запроса {out, think}: сколько порций ответа и размышления уже пришло
           POST /api/ai/models   — список моделей провайдера (параметры в теле JSON; ключ — из тела или окружения)
 Сервер слушает только 127.0.0.1. Ключи ИИ в файлы не пишутся: берутся из запроса или из переменных окружения
 (OPENAI_API_KEY, ANTHROPIC_API_KEY, OPENROUTER_API_KEY, ZAI_API_KEY).
@@ -103,10 +104,25 @@ def rel_under(path, root):
 
 
 AI_INFLIGHT = {}                                     # rid запроса к ИИ → флаг отмены (threading.Event)
+AI_PROGRESS = {}                                     # rid → {out, think, t0}: ход ответа Ollama по потоку — интерфейс спрашивает, пока модель думает
+AI_CAPS = {}                                         # (base, модель) → умеет ли размышлять (capabilities из /api/show; ответ Ollama медленный — кэш)
 
 
 class Cancelled(Exception):
     """Пользователь нажал «Стоп» — ответ провайдера больше не нужен."""
+
+
+def ollama_thinking(base, model):
+    """Умеет ли модель размышлять (capabilities содержит thinking из /api/show). Недоступно — None."""
+    k = (base, model)
+    if k not in AI_CAPS:
+        try:
+            rq = urllib.request.Request(base + '/api/show', data=json.dumps({'model': model}).encode('utf-8'), headers={'Content-Type': 'application/json'})
+            with urllib.request.urlopen(rq, timeout=10) as r:
+                AI_CAPS[k] = 'thinking' in (json.load(r).get('capabilities') or [])
+        except (OSError, ValueError):                   # noqa: BLE001 — одна модель недоступна: не ломаем список
+            AI_CAPS[k] = None
+    return AI_CAPS[k]
 
 
 def ai_slot(rid):
@@ -363,7 +379,7 @@ def main():
             with urllib.request.urlopen(urllib.request.Request(base + path, headers=hdr), timeout=10) as r:
                 data = json.load(r)
             if prov == 'ollama':
-                models = [{'id': m['name'], 'size': m.get('size')} for m in data.get('models', [])]
+                models = [{'id': m['name'], 'size': m.get('size'), 'thinking': ollama_thinking(base, m['name'])} for m in data.get('models', [])]
             else:
                 models = [{'id': m['id'], 'size': None} for m in data.get('data', [])]
             return self.send_json({'models': models, 'base': base})
@@ -399,6 +415,9 @@ def main():
             rid = req.get('rid')
             cancel = ai_slot(rid) if isinstance(rid, str) and rid else threading.Event()
             cancel.busy = True
+            pr = None
+            if isinstance(rid, str) and rid:
+                pr = AI_PROGRESS[rid] = {'out': 0, 'think': 0, 't0': time.time()}
             try:
                 if cancel.is_set():                   # отменили раньше, чем запрос дошёл до провайдера
                     raise Cancelled()
@@ -408,6 +427,8 @@ def main():
                     # schema — JSON-схема: Ollama строит по ней грамматику, и ответ всегда отвечает схеме
                     body = {'model': model, 'messages': msgs, 'stream': True, 'keep_alive': req.get('keep_alive') or '10m',
                             'options': {'temperature': temp, 'num_ctx': int(req.get('num_ctx') or 16384)}}
+                    if 'think' in req:
+                        body['think'] = bool(req['think'])      # модели с размышлением (Qwen3, DeepSeek-R1…): без think они думают минуты до ответа
                     schema = req.get('schema')
                     if isinstance(schema, dict):
                         body['format'] = schema
@@ -423,7 +444,13 @@ def main():
                             d = json.loads(line)
                             if d.get('error'):
                                 raise ValueError(d['error'])
-                            text += (d.get('message') or {}).get('content') or ''
+                            msg = d.get('message') or {}
+                            if msg.get('content'):
+                                text += msg['content']
+                                if pr is not None:
+                                    pr['out'] += 1
+                            if msg.get('thinking') and pr is not None:
+                                pr['think'] += 1
                             if cancel.is_set():
                                 raise Cancelled()
                             if d.get('done'):
@@ -460,6 +487,7 @@ def main():
                 return self.send_json({'ok': True, 'text': text, 'model': data.get('model', model), 'provider': prov, 'usage': usage, 'ms': int((time.time() - t0) * 1000)})
             finally:
                 AI_INFLIGHT.pop(rid, None)
+                AI_PROGRESS.pop(rid, None)
 
         def do_HEAD(self):
             self.dispatch(True)
@@ -478,6 +506,11 @@ def main():
                 return self.send_bytes(body, 'application/json', head)
             if p == '/api/tree':
                 return self.api_tree(url, head)
+            if p == '/api/ai/progress':                    # ход ответа: интерфейс опрашивает, пока идёт запрос к ИИ
+                pr = AI_PROGRESS.get(urllib.parse.parse_qs(url.query).get('rid', [''])[0])
+                if pr is None:
+                    return self.send_json({'ok': False})
+                return self.send_json({'ok': True, 'out': pr['out'], 'think': pr['think'], 'elapsed': int((time.time() - pr['t0']) * 1000)})
             if p == '/api/ai/models':                     # GET — только провайдер и base_url; ключи принимаются лишь в теле POST
                 return self.api_models_safe({k: v for k, v in urllib.parse.parse_qs(url.query).items() if k != 'api_key'})
             if p == '/abs/':

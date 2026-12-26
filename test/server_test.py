@@ -222,24 +222,38 @@ class ServerTest(unittest.TestCase):
 
 
     def test_13_ai_stream_schema_cancel(self):
-        # поддельный Ollama: /api/chat отвечает потоком NDJSON по строке раз в 40 мс; обрыв соединения замечает (как настоящий —
-        # он перестаёт генерировать). Записывает, что ему пришло: stream, format, keep_alive
+        # поддельный Ollama: /api/chat отвечает потоком NDJSON по строке раз в 40 мс (сначала «размышление», затем ответ);
+        # обрыв соединения замечает (как настоящий — он перестаёт генерировать). Записывает, что ему пришло: stream, format, think
         seen, state = [], {'disconnected': False}
 
         class Fake(BaseHTTPRequestHandler):
             def log_message(self, *a):
                 pass
 
+            def json_reply(self, obj):
+                self.send_response(200)
+                self.send_header('Content-Type', 'application/json')
+                self.end_headers()
+                self.wfile.write(json.dumps(obj).encode())
+
+            def do_GET(self):                                        # список моделей
+                self.json_reply({'models': [{'name': 'fake:1b', 'size': 123}, {'name': 'fake-thinker:27b', 'size': 456}]})
+
             def do_POST(self):
                 req = json.loads(self.rfile.read(int(self.headers.get('Content-Length') or 0)))
+                if self.path == '/api/show':                         # свойства модели: fake-thinker умеет размышлять
+                    return self.json_reply({'capabilities': ['completion', 'thinking'] if 'thinker' in req.get('model', '') else ['completion']})
                 seen.append(req)
                 try:
                     self.send_response(200)
                     self.send_header('Content-Type', 'application/x-ndjson')
                     self.end_headers()
                     for i in range(60):                               # ~2.4 с — хватает, чтобы успеть отменить
-                        part = {'model': 'fake:1b', 'message': {'role': 'assistant', 'content': '{' if i == 0 else ''}, 'done': False}
-                        if i >= 30:
+                        if i < 8:
+                            part = {'model': 'fake:1b', 'message': {'role': 'assistant', 'thinking': '...' * (i + 1)}, 'done': False}
+                        elif i < 30:
+                            part = {'model': 'fake:1b', 'message': {'role': 'assistant', 'content': '{' if i == 8 else ''}, 'done': False}
+                        else:
                             part = {'model': 'fake:1b', 'message': {'role': 'assistant', 'content': '"name": "X"}'}, 'done': True, 'prompt_eval_count': 12, 'eval_count': 34}
                         self.wfile.write((json.dumps(part) + '\n').encode())
                         self.wfile.flush()
@@ -254,51 +268,68 @@ class ServerTest(unittest.TestCase):
         base = f'http://127.0.0.1:{fake.server_address[1]}'
         schema = {'type': 'object', 'required': ['name'], 'properties': {'name': {'type': 'string'}}}
         hdr = {'Content-Type': 'application/json'}
+        j = lambda resp: json.loads(resp)
 
-        # обычный запрос: схема ушла в format, ответ собран из строк потока, расход токенов — из последней строки
+        # список моделей: умеет ли размышлять — из /api/show
+        st, resp, _ = self.get('api/ai/models?provider=ollama&base_url=' + base)
+        self.assertEqual(st, 200)
+        self.assertEqual([(m['id'], m['thinking']) for m in j(resp)['models']], [('fake:1b', False), ('fake-thinker:27b', True)])
+
+        # обычный запрос: схема ушла в format, ответ собран из строк потока, расход токенов — из последней строки;
+        # размышление (thinking) в ответ не попадает
         body = json.dumps({'provider': 'ollama', 'base_url': base, 'model': 'fake:1b', 'system': 's', 'prompt': 'p', 'schema': schema, 'rid': 'r-ok', 'num_ctx': 9999}).encode()
         st, resp, _ = self.get('api/ai', data=body, headers=hdr)
-        r = json.loads(resp)
+        r = j(resp)
         self.assertEqual(st, 200)
         self.assertTrue(r['ok'] and r['text'] == '{"name": "X"}' and r['model'] == 'fake:1b' and r['usage'] == {'in': 12, 'out': 34}, r)
         self.assertTrue(seen[-1]['stream'] is True and seen[-1]['format'] == schema and seen[-1]['options']['num_ctx'] == 9999 and seen[-1]['keep_alive'], seen[-1])
-        body = json.dumps({'provider': 'ollama', 'base_url': base, 'model': 'fake:1b', 'prompt': 'p', 'rid': 'r-plain'}).encode()
+        self.assertNotIn('think', seen[-1])                          # не просили — параметра нет (у Ollama своё умолчание)
+        body = json.dumps({'provider': 'ollama', 'base_url': base, 'model': 'fake:1b', 'prompt': 'p', 'rid': 'r-plain', 'think': False}).encode()
         st, _, _ = self.get('api/ai', data=body, headers=hdr)
         self.assertEqual(st, 200)
         self.assertEqual(seen[-1]['format'], 'json')                  # без схемы — просто JSON
-        # отмена: ответ приходит сразу, соединение с провайдером закрыто
+        self.assertIs(seen[-1]['think'], False)                       # размышление выключено — передаётся явно
+        # отмена: ответ приходит сразу, соединение с провайдером закрыто; ход запроса виден, пока он идёт
         out = {}
 
         def slow():
-            body = json.dumps({'provider': 'ollama', 'base_url': base, 'model': 'fake:1b', 'prompt': 'p', 'rid': 'r-cancel'}).encode()
+            body = json.dumps({'provider': 'ollama', 'base_url': base, 'model': 'fake:1b', 'prompt': 'p', 'rid': 'r-cancel', 'think': True}).encode()
             out['r'] = self.get('api/ai', data=body, headers=hdr)
 
         th = threading.Thread(target=slow); th.start()
-        for _ in range(50):                                           # ждём, пока поддельный Ollama начнёт отвечать
+        prog = None
+        for _ in range(50):                                           # ждём начала ответа и читаем ход
             if len(seen) >= 3:
-                break
+                st, resp, _ = self.get('api/ai/progress?rid=r-cancel')
+                prog = j(resp)
+                if prog.get('ok') and prog['think'] >= 2:
+                    break
             time.sleep(0.05)
+        self.assertTrue(prog and prog.get('ok') and prog['think'] >= 2 and prog['out'] == 0 and prog['elapsed'] >= 0, prog)   # модель размышляет, ответа ещё нет
+        self.assertIs(seen[-1]['think'], True)
         t0 = time.time()
         st, resp, _ = self.get('api/ai/cancel', data=b'{"rid": "r-cancel"}', headers=hdr)
-        self.assertEqual((st, json.loads(resp)), (200, {'ok': True}))
+        self.assertEqual((st, j(resp)), (200, {'ok': True}))
         th.join(timeout=5)
         self.assertFalse(th.is_alive(), 'отмененный запрос не завершился')
         self.assertEqual(out['r'][0], 200)
-        self.assertEqual(json.loads(out['r'][1]), {'ok': False, 'cancelled': True})
+        self.assertEqual(j(out['r'][1]), {'ok': False, 'cancelled': True})
         self.assertLess(time.time() - t0, 1.5)
         for _ in range(40):                                           # провайдер заметил обрыв (перестал генерировать)
             if state['disconnected']:
                 break
             time.sleep(0.05)
         self.assertTrue(state['disconnected'], 'соединение с провайдером не закрыто')
+        st, resp, _ = self.get('api/ai/progress?rid=r-cancel')
+        self.assertEqual(j(resp), {'ok': False})                      # завершённый запрос хода не имеет
         st, resp, _ = self.get('api/ai/cancel', data=b'{"rid": "no-such"}', headers=hdr)
-        self.assertEqual(json.loads(resp)['ok'], False)          # неизвестный rid — ничего не выполнялось, но флаг взведён
+        self.assertEqual(j(resp)['ok'], False)          # неизвестный rid — ничего не выполнялось, но флаг взведён
         # отмена раньше, чем запрос дошёл до провайдера — без обращения к нему
         st, resp, _ = self.get('api/ai/cancel', data=b'{"rid": "r-early"}', headers=hdr)
         n = len(seen)
         body = json.dumps({'provider': 'ollama', 'base_url': base, 'model': 'fake:1b', 'prompt': 'p', 'rid': 'r-early'}).encode()
         st, resp, _ = self.get('api/ai', data=body, headers=hdr)
-        self.assertEqual((json.loads(resp).get('cancelled'), len(seen) - n), (True, 0))
+        self.assertEqual((j(resp).get('cancelled'), len(seen) - n), (True, 0))
         fake.shutdown()
 
 if __name__ == '__main__':
