@@ -680,6 +680,7 @@ function wireEvents() {
   on('ai-accept', phys => { aiAccept(phys); toast(T('предложение ИИ принято — имя стало меткой')); });
   on('ai-reject', phys => { aiReject(phys); toast(T('предложение ИИ отклонено')); });
   on('open-ai', () => WM.open('ai'));
+  on('open-journal', () => { const v = WM.ofType('functions')[0] || WM.open('functions'); if (v && v.showJournal) v.showJournal(); WM.focus(v); });    // итоговый тост: «Журнал»
   on('ann-import', ({ text, buf, kind, name }) => importAnnotations(text !== undefined ? text : new TextDecoder().decode(buf), name, kind));
   on('ann-file', ({ buf, text, name, kind }) => { if (kind === 'map') return importCodeMap(buf, name); importAnnotations(text !== undefined ? text : new TextDecoder().decode(buf), name, kind); });
   on('pok-file', ({ buf }) => { if (WM.ofType('files').length) return; const v = WM.open('files'); if (v) v.loadPok(buf); });   // окно «Файлы» уже открыто — оно само слушает событие

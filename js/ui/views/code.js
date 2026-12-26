@@ -12,7 +12,7 @@ export const fnGoto = phys => emit('disasm-goto', { page: phys >> PAGE_SHIFT, ad
 export class FunctionsView extends View {
   static TYPE = 'functions'; static get TITLE() { return T('Функции'); } static ICON = 'braces'; static INK = 'var(--green)'; static SINGLE = true;
   static SIZE = { w: 660, h: 440 };
-  static DEFAULTS = { page: null, filter: '', auto: true, onlyAi: false };
+  static DEFAULTS = { page: null, filter: '', auto: true, onlyAi: false, journal: false };
   constructor(params) { super(params); this.funcs = []; this.sel = null; }
   get subtitle() { return this.params.page === null ? T('все банки') : pageName(this.params.page); }
   init() {
@@ -23,9 +23,12 @@ export class FunctionsView extends View {
     this.aiTxt = h('span', { style: { minWidth: '0', whiteSpace: 'nowrap' } });
     this.aiCur = h('span.ai-cur', { title: T('щелчок — показать разбираемую функцию в списке'), on: { click: () => { if (AI.current) this.select(AI.current.entry); } } });
     this.aiLive = h('span.dim', { style: { minWidth: '0', overflow: 'hidden', textOverflow: 'ellipsis' } });
-    this.aiStrip = h('div.ai-strip.hidden', {}, h('button', { type: 'button', text: T('■ Стоп'), class: 'danger', on: { click: () => aiStop() } }), this.aiTxt, this.aiCur, this.aiLive, h('span.grow'));
+    this.aiErr = h('span.err', { style: { flex: '1', minWidth: '0', overflow: 'hidden', textOverflow: 'ellipsis' } });      // последняя ошибка модели — пока разбор идёт
+    this.aiStrip = h('div.ai-strip.hidden', {}, h('button', { type: 'button', text: T('■ Стоп'), class: 'danger', on: { click: () => aiStop() } }), this.aiTxt, this.aiCur, this.aiLive, this.aiErr);
     this.aiProg = h('div.progress', { style: { height: '3px', opacity: '0' } }, h('i', { style: { width: '0%' } }));
-    this.body.append(this.bar, this.aiStrip, this.aiProg, this.tbl, this.card);
+    // журнал разбора — те же строки, что в окне «ИИ»: что запрошено, что ответила модель, ошибки; свёрнут, пока не нужен
+    this.aiJournal = h('div.ai-journal.ai-log.hidden');
+    this.body.append(this.bar, this.aiStrip, this.aiProg, this.aiJournal, this.tbl, this.card);
     // щелчок по строке — выбрать функцию (карточка снизу) и сразу перейти к ней в дизасемблере
     this.tbl.addEventListener('click', e => { const tr = e.target.closest('tr[data-phys]'); if (!tr) return; this.select(+tr.dataset.phys); fnGoto(+tr.dataset.phys); });
     this._offs = [
@@ -34,6 +37,7 @@ export class FunctionsView extends View {
       on('ann', () => { if (this.sel) this.renderCard(); this.renderList(); }),
       on('ai-result', ({ phys }) => this.select(phys)),
       on('ai-progress', () => this.aiTick()), on('ai-stream', () => this.aiTick()),
+      on('ai-log', lines => this.onAiLog(lines)),
       on('load', () => { this.params.page = null; this.load(); }),
     ];
     this.buildBar(); this.load(); this.aiTick();
@@ -51,6 +55,7 @@ export class FunctionsView extends View {
       h('button', { type: 'button', text: T('ИИ: всё'), disabled: !!aiStatus(), on: { click: () => emit('ai-all') } }),
       // крупный банк: оставить в списке только то, что ИИ уже распознал (имя или назначение)
       h('button', { type: 'button', text: T('Только ИИ'), class: this.params.onlyAi ? 'on' : '', title: T('показывать только функции, которые ИИ уже распознал'), on: { click: () => { this.params.onlyAi = !this.params.onlyAi; this.buildBar(); this.renderList(); } } }),
+      h('button', { type: 'button', text: T('Журнал'), class: this.params.journal ? 'on' : '', title: T('журнал разбора ИИ: что запрошено, что ответила модель, ошибки'), on: { click: () => this.setJournal(!this.params.journal) } }),
       h('span.grow'), h('button', { type: 'button', html: icon('crosshair', 13) + T('<span>авто</span>'), class: this.params.auto ? 'on' : '', title: T('Обновлять после остановок'), on: { click: () => { this.params.auto = !this.params.auto; this.buildBar(); } } }));
   }
   // ход разбора ИИ: строка над списком, полоса и подсветка разбираемой функции; кончился — кнопки снова доступны
@@ -63,9 +68,41 @@ export class FunctionsView extends View {
       this.aiCur.textContent = st.what;
       this.aiLive.textContent = (st.phase === 'part' ? T(' · часть {0}', (st.part)) : '') + (st.live ? ' · ' + st.live : '') + (st.eta ? ' · ' + st.eta : '');
       this.aiProg.firstElementChild.style.width = st.pct + '%';
+      this.aiErr.textContent = this.lastErr ? '⚠ ' + this.lastErr : '';
+      this.aiErr.title = this.lastErr || '';
+      // пошёл разбор нескольких единиц — журнал раскрывается сам (если его не закрыли руками): видно, что происходит
+      if (AI.batch && !this.params.journal && !this.journalClosed) this.setJournal(true);
     }
-    if (!!st !== this.aiOn) { this.aiOn = !!st; this.buildBar(); }
+    if (!!st !== this.aiOn) { this.aiOn = !!st; this.buildBar(); if (st) { this.lastErr = ''; this.aiErr.textContent = ''; } }
     if ((st ? st.what : null) !== this.aiWhat) { this.aiWhat = st ? st.what : null; this.renderList(); }
+  }
+  // строка журнала: ошибка модели раскрывает журнал сама (иначе видно только «отвечает: N ток.»); причина отказа — в строке хода
+  onAiLog(lines) {
+    const last = lines[lines.length - 1];
+    if (last && last.kind === 'err' && AI.busy) { this.lastErr = last.text; if (!this.journalClosed) this.setJournal(true); }
+    else if (last && last.kind === 'warn') this.lastErr = last.text, this.setJournal(true);       // отказ: без журнала снова «ничего не произошло»
+    this.renderJournal();
+    this.aiTick();
+  }
+  setJournal(open) {
+    if (!open) this.journalClosed = true;                      // закрыл сам — при следующем разборе не раскрываем
+    this.params.journal = open; this.buildBar(); this.renderJournal();
+  }
+  showJournal() { this.journalClosed = false; this.setJournal(true); }      // кнопка «Журнал» в итоговом тосте
+  // те же строки, что в журнале окна «ИИ»; строка с адресом — щелчок показывает функцию; читают старое — не дёргать вниз
+  renderJournal() {
+    const J = this.aiJournal, open = !!this.params.journal;
+    J.classList.toggle('hidden', !open);
+    if (!open) return;
+    const stick = J.scrollHeight - J.scrollTop - J.clientHeight < 12;
+    J.innerHTML = '';
+    if (!AI.log.length) J.append(h('div.l.dim', { text: T('журнал пуст — запустите разбор: «ИИ: разобрать банк», «ИИ: всё» или «ИИ: разобрать» в карточке функции') }));
+    for (const l of AI.log.slice(-200)) {
+      const row = h('div.l.' + l.kind + (l.phys !== undefined ? ' link' : ''), { text: `${l.t}  ${l.text}` });
+      if (l.phys !== undefined) { row.title = T('показать функцию {0}', (physName(l.phys))); row.onclick = () => { this.select(l.phys); fnGoto(l.phys); }; }
+      J.append(row);
+    }
+    if (stick || AI.busy) J.scrollTop = J.scrollHeight;
   }
   async load() {
     if (!this.visible) return;

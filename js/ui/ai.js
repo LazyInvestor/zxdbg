@@ -2,12 +2,12 @@ import { T } from '../i18n.js';
 // ai.js — ИИ-ассистент: запросы к провайдеру через локальный сервер, разбор функции (крупные — по частям) и всей
 // программы по плану, обзор программы, применение предложений к аннотациям проекта (имена, комментарии, переменные).
 // План, промпты и разбор ответов — в aicore.js (без DOM).
-import { S, P, settings, send, emit, toast, annChanged, requestAnalysis, h, physName } from './core.js';
+import { S, P, settings, send, emit, toast, annChanged, requestAnalysis, h, physName, pageShort } from './core.js';
 import { FN_SCHEMA, PART_SCHEMA, OVERVIEW_SCHEMA, systemPrompt, systemPromptPart, systemPromptOverview, buildPlan, splitContext, buildPrompt, buildOverviewPrompt, parseJson, normalize, mergePart, overviewOf } from '../aicore.js';
 
 export const AI = {
   busy: false, total: 0, done: 0, ok: 0, failed: 0, current: null, stop: false, phase: 'fn',      // phase: fn | part | overview
-  log: [], last: null, on: false, overview: null, stopped: false,
+  log: [], last: null, on: false, batch: false, overview: null, stopped: false,     // batch — разбор нескольких единиц (журнал в «Функциях» раскрывается сам)
   t0: 0, tokens: 0, elapsed: 0, abort: null, rid: null, stream: null,     // stream — ход текущего запроса {out, think, elapsed} от сервера
 };
 export const MAX_LINES = 200;                                 // строк листинга в одном запросе (~6 тыс. токенов)
@@ -134,17 +134,21 @@ let aiToast = null;                                        // тост с ито
 // крупные по частям, без уже разобранных (если не force). maxUnits = 0 — без лимита. После разбора всей
 // программы — обзор. Остановлено — результаты сохранены, повторный вызов продолжит с неразобранных
 export async function aiAnalyzeAll({ pages = null, minInsns = 4, force = false, maxUnits = 0, overview = null } = {}) {
-  if (AI.busy) { toast(T('ИИ уже работает — дождитесь окончания или нажмите «Стоп»'), 'err'); return; }
-  if (!settings.ai.model) { toast(T('выберите модель ИИ в окне «ИИ-ассистент»'), 'err'); emit('open-ai'); return; }
-  if (!S.loaded) { toast(T('сначала загрузите программу'), 'err'); return; }
+  // отказ (уже идёт, нет модели, нечего разбирать): причина — в журнале, в тосте и в ответе; один тост легко не заметить,
+  // и выходит «запустил — ничего не произошло». Мастер покажет причину в строке шага
+  // kind: warn — журнал в окне «Функции» раскрывается сам (это и есть «запустил — ничего не произошло»); dim — разбор уже идёт
+  const refuse = (why, kind = 'warn') => { log(T("разбор не запущен: {0}", (why)), kind); toast(why, 'err'); return { ok: 0, failed: 0, total: 0, stopped: false, why }; };
+  if (AI.busy) return refuse(T('ИИ уже работает — дождитесь окончания или нажмите «Стоп»'), 'dim');
+  if (!settings.ai.model) { const r = refuse(T('выберите модель ИИ в окне «ИИ-ассистент»')); emit('open-ai'); return r; }
+  if (!S.loaded) return refuse(T('сначала загрузите программу'));
   const want = pages || [...Array(S.ramPages).keys()];
   // индикация — сразу после щелчка: список функций и окружение промптов готовятся заметное время, и без этого
   // несколько секунд непонятно, пошёл ли разбор
-  const idle = () => { AI.busy = false; AI.on = false; AI.current = null; AI.total = 0; AI.done = 0; AI.phase = 'fn'; emit('ai-progress', AI); };
-  Object.assign(AI, { busy: true, on: true, stop: false, phase: 'fn', part: 0, total: 0, done: 0, ok: 0, failed: 0, current: null, overview: null, t0: Date.now(), tokens: 0, elapsed: 0, stopped: false });
+  const idle = () => { AI.busy = false; AI.on = false; AI.batch = false; AI.current = null; AI.total = 0; AI.done = 0; AI.phase = 'fn'; emit('ai-progress', AI); };
+  Object.assign(AI, { busy: true, on: true, batch: true, stop: false, phase: 'fn', part: 0, total: 0, done: 0, ok: 0, failed: 0, current: null, overview: null, t0: Date.now(), tokens: 0, elapsed: 0, stopped: false });
   emit('ai-progress', AI);
   let r;
-  try { r = await send('funcs', { op: 'list', pages: want }); } catch (e) { idle(); toast(e.message, 'err'); return; }
+  try { r = await send('funcs', { op: 'list', pages: want }); } catch (e) { idle(); return refuse(e.message); }
   const all = r.funcs.filter(f => f.page < S.romBase && (force || !P.ann.rejected.has(f.entry)));
   const plan = buildPlan(all, { minInsns, maxUnits, isDone, skip: force ? () => false : undefined });
   const st = plan.stat;
@@ -155,9 +159,15 @@ export async function aiAnalyzeAll({ pages = null, minInsns = 4, force = false, 
       try { const o = await aiOverview(null, { run: true }); if (o) toast(T('ИИ: обзор программы готов')); }            // нет модели — aiOverview уже показал тост
       catch (e) { if (!e.aborted) toast(T('ИИ: обзор не получен — ') + e.message, 'err'); }
       idle();
-      return;
+      return { ok: 0, failed: 0, total: 1, stopped: false, overview: true };
     }
-    idle(); toast(st.done ? T('все функции уже разобраны') : T('код для разбора не найден — загрузите программу или отметьте адрес как код')); return;   // служебный код (редактор 128K) — не программа
+    idle();
+    // почему нечего разбирать — точно: кода нет, всё короче minInsns или всё уже разобрано; для одного банка — какой это банк
+    const one = pages && pages.length === 1 ? T(' в банке {0}', (pageShort(pages[0]))) : '';
+    return refuse(!st.total ? T('код для разбора не найден{0} — запустите программу или отметьте адрес как код', (one))
+      : st.small >= st.total ? T('разбирать нечего{0}: все {1} функций короче {2} команд', (one), (st.total), (minInsns))
+      : st.done && st.done + st.small >= st.total ? T('все функции уже разобраны{0}', (one))
+      : T('разбирать нечего{0}: уже разобрано {1}, короче {2} команд {3}, осколков внутри других {4}, служебного кода {5}', (one), (st.done), (minInsns), (st.small), (st.covered), (st.sys)));   // служебный код (редактор 128K) — не программа
   }
   if (!force && (st.done || st.covered || st.small || st.sys || st.more)) log(T("всего единиц кода {0}: уже разобрано {1}, осколки внутри других {2}, короче {3} команд {4}, служебного кода {5}{6}", (st.total), (st.done), (st.covered), (minInsns), (st.small), (st.sys), (st.more ? T(", за пределами лимита {0}", (st.more)) : '')), 'dim');
   AI.total = plan.units.length;
@@ -184,7 +194,7 @@ export async function aiAnalyzeAll({ pages = null, minInsns = 4, force = false, 
       try { await aiOverview(env, { run: true }); } catch (e) { if (!e.aborted) log(T("✗ обзор программы: {0}", (e.message)), 'err'); }
     }
   } finally {
-    AI.busy = false; AI.on = false; AI.current = null; AI.phase = 'fn'; AI.stopped = AI.stop;
+    AI.busy = false; AI.on = false; AI.batch = false; AI.current = null; AI.phase = 'fn'; AI.stopped = AI.stop;
     emit('ai-progress', AI);
   }
   const tail = AI.overview ? T(' · обзор готов') : '';
@@ -193,6 +203,8 @@ export async function aiAnalyzeAll({ pages = null, minInsns = 4, force = false, 
   t.classList.add('act');                                 // итог живёт десять минут: разбор идёт минутами, за ним могут и не смотреть
   // остановили — продолжить с неразобранного; всё сделано — принять предложения, не открывая окно «ИИ»
   if (AI.stop) t.append(h('button', { type: 'button', text: T('Продолжить'), class: 'pri', on: { click: () => { t.remove(); aiAnalyzeAll({ pages }); } } }));
+  // ошибки и остановка понятны только по строкам журнала — какая функция, что ответила модель
+  if (AI.failed || AI.stop) t.append(h('button', { type: 'button', text: T('Журнал'), title: T('что случилось — по строкам, в окне «Функции»'), on: { click: () => { t.remove(); emit('open-journal'); } } }));
   else if (pend) t.append(h('button', { type: 'button', text: T('✓ Принять все ({0})', (pend)), class: 'pri', on: { click: () => { t.remove(); aiAcceptAll(); } } }));                       // aiAcceptAll сам подтверждает принятыми
   t.append(h('button', { type: 'button', text: T('Окно «ИИ»'), on: { click: () => { t.remove(); emit('open-ai'); } } }));
   return { ok: AI.ok, failed: AI.failed, total: AI.total, stopped: AI.stop };

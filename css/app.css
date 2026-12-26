@@ -432,6 +432,11 @@ pre.code { margin: 0; padding: 8px 10px; font-size: var(--font-list); line-heigh
 .ai-strip button { height: 20px; padding: 0 7px; font-size: 11.5px; flex: none; }
 .ai-strip .ai-cur { color: var(--ai); cursor: pointer; flex: none; margin-left: 5px; }
 .ai-strip .ai-cur:hover { text-decoration: underline; }
+.ai-strip .err { color: var(--red); white-space: nowrap; }
+.ai-strip .err::before { content: '· '; color: var(--dim); }
+.ai-log .l.warn { color: var(--yellow); }
+/* журнал разбора в окне «Функции»: строки те же, что в окне «ИИ»; раскрывается кнопкой «Журнал», началом разбора или ошибкой модели */
+.ai-journal { flex: none; max-height: 118px; overflow: auto; border-bottom: 1px solid var(--border); background: var(--bg2); }
 table.list tr.ai-cur > td { background: color-mix(in srgb, var(--ai) 16%, transparent); }
 table.list tr.ai-cur > td:first-child { box-shadow: inset 2px 0 0 var(--ai); }
 /* список функций: имя, предложенное ИИ и ещё не принято, и распознанное назначение (наведение — подробное описание) */
@@ -532,6 +537,7 @@ html[data-theme="paper"] .vkbd { --kb-case: #cdc8bf; --kb-cap: #f7f4ed; --kb-cap
 #modal-box .wz-row.skip { opacity: .55; }
 @keyframes wz-spin { to { transform: rotate(360deg); } }
 @media (prefers-reduced-motion: reduce) { #modal-box .wz-row.run > i { animation: none; } }
+#modal-box .wz-log { max-height: 120px; overflow: auto; border: 1px solid var(--border); border-radius: 8px; background: var(--panel2); margin-top: 2px; }
 #modal-box .wz-sum { display: flex; flex-wrap: wrap; gap: 8px 16px; align-items: center; margin-top: 10px; font-size: 12.5px; }
 #modal-box .wz-loaded { margin-top: 10px; font-size: 12.5px; }
 #modal-box .wz-loaded .hd { margin-bottom: 4px; }

@@ -74,7 +74,7 @@ export function planActions(desc, o = {}) {
   if (o.waitTape) a.push({ id: 'wait-tape', title: T('дождаться конца ленты и остановить машину') });
   else if (o.run && o.run.frames > 0) a.push({ id: 'run', title: T('прогнать {0} кадров и остановить', (o.run.frames)), frames: o.run.frames });
   if (o.analysis !== false) a.push({ id: 'analysis', title: T('дизасемблирование: код, данные, ссылки, функции по всем банкам') });
-  if (o.ai) a.push({ id: 'ai', title: T('ИИ: разобрать до {0} функций ({1})', (o.ai.limit), (o.ai.pages === 'pc' ? T('банк PC') : T('все банки'))), paid: true, max: o.ai.limit, pages: o.ai.pages });
+  if (o.ai) a.push({ id: 'ai', title: T('ИИ: разобрать до {0} функций ({1})', (o.ai.limit), (o.ai.pages === 'pc' ? T('банк старта') : T('все банки'))), paid: true, max: o.ai.limit, pages: o.ai.pages });
   if (o.open && o.open.length) a.push({ id: 'open', title: T('открыть окна: {0}', (o.open.map(openLabel).join(', '))), views: o.open });
   return a;
 }

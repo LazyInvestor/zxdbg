@@ -8,7 +8,7 @@ import { groupName, groupGen, defaultModelFor, modelIssues, planActions, sizeTex
 import { basicError } from '../basic.js';
 import { T } from '../i18n.js';
 import { WM } from './wm.js';
-import { AI, aiAnalyzeAll, aiAcceptAll } from './ai.js';
+import { AI, aiAnalyzeAll, aiAcceptAll, aiStatus } from './ai.js';
 import { gotoPhys } from './views/lists.js';
 
 const ROM_SLOTS = ['48', '128', '128s', 'trdos', 'pentagon', 'plus3', '3dos', '3basic', 'scorp-svc'];
@@ -68,7 +68,7 @@ export function openWizard(item, { companions = [] } = {}) {
       return null;
     };
 
-    let mapi = null, body = null, rowsEl = null, lastFuncs = null, runP = null, settled = false, report = null;   // report — итог загрузки с ленты
+    let mapi = null, body = null, rowsEl = null, logEl = null, offLog = null, logT0 = '', lastFuncs = null, runP = null, settled = false, report = null;   // report — итог загрузки с ленты; logEl — журнал шага ИИ
     const ui = {};                                         // элементы, которые обновляются на месте, без перерисовки (не терять фокус в поле)
     const offs = [];
     const off = f => offs.push(f);
@@ -158,10 +158,14 @@ export function openWizard(item, { companions = [] } = {}) {
           return T('функций: {0}', (lastFuncs.length));
         }
         case 'ai': {
-          if (!settings.ai.model) throw new Error(T('выберите модель ИИ в окне «ИИ»'));
-          const u = on('ai-progress', () => progress(a, T('{0} из {1}', (AI.done), (AI.total)))); off(u);
-          try { await aiAnalyzeAll({ pages: a.pages === 'pc' ? [S.pcPhys >> 14] : null, maxUnits: a.max }); } finally { u(); }
-          return T('разобрано {0} · предложений: {1}', (AI.done), (P.ann.aiPending()));
+          // банк программы — где начинается её код (точка старта): после загрузки PC часто стоит в ПЗУ, а не в программе
+          const pg = S.entry && S.entry.page < S.romBase ? S.entry.page : S.pcPhys >> 14;
+          const u = on('ai-progress', () => { const s = aiStatus(); if (s) progress(a, T('{0} из {1}{2}{3}', (s.done), (s.total), (AI.failed ? T(' · ошибок {0}', (AI.failed)) : ''), (s.what ? ' · ' + s.what : ''))); }); off(u);
+          let r;
+          try { r = await aiAnalyzeAll({ pages: a.pages === 'pc' ? [pg] : null, maxUnits: a.max }); } finally { u(); }
+          // разбор не запущен (нет модели, нечего разбирать) — не «✓ разобрано 0», а ✗ с причиной; остальные шаги идут дальше
+          if (!r || r.why) return { err: r ? r.why : T('разбор не запущен') };
+          return T('разобрано {0}{1} · предложений: {2}', (r.ok), (r.failed ? T(', ошибок {0}', (r.failed)) : ''), (P.ann.aiPending()));
         }
         case 'open': {
           // после загрузки показать точку старта программы, а не редактор BASIC: её знает ядро (S.entry — вход USR, первая команда в ОЗУ
@@ -210,20 +214,23 @@ export function openWizard(item, { companions = [] } = {}) {
       for (const a of st.actions) {
         if (st.stop) break;
         st.status[a.id] = { state: 'run', text: '' }; render();
-        try { st.status[a.id] = { state: 'ok', text: await exec(a) || '' }; }
-        catch (e) { st.status[a.id] = { state: 'err', text: e.message }; console.error(e); break; }
+        // шаг вернул { err } — сам не сделан (например, ИИ не запущен), но остальные шаги идут дальше
+        try { const out = await exec(a); if (out && out.err) { st.status[a.id] = { state: 'err', text: out.err }; st.softErr = true; } else st.status[a.id] = { state: 'ok', text: out || '' }; }
+        catch (e) { st.status[a.id] = { state: 'err', text: e.message }; st.hardErr = true; console.error(e); break; }
       }
       for (const a of st.actions) if (st.status[a.id].state === 'wait') st.status[a.id] = { state: 'skip', text: T('пропущено') };
       st.done = true; mapi.lock(false); render();
+      if (offLog) { offLog(); offLog = null; }            // журнал шага ИИ больше не обновляется
     };
     const run = () => runP || (runP = runAll());
     const start = async () => {
       st.actions = planActions(desc, opts());
-      st.step = 2; st.started = true; mapi.lock(true);
+      st.step = 2; st.started = true; mapi.lock(true); logT0 = new Date().toTimeString().slice(0, 8);
       for (const a of st.actions) st.status[a.id] = { state: 'wait', text: '' };
       if (st.skip) { settings.openWizardSkip = { ...(settings.openWizardSkip || {}), [desc.group]: true }; saveSettings(); }
       render();
-      settle({ used: new Set([...symC, ...lstC]), run });
+      settle({ used: new Set([...symC, ...lstC]), run });   // settle отпускает всё, что записано в offs, — журнал подписываем после него
+      if (st.actions.some(a => a.id === 'ai')) offLog = on('ai-log', renderWizLog);
       await run();
     };
 
@@ -339,9 +346,9 @@ export function openWizard(item, { companions = [] } = {}) {
           h('div', {}, h('span', { text: T('разобрать функции: имя, псевдокод, назначение') }),
             h('div.dim', { text: ok ? T('до {0} запросов к {1} / {2}', (st.aiLimit), (settings.ai.provider), (settings.ai.model)) : T('модель ИИ не выбрана — окно «ИИ»') }))),
         st.ai && ok ? h('div.wz-ai-opts', {},
-          radio('wz-ai-pages', 'pc', st.aiPages, T('банк PC'), null, v => st.aiPages = v),
-          radio('wz-ai-pages', 'all', st.aiPages, T('все банки'), null, v => st.aiPages = v),
-          h('label', { style: { display: 'inline-flex', alignItems: 'center', gap: '6px' } }, h('span', { text: T('лимит') }), num(st.aiLimit, v => { st.aiLimit = v; }, 1, 500, T('сколько функций')))) : null);
+          radio('wz-ai-pages', 'pc', st.aiPages, T('банк старта'), T('где начинается код программы — точка старта'), v => st.aiPages = v),
+          radio('wz-ai-pages', 'all', st.aiPages, T('все банки'), T('весь найденный код — дольше'), v => st.aiPages = v),
+          h('label', { style: { display: 'inline-flex', alignItems: 'center', gap: '6px' } }, h('span', { text: T('лимит') }), num(st.aiLimit, v => { st.aiLimit = v; render(); }, 1, 500, T('сколько функций')))) : null);
     };
     const waitTape = desc.group === 'tape' && st.tape === 'load';
     const prepStep = () => h('div.wz-cols', {},
@@ -364,7 +371,7 @@ export function openWizard(item, { companions = [] } = {}) {
         pct !== null ? h('div.progress', { style: { width: '120px' } }, h('i', { style: { width: pct + '%' } })) : null);
     });
     const summary = () => h('div.wz-sum', {},
-      h('span', { text: st.stop ? T('остановлено') : st.actions.some(a => st.status[a.id].state === 'err') ? T('прервано на ошибке') : T('готово') }),
+      h('span', { text: st.stop ? T('остановлено') : st.hardErr ? T('прервано на ошибке') : st.softErr ? T('готово, но шаг ИИ не выполнен — см. красную строку') : T('готово') }),
       lastFuncs !== null ? T('функций: {0}', (lastFuncs.length)) : null,
       !st.aiTaken && P.ann.aiPending() ? h('button', { type: 'button', text: T('Принять все предложения ИИ ({0})', (P.ann.aiPending())), on: { click: () => { aiAcceptAll(); st.aiTaken = true; render(); } } }) : null);
     const buttons = () => {
@@ -380,10 +387,22 @@ export function openWizard(item, { companions = [] } = {}) {
         st.step === 0 ? h('button.pri', { type: 'button', text: T('Далее'), disabled: !!why, on: { click: () => { st.step = 1; render(); } } })
                       : h('button.pri', { type: 'button', text: T('Начать'), on: { click: start } }));
     };
+    // журнал шага ИИ: строки с момента запуска плана — что запрошено, что ответила модель, почему разбор не запущен
+    const renderWizLog = () => {
+      if (!logEl) return;
+      const stick = logEl.scrollHeight - logEl.scrollTop - logEl.clientHeight < 12;
+      logEl.innerHTML = '';
+      const lines = AI.log.filter(l => l.t >= logT0);
+      if (!lines.length) logEl.append(h('div.l.dim', { text: (st.status.ai || {}).state === 'run' ? T('готовлю список функций…') : T('здесь появятся запросы к модели и её ответы, когда шаг ИИ начнётся') }));
+      for (const l of lines.slice(-100)) logEl.append(h('div.l.' + l.kind, { text: `${l.t}  ${l.text}` }));
+      if (stick) logEl.scrollTop = logEl.scrollHeight;
+    };
     const render = () => {
       if (!body) return;
-      ui.binPrev = ui.next = ui.why = null; rowsEl = null;
-      const main = st.step === 0 ? [fileStep()] : st.step === 1 ? [prepStep()] : [rowsEl = h('div.wz-run', {}, rows())];
+      ui.binPrev = ui.next = ui.why = null; rowsEl = null; logEl = null;
+      const hasAi = st.actions.some(a => a.id === 'ai');
+      const main = st.step === 0 ? [fileStep()] : st.step === 1 ? [prepStep()] : [rowsEl = h('div.wz-run', {}, rows()), hasAi ? (logEl = h('div.wz-log.ai-log')) : null];
+      if (logEl) renderWizLog();
       if (st.step === 2 && st.done) { const ts = tapeSummary(); if (ts) main.push(ts); main.push(summary()); }
       body.replaceChildren(stepsBar(), ...main, buttons());
       ui.next = body.querySelector('.btns button.pri'); ui.why = body.querySelector('.btns span.dim');
