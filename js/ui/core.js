@@ -501,7 +501,10 @@ export async function applyLoaded(name, path, r, s, l, opts = {}) {
   if (l) { try { S.symbols.loadLst(l, S.memFlat(), S.ramPages); } catch (e) { console.warn(e); } } else { S.symbols.lst = []; S.symbols.haveLst = false; }
   if (r.switched && r.profile) toast(T("модель машины: {0}", (r.profile.name)));
   P.open(path, name);
-  P.loadRemote();
+  // проект — до всего остального и обязательно дожидаясь: по нему листинг рисует метки, а разбор ИИ решает, что уже разобрано.
+  // Без ожидания мастер начинал шаг ИИ на пустом проекте и заново разбирал сохранённое, а правка за время запроса
+  // отбрасывала загруженный проект целиком
+  await P.loadRemote();
   P.push();
   $('#drop-file')?.classList.add('hidden');
   emit('load', { name, path, ...r });
