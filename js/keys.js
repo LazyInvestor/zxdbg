@@ -1,5 +1,5 @@
 // Клавиатура ZX Spectrum: матрица 8 рядов × 5 бит, настоящие легенды клавиш и то, что печатает каждое сочетание.
-// Без DOM: отсюда берут экранная клавиатура (ui/views/screen.js) и тест на настоящем ПЗУ (test/keys_test.mjs).
+// Без DOM: отсюда берут экранная клавиатура (ui/views/kbd.js), клавиши машины (ui/zxkeys.js) и тест на настоящем ПЗУ (test/keys_test.mjs).
 //
 // Что печатает каждая клавиша, снято с ПЗУ 48K в эмуляторе и сверено с ZEsarUX 13.0 (набор на клавиатуре, чтение строки
 // ввода E-LINE). Режимы ввода ПЗУ:
@@ -100,6 +100,20 @@ export function keySeq(id, layer = 'k') {
     case 'gs': return [[CS, ZX_KEYS['9']], [SS, k], [CS, ZX_KEYS['9']]];
     default: return [[k]];
   }
+}
+
+// матрица клавиатуры 8 × 5 (по байту на ряд; бит 0 → клавиша нажата) по нажатым комбинациям [id, комбинация][].
+// Физический Shift (id вида «k:Shift…») — это Caps Shift, но как модификатор (Shift+= → «+», Shift+буква → ключевое
+// слово) он Caps не требует; иначе Caps+SS = вход в Extended-режим и знак теряется — подмешиваем Caps, только если его
+// ждёт другая зажатая клавиша (Caps уже есть в её комбинации) или больше ничего не зажато
+export function zxMatrix(pressed) {
+  const m = [255, 255, 255, 255, 255, 255, 255, 255];
+  let shift = null, needCS = false;
+  const combos = [];
+  for (const [id, combo] of pressed) { if (/^k:Shift/.test(id)) shift = combo; else { combos.push(combo); if (combo.some(([r, b]) => r === 0 && b === 0)) needCS = true; } }
+  for (const combo of combos) for (const [r, b] of combo) m[r] &= ~(1 << b) & 255;
+  if (shift && (needCS || !combos.length)) for (const [r, b] of shift) m[r] &= ~(1 << b) & 255;
+  return m;
 }
 
 // знаки физической клавиатуры — с Symbol Shift (как на настоящей клавиатуре ZX): «(» — SS+8, «)» — SS+9, «"» — SS+P, «£» — SS+X

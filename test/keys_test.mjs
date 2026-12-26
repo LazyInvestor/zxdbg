@@ -3,7 +3,7 @@
 // Регрессы: знаки физической клавиатуры «(», «)», «£» уходили как SS+9, SS+0, SS+3 (то есть «)», «_», «#»).
 //   node test/keys_test.mjs
 import fs from 'node:fs';
-import { ZX_ROWS, ZX_KEYS, LEGENDS, legendText, keySeq, blockQuads, CS, SS, SPACE, ENTER, physToZX } from '../js/keys.js';
+import { ZX_ROWS, ZX_KEYS, LEGENDS, legendText, keySeq, blockQuads, zxMatrix, CS, SS, SPACE, ENTER, physToZX } from '../js/keys.js';
 import { zxChar } from '../js/formats.js';
 import { Spectrum } from '../js/machine.js';
 import { REAL_ROM_PATH, skip } from './lib/res.mjs';
@@ -74,6 +74,12 @@ const noKey = ['`', '~', '[', ']', '{', '}', '\\', '|', '^'];
 for (const [ch, z] of Object.entries(punct)) check(expect(key('', ch), 'SS', z), `«${ch}» = Symbol Shift + ${z}`);
 check(noKey.every(ch => key('', ch) === null), 'знаков, которых на клавиатуре ZX нет, машина не получает');
 check(zxChar(0x40) === '@' && zxChar(0x23) === '#' && zxChar(0x60) === '£' && zxChar(0x5E) === '↑' && zxChar(0x7F) === '©', 'набор ZX: $40 — @, $23 — #, $60 — £');
+
+// ---------- матрица машины: что нажато сейчас (ui/zxkeys.js) ----------
+const mat = pressed => zxMatrix(pressed).map(b => (b & 31).toString(2).padStart(5, '0')).join(' ');   // ряды через пробел; в ряду биты 4…0, 0 — нажата
+check(same(zxMatrix([]), [255, 255, 255, 255, 255, 255, 255, 255]) && mat([['vk:u1', [ZX_KEYS.Q]]]) === '11111 11111 11110 11111 11111 11111 11111 11111' && mat([['vk:u2', [SS, ZX_KEYS.P]], ['vk:latch:CS', [CS]]]) === '11110 11111 11111 11111 11111 11110 11111 11101', 'экранные кнопки: ничего, Q, SS + P с защёлкнутым Caps Shift');
+check(mat([['k:ShiftLeft', [CS]]]) === '11110 11111 11111 11111 11111 11111 11111 11111' && mat([['k:ShiftLeft', [CS]], ['k:ArrowUp', [CS, ZX_KEYS['7']]]]) === '11110 11111 11111 11111 10111 11111 11111 11111', 'физический Shift один и со стрелкой — Caps Shift уходит машине');
+check(mat([['k:ShiftLeft', [CS]], ['k:Equal', [SS, ZX_KEYS.L]]]) === '11111 11111 11111 11111 11111 11111 11101 11101', 'Shift + «=» — только SS + L: Caps Shift не подмешивается, иначе Caps + SS включил бы E-режим и знак потерялся');
 
 // ---------- сквозная: ПЗУ 48K ----------
 const romPath = REAL_ROM_PATH[48];

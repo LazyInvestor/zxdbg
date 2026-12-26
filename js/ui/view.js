@@ -9,6 +9,7 @@ export class View {
   static ICON = 'square';
   static INK = null;                 // цвет черты вкладки (тема); null — акцент
   static SINGLE = false;             // один экземпляр на приложение
+  static FLOAT = false;              // открывается плавающим окном, а не в доке (меню «Окно»); в док его можно перетащить
   static DEFAULTS = {};              // параметры по умолчанию
   static SIZE = { w: 460, h: 320 };  // размер плавающего окна по умолчанию
 

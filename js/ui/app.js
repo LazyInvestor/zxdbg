@@ -351,7 +351,7 @@ function layoutMenu() {
 }
 function windowMenu() {
   return [{ hd: T('Щелчок — открыть в док; Alt+щелчок — плавающим окном') },
-    ...VIEWS.map(V => { const n = WM.ofType(V.TYPE).length; return { label: V.TITLE, icon: V.ICON, key: n ? (V.SINGLE ? T('открыто') : '×' + n) : '', sel: !!n, on: e => WM.open(V.TYPE, {}, { float: !!(e && e.altKey) }) }; })];
+    ...VIEWS.map(V => { const n = WM.ofType(V.TYPE).length; return { label: V.TITLE, icon: V.ICON, key: n ? (V.SINGLE ? T('открыто') : '×' + n) : '', sel: !!n, on: e => WM.open(V.TYPE, {}, { float: !!(e && e.altKey) || !!V.FLOAT }) }; })];
 }
 function aiMenu() {
   return [
