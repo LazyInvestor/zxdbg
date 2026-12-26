@@ -1,7 +1,7 @@
 # zxdbg — ZX Spectrum disassembler and debugger in the browser
 
 [![CI](https://github.com/LazyInvestor/zxdbg/actions/workflows/ci.yml/badge.svg)](https://github.com/LazyInvestor/zxdbg/actions/workflows/ci.yml)
-[![Version](https://img.shields.io/badge/version-1.14.0-blue)](CHANGELOG.md)
+[![Version](https://img.shields.io/badge/version-1.15.0-blue)](CHANGELOG.md)
 [![License: MIT](https://img.shields.io/badge/license-MIT-green)](LICENSE)
 
 **[Русская версия этого файла](README.ru.md)**
@@ -129,13 +129,15 @@ under its name.
 * **Disassembly** — code and data, cross-references, functions across all banks, heuristic names (on by default);
 * **Run N frames and stop** — execution gets into the code map, so the analysis sees what really runs; for a tape
   that loads it is «wait for the end of the tape and stop the machine» instead;
-* **AI** — analyse the functions (the PC bank or all banks, with a limit on the number of requests); off by
-  default and disabled until a model is chosen in the «AI» window;
+* **AI** — analyse the functions (the start bank of the program or all banks, with a limit on the number of
+  requests); off by default and disabled until a model is chosen in the «AI» window; what is already analysed is skipped;
 * **Open windows** — «Functions» by default, plus the screen, BASIC, the pseudocode of the function at PC, hot spots.
 
 **3. Run.** The plan is executed step by step with the result of each step (PC after the load, the number of
 functions, AI progress); an error stops the rest, «Stop» interrupts a long step, and `Esc` doesn't close the
-window while it runs.
+window while it runs. When the AI step does not start (no model chosen, nothing to analyse in the bank, everything
+already analysed), its row turns red and names the reason — the other steps still run; the analysis log is shown
+under the rows.
 
 ![Step 3: the plan executed](docs/img/wizard-run-en.png)
 
@@ -475,7 +477,13 @@ never written to disk and never get into the log.
   estimate, and the function being analysed is highlighted in the list. When it finishes — a result toast with
   *Accept all*; after *Stop* — with *Continue*: the analysis goes on from the unanalysed ones.
 
-![Analysis progress: the AI button in the toolbar, the status bar and the Functions window show how much is done, what is being analysed and how much is left](docs/img/ai-progress-en.png)
+![Analysis progress: the AI button in the toolbar, the status bar and the Functions window show how much is done, what is being analysed and how much is left; the log is under the progress line](docs/img/ai-progress-en.png)
+
+* **The analysis log** — line by line, what is going on: which function went to the model, what it answered and
+  how long it took, errors in full (“✗ sub_4f: HTTP 404 from the provider: model … not found”). In the *Functions*
+  window the log unfolds when the analysis starts (the *Log* button folds and unfolds it); a model error or a
+  refusal — “the analysis was not started: no code to analyse in bank 7 — …” — unfold it even when folded, and the
+  result toast gets the *Log* button. The same lines are in the *AI assistant* window.
 
 * **What the AI recognised is visible in the *Functions* list.** The suggested name stands in the name column in
   the AI colour, the purpose column shows what the model recognised (hover for the full description); until the

@@ -10,6 +10,39 @@ versions follow [Semantic Versioning](https://semver.org/). The Russian version 
 The version is stored in three places and checked by `bash test/run.sh`:
 the `VERSION` file, `js/version.js` (shown in the toolbar and the Help window) and the `## [X.Y.Z]` heading below.
 
+## [1.15.0] — 2026-12-26
+
+A file opened through the wizard with the AI step started the analysis on a project that was not loaded yet: the
+project file is read from the server in the background, and the wizard did not wait for it. The AI step did not
+see the saved results and analysed the same functions again on every opening of the file. And when the analysis
+did not start at all (nothing to analyse in the bank, everything already analysed), the wizard showed “✓ 0
+analysed”, and the reason was visible only in a toast that flashed by. Now the reason is always in sight, and the
+analysis goes line by line.
+
+### Fixed
+
+- **The project is loaded before anything works with it.** Opening a file waits for the project to be read from the
+  server: the wizard starts the AI step with the saved results (what is already analysed is skipped), the listing
+  has its labels at once. Before, an edit made during the read — for example, a model answer that had time to
+  arrive — discarded the loaded project entirely.
+- **The AI step of the wizard is honest.** When the analysis is not started, the row is red and names the reason
+  (“no code to analyse in bank 7 — …”, “all functions are already analysed in bank 2”), the other steps still run;
+  the result is “done, but the AI step was not performed”. The row shows the live progress: “2 of 13 ·
+  SET_BORDER_COLOR · errors: 1”.
+- The bank for the wizard's AI step is the bank of the program's start, not the one where PC is: after a load PC is
+  often in the ROM.
+
+### Added
+
+- **The analysis log** — line by line, what is going on: which function went to the model, what it answered and how
+  long it took, errors in full. In the Functions window it unfolds when the analysis starts (the “Log” button folds
+  and unfolds it), and a model error or a refusal unfold it even when folded; the last error is also shown in the
+  progress line. The result toast after errors or “Stop” gets the “Log” button. In the wizard the log goes under the
+  step rows.
+- The reasons of a refusal are precise: “no code to analyse in bank 7”, “all 1127 functions are shorter than 4
+  instructions”, “already analysed 40, shorter than 4 instructions 900, fragments inside other functions 12, system
+  code 3”.
+
 ## [1.14.0] — 2026-12-26
 
 In the Functions window a click on a row only selected it — to jump to the function in the disassembler a double
@@ -806,6 +839,7 @@ First public release. Before it the whole code base went through a review; the f
   `mksna.py` is fixed, the snapshot is rebuilt, and the tape test now checks that the example really runs
   both from the tape and from the snapshot.
 
+[1.15.0]: https://github.com/LazyInvestor/zxdbg/releases/tag/v1.15.0
 [1.14.0]: https://github.com/LazyInvestor/zxdbg/releases/tag/v1.14.0
 [1.13.0]: https://github.com/LazyInvestor/zxdbg/releases/tag/v1.13.0
 [1.12.0]: https://github.com/LazyInvestor/zxdbg/releases/tag/v1.12.0
