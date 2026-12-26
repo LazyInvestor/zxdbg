@@ -326,8 +326,8 @@ machine» in the corner of the screen and the button in the toolbar show the cur
 keyboard on the machine regardless of focus, or turns it off.
 
 **On-screen keyboard.** The key-icon button opens a separate floating window, *Keyboard* — the ZX Spectrum
-keyboard as on the case of the Spectrum+. The window can be dragged to the screen or to a second monitor, its
-position and size are remembered, and the size of the window sets the scale of the whole keyboard (by default it
+keyboard as on the case of the Spectrum+. The window can be dragged anywhere in the zxdbg window, its position and
+size are remembered, and the size of the window sets the scale of the whole keyboard (by default it
 is compact, 485 × 334). These are grey keys with the real legends (taken from the ROM and checked against
 ZEsarUX): red Symbol Shift signs on the keys, yellow Extended-mode functions above the letters (`SIN`, `CODE`,
 `PEEK`…), red keywords of the K mode below them (`PLOT`, `PRINT`…); above the digits — the colours (`PAPER n`) and

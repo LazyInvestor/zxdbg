@@ -19,8 +19,7 @@ it took its lower half. Now it is a separate compact window that can be dragged 
 
 - **The on-screen keyboard is a separate floating window, “Keyboard”.** The key-icon button in the screen toolbar
   opens it next to the screen (below it when it fits, otherwise to the right) and closes it with a second click;
-  the button is lit while the window is open. The window can be dragged anywhere, to a second monitor included;
-  its position and size are remembered. The keyboard no longer takes the space of the screen. The size of the
+  the button is lit while the window is open. The window can be dragged anywhere; its position and size are remembered. The keyboard no longer takes the space of the screen. The size of the
   window sets the scale of the whole keyboard: by default it is compact (485 × 334), the window can be maximised
   or shrunk. The window is in the *Window* menu too, and by its tab it can be docked into a pane — as before,
   under the screen.
