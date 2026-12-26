@@ -1,7 +1,7 @@
 # zxdbg — ZX Spectrum disassembler and debugger in the browser
 
 [![CI](https://github.com/LazyInvestor/zxdbg/actions/workflows/ci.yml/badge.svg)](https://github.com/LazyInvestor/zxdbg/actions/workflows/ci.yml)
-[![Version](https://img.shields.io/badge/version-1.10.0-blue)](CHANGELOG.md)
+[![Version](https://img.shields.io/badge/version-1.11.0-blue)](CHANGELOG.md)
 [![License: MIT](https://img.shields.io/badge/license-MIT-green)](LICENSE)
 
 **[Русская версия этого файла](README.ru.md)**
@@ -472,9 +472,19 @@ never written to disk and never get into the log.
   restate the instruction and “variables” named after registers are filtered out.
 
 The quality depends on the model. A general-purpose local model (llama3.1:8b, 5 GB) is enough for subroutine
-names, short descriptions and an overview of a small program; for dense code install a coder model — e.g.
-`ollama pull qwen2.5-coder:7b` (the AI window suggests it) — or use a large cloud provider. An error of one
-function (a broken answer, a too long request) does not stop the analysis; three errors in a row do.
+names, short descriptions and an overview of a small program; a large local model (Qwen3.8 27B, 19 GB)
+recognises the border behind `out ($fe),a`, counters modulo 8 and the purpose of calls. For dense code both a
+coder model — e.g. `ollama pull qwen2.5-coder:7b` (the AI window suggests it) — and a large cloud provider do.
+An error of one function (a broken answer, a too long request) does not stop the analysis; three errors in a
+row do.
+
+Models with reasoning (Qwen3, DeepSeek-R1…) do not answer at once by themselves — they reason for a long
+time first. For them the window has the **“Thinking”** switch: off (default) — the answer comes at once; on —
+the model reasons before answering. Measured on Qwen3.8 27B (M4 Max), thinking makes a request two to three
+times slower; on a simple linear block it adds nothing, on real subroutines — decompression, the main loop
+waiting for a frame, bank switching — the descriptions are more accurate and detailed, so it is worth turning
+on for a final pass. While a request is running, the status line shows what the model is doing: “thinking:
+1 min 20 s” or “answering: 214 tokens”.
 
 ## Machine models
 

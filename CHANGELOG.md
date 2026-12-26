@@ -10,6 +10,31 @@ versions follow [Semantic Versioning](https://semver.org/). The Russian version 
 The version is stored in three places and checked by `bash test/run.sh`:
 the `VERSION` file, `js/version.js` (shown in the toolbar and the Help window) and the `## [X.Y.Z]` heading below.
 
+## [1.11.0] — 2026-12-26
+
+Models with reasoning (Qwen3, DeepSeek-R1…) think before answering — minutes without a single line in the
+window, and the analysis looked hung. For them there are now a switch and live progress of the answer.
+
+### Added
+
+- **The “Thinking” switch** — for Ollama models that support it (the model list learns them from
+  `/api/show`). Off by default: the model answers at once, `think: false` goes to Ollama. On — the model
+  reasons before answering. Measured on Qwen3.8 27B: a request takes two to three times longer; on a simple
+  linear block the answer does not get more accurate, on real subroutines (decompression, the main loop
+  waiting for a frame, bank switching) the descriptions are more accurate and detailed — good for a final pass.
+- **Live progress of the answer.** While a request is running, the status line shows what the model is doing:
+  “thinking: 1 min 20 s” or “answering: 214 tokens”. Counted by the server while it reads the Ollama stream
+  (`GET /api/ai/progress`); the interface asks once a second.
+- The model tip: a small general-purpose model is still offered a coder one; a large one (from 12 GB) is
+  not — it is already stronger than a small coder model; thinking models are offered to turn on “Thinking”.
+
+### Fixed
+
+- “Analyse whole program”, when there is nothing left to analyse, builds the missing program overview (it was
+  deleted, or the loaded project never had one) — before it only said that everything was analysed.
+- The AI card starts from the top when its content changes (another function, a rebuilt overview, another
+  tab) instead of staying scrolled to the old place.
+
 ## [1.10.0] — 2026-12-25
 
 “Analyse whole program” took at most 60 functions, cut the list silently and, on “Stop”, let the model finish
@@ -697,6 +722,7 @@ First public release. Before it the whole code base went through a review; the f
   `mksna.py` is fixed, the snapshot is rebuilt, and the tape test now checks that the example really runs
   both from the tape and from the snapshot.
 
+[1.11.0]: https://github.com/LazyInvestor/zxdbg/releases/tag/v1.11.0
 [1.10.0]: https://github.com/LazyInvestor/zxdbg/releases/tag/v1.10.0
 [1.9.0]: https://github.com/LazyInvestor/zxdbg/releases/tag/v1.9.0
 [1.8.0]: https://github.com/LazyInvestor/zxdbg/releases/tag/v1.8.0
