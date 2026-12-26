@@ -1,7 +1,7 @@
 # zxdbg — ZX Spectrum disassembler and debugger in the browser
 
 [![CI](https://github.com/LazyInvestor/zxdbg/actions/workflows/ci.yml/badge.svg)](https://github.com/LazyInvestor/zxdbg/actions/workflows/ci.yml)
-[![Version](https://img.shields.io/badge/version-1.12.0-blue)](CHANGELOG.md)
+[![Version](https://img.shields.io/badge/version-1.13.0-blue)](CHANGELOG.md)
 [![License: MIT](https://img.shields.io/badge/license-MIT-green)](LICENSE)
 
 **[Русская версия этого файла](README.ru.md)**
@@ -466,6 +466,16 @@ never written to disk and never get into the log.
   analysed are skipped, so after *Stop* a new run continues from the same place; *Stop* really stops the
   model — the server closes its connection to Ollama. System code (the 128K editor routines in bank 5) is
   skipped.
+* **The progress of the analysis is visible from everywhere**, not only in the *AI assistant* window. The
+  indicators light up right after the click: the *AI* button in the toolbar fills with the share done and shows
+  “AI 12/87”; the status bar has a chip with the same and with what is being analysed now (click — the AI window
+  opens); in the *Functions* window, where the analysis is usually started from, there is a line with *Stop*, the
+  current function, the live state of the model (“answering: 214 tokens”, “thinking: 20 s”) and the time left
+  estimate, and the function being analysed is highlighted in the list. When it finishes — a result toast with
+  *Accept all*; after *Stop* — with *Continue*: the analysis goes on from the unanalysed ones.
+
+![Analysis progress: the AI button in the toolbar, the status bar and the Functions window show how much is done, what is being analysed and how much is left](docs/img/ai-progress-en.png)
+
 * **Program overview** — when the whole-program analysis finishes, the model writes a continuous overview of
   what the program is and how it is built: start-up, banks, main loop, interrupts, music, graphics. The
   *Program overview* tab in the window, the *Save .md* button; the overview is stored in the project.

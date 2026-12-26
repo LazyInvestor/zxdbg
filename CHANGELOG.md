@@ -10,6 +10,30 @@ versions follow [Semantic Versioning](https://semver.org/). The Russian version 
 The version is stored in three places and checked by `bash test/run.sh`:
 the `VERSION` file, `js/version.js` (shown in the toolbar and the Help window) and the `## [X.Y.Z]` heading below.
 
+## [1.13.0] — 2026-12-26
+
+The analysis started from the Functions window (“AI: analyze bank”, “AI: all”) ran for minutes without a single
+sign: the progress was visible only in the AI assistant window, and only when it was open. Now the progress is
+visible from everywhere and from the first second.
+
+### Added
+
+- **Indicators of the analysis progress.** Right after the click the *AI* button in the toolbar fills with the
+  share done and shows “AI 12/87”, its icon pulses; a chip appears in the status bar with the same and with what
+  is being analysed now (click — the AI window opens).
+- **The progress line in the Functions window**: *Stop*, how much is done, which function is being analysed (it is
+  highlighted in the list; a click on its name selects it, even when the list is filtered to another bank), what
+  the model is doing right now (“answering: 214 tokens”, “thinking: 20 s”) and how much is left. While the
+  analysis runs, the start buttons are disabled.
+- **Start and finish toasts.** At the start — “analysis started, N code units”. At the end — the result with the
+  buttons *Accept all* and *AI window*; after *Stop* — with *Continue* (the analysis goes on from the unanalysed
+  ones). The result lives for ten minutes: the analysis takes minutes, and nobody may be watching.
+
+### Fixed
+
+- The time left estimate counted the function being analysed as finished: while the first one was running, it
+  showed “1 of 1” and a full bar. Now only the finished ones are counted, and the estimate appears after the first.
+
 ## [1.12.0] — 2026-12-26
 
 The on-screen keyboard opened under the screen and stretched to the full width of the window — on a wide screen
@@ -755,6 +779,7 @@ First public release. Before it the whole code base went through a review; the f
   `mksna.py` is fixed, the snapshot is rebuilt, and the tape test now checks that the example really runs
   both from the tape and from the snapshot.
 
+[1.13.0]: https://github.com/LazyInvestor/zxdbg/releases/tag/v1.13.0
 [1.12.0]: https://github.com/LazyInvestor/zxdbg/releases/tag/v1.12.0
 [1.11.0]: https://github.com/LazyInvestor/zxdbg/releases/tag/v1.11.0
 [1.10.0]: https://github.com/LazyInvestor/zxdbg/releases/tag/v1.10.0
