@@ -1,7 +1,7 @@
 # zxdbg — дизасемблер и отладчик ZX Spectrum в браузере
 
 [![CI](https://github.com/LazyInvestor/zxdbg/actions/workflows/ci.yml/badge.svg)](https://github.com/LazyInvestor/zxdbg/actions/workflows/ci.yml)
-[![Версия](https://img.shields.io/badge/version-1.15.0-blue)](CHANGELOG.ru.md)
+[![Версия](https://img.shields.io/badge/version-1.16.0-blue)](CHANGELOG.ru.md)
 [![Лицензия: MIT](https://img.shields.io/badge/license-MIT-green)](LICENSE)
 
 **[English version of this file](README.md)**
@@ -59,6 +59,9 @@
 * При пересборке снапшота на диске он перезагружается сам. Если `run.sh` запущен, когда сервер уже работает
   с другой рабочей папкой, и снимок по ссылке не находится — открывается последний открытый снимок (адрес
   страницы поправляется, в строке состояния — предупреждение).
+* Обновили zxdbg (pull, новая версия) — перезагрузите открытую вкладку (⌘R): сервер отдаёт файлы без кэширования, но
+  вкладка продолжает работать на загруженном раньше коде. Если сервер уже отдаёт другую версию, zxdbg сам предложит
+  перезагрузить — тост с кнопкой «Перезагрузить».
 
 Сервер можно запустить и напрямую:
 

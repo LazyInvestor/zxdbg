@@ -10,6 +10,26 @@ versions follow [Semantic Versioning](https://semver.org/). The Russian version 
 The version is stored in three places and checked by `bash test/run.sh`:
 the `VERSION` file, `js/version.js` (shown in the toolbar and the Help window) and the `## [X.Y.Z]` heading below.
 
+## [1.16.0] — 2026-12-26
+
+The function list in a bank with a thousand “functions” (the screen bank, where the analysis takes data for code)
+did not scroll: the table had no scroll container of its own, went under the bottom of the window and was cut off,
+the wheel did nothing, and the function card was squeezed to zero.
+
+### Fixed
+
+- **The function list scrolls.** The table sits in its own container with a scrollbar; the header stays on top, the
+  function card stays in place. The selected row (selected from the disassembler, from the progress line, from the
+  log) comes into view by itself.
+- The name of a function in the list is the same the disassembler shows: besides labels and the names suggested by
+  the AI — the automatic labels (`loc_…`, `sub_…`); before, there was the anonymous `sub_XXXX` instead.
+
+### Added
+
+- **A notice about a new version.** When the server already serves another version and the tab runs the old code, a
+  toast with the *Reload* button appears once a minute. Without it the changes stay invisible: the tab keeps the old
+  code until it is reloaded by hand.
+
 ## [1.15.0] — 2026-12-26
 
 A file opened through the wizard with the AI step started the analysis on a project that was not loaded yet: the
@@ -839,6 +859,7 @@ First public release. Before it the whole code base went through a review; the f
   `mksna.py` is fixed, the snapshot is rebuilt, and the tape test now checks that the example really runs
   both from the tape and from the snapshot.
 
+[1.16.0]: https://github.com/LazyInvestor/zxdbg/releases/tag/v1.16.0
 [1.15.0]: https://github.com/LazyInvestor/zxdbg/releases/tag/v1.15.0
 [1.14.0]: https://github.com/LazyInvestor/zxdbg/releases/tag/v1.14.0
 [1.13.0]: https://github.com/LazyInvestor/zxdbg/releases/tag/v1.13.0

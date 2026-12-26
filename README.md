@@ -1,7 +1,7 @@
 # zxdbg — ZX Spectrum disassembler and debugger in the browser
 
 [![CI](https://github.com/LazyInvestor/zxdbg/actions/workflows/ci.yml/badge.svg)](https://github.com/LazyInvestor/zxdbg/actions/workflows/ci.yml)
-[![Version](https://img.shields.io/badge/version-1.15.0-blue)](CHANGELOG.md)
+[![Version](https://img.shields.io/badge/version-1.16.0-blue)](CHANGELOG.md)
 [![License: MIT](https://img.shields.io/badge/license-MIT-green)](LICENSE)
 
 **[Русская версия этого файла](README.ru.md)**
@@ -66,6 +66,9 @@ Options of `run.sh`:
   A snapshot, tape, disk, ROM image or binary first opens the [preparation wizard](#opening-a-file-the-preparation-wizard);
   a snapshot given to `run.sh` or loaded by a link opens directly.
 * When the snapshot on disk is rebuilt, it reloads by itself.
+* Updated zxdbg (a pull, a new release) — reload the open tab (⌘R): the server sends its files without caching, but the
+  tab keeps running the code it loaded before. When the server already serves another version, zxdbg offers the reload
+  itself — a toast with the *Reload* button.
 
 Or start the server directly:
 
