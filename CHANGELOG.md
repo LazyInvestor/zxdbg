@@ -10,6 +10,40 @@ versions follow [Semantic Versioning](https://semver.org/). The Russian version 
 The version is stored in three places and checked by `bash test/run.sh`:
 the `VERSION` file, `js/version.js` (shown in the toolbar and the Help window) and the `## [X.Y.Z]` heading below.
 
+## [1.12.0] — 2026-12-26
+
+The on-screen keyboard opened under the screen and stretched to the full width of the window — on a wide screen
+it took its lower half. Now it is a separate compact window that can be dragged anywhere.
+
+### Changed
+
+- **The on-screen keyboard is a separate floating window, “Keyboard”.** The key-icon button in the screen toolbar
+  opens it next to the screen (below it when it fits, otherwise to the right) and closes it with a second click;
+  the button is lit while the window is open. The window can be dragged anywhere, to a second monitor included;
+  its position and size are remembered. The keyboard no longer takes the space of the screen. The size of the
+  window sets the scale of the whole keyboard: by default it is compact (485 × 334), the window can be maximised
+  or shrunk. The window is in the *Window* menu too, and by its tab it can be docked into a pane — as before,
+  under the screen.
+- The pressed keys of the machine are stored apart from the windows (`js/ui/zxkeys.js`): the on-screen keyboard
+  can be closed without releasing a held physical key, and vice versa. Building the key matrix is covered by a
+  test.
+- The keyboard that was open under the screen in the previous version opens by itself as a separate window under
+  the screen after the update.
+
+### Added
+
+- Pressed physical keys light up the buttons of the on-screen keyboard.
+- While the keyboard window is focused, the physical keyboard goes to the machine — as with the screen focused.
+- The title and the footer of the keyboard window say that the machine is stopped and does not read the keyboard
+  (F5 to run); a toast says the same on a key click with the machine stopped. The window menu has “Stop the
+  machine” and “Run the machine”.
+
+### Fixed
+
+- A latched `Caps Shift` / `Symbol Shift` stayed latched but stopped working when the screen window lost focus;
+  now the latch holds until the next key of the on-screen keyboard.
+- On the digit keys the red Symbol Shift sign overlapped the digit: a click on the digit could give the sign.
+
 ## [1.11.0] — 2026-12-26
 
 Models with reasoning (Qwen3, DeepSeek-R1…) think before answering — minutes without a single line in the
@@ -722,6 +756,7 @@ First public release. Before it the whole code base went through a review; the f
   `mksna.py` is fixed, the snapshot is rebuilt, and the tape test now checks that the example really runs
   both from the tape and from the snapshot.
 
+[1.12.0]: https://github.com/LazyInvestor/zxdbg/releases/tag/v1.12.0
 [1.11.0]: https://github.com/LazyInvestor/zxdbg/releases/tag/v1.11.0
 [1.10.0]: https://github.com/LazyInvestor/zxdbg/releases/tag/v1.10.0
 [1.9.0]: https://github.com/LazyInvestor/zxdbg/releases/tag/v1.9.0

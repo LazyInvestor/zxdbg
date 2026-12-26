@@ -1,7 +1,7 @@
 # zxdbg — ZX Spectrum disassembler and debugger in the browser
 
 [![CI](https://github.com/LazyInvestor/zxdbg/actions/workflows/ci.yml/badge.svg)](https://github.com/LazyInvestor/zxdbg/actions/workflows/ci.yml)
-[![Version](https://img.shields.io/badge/version-1.11.0-blue)](CHANGELOG.md)
+[![Version](https://img.shields.io/badge/version-1.12.0-blue)](CHANGELOG.md)
 [![License: MIT](https://img.shields.io/badge/license-MIT-green)](LICENSE)
 
 **[Русская версия этого файла](README.ru.md)**
@@ -318,24 +318,29 @@ on `ret`/`pop` the top rows are removed and fade, the rest move up.
 
 The screen is 320×240 with the border and the beam position, scale *fit*/1×/2×/3×, PNG export.
 
-**Keyboard.** Click the screen and type — as in any emulator: while the *Screen* window is the focused one, the
-physical keys go to the machine (a letter = Caps+letter, Shift+letter = a keyword, digits and signs as on the PC:
-`+` → SS+K, `"` → SS+P…, arrows = Caps+5…8, `Esc` = BREAK, `Alt` = Symbol Shift; Ctrl/⌘ stay with the debugger);
-click another window and they return to the debugger. The chip «keyboard → machine» in the corner of the screen
-and the button in the toolbar show the current state; the button keeps the keyboard on the machine regardless of
-focus, or turns it off. The key-icon button is the on-screen ZX Spectrum keyboard, as on the case of the
-Spectrum+: grey keys with the real legends (taken from the ROM and checked against ZEsarUX): red Symbol Shift
-signs on the keys, yellow Extended-mode functions above the letters (`SIN`, `CODE`, `PEEK`…), red keywords of
-the K mode below them (`PLOT`, `PRINT`…); above the digits — the colours (`PAPER n`) and the Caps Shift
-functions (`EDIT`, `CAPS LOCK`, the arrows ← ↓ ↑ →, `GRAPHICS`, `DELETE`), below — the 128K BASIC words
-(`DEF FN`… `FORMAT`). All of it is clickable: hold a key with the mouse, or just click a Symbol Shift sign or a
-graphics square on a key, a yellow legend, a colour or an arrow — the machine receives the right combination by
+**Keyboard.** Click the screen and type — as in any emulator: while the *Screen* window (or the on-screen keyboard
+window) is the focused one, the physical keys go to the machine (a letter = Caps+letter, Shift+letter = a keyword,
+digits and signs as on the PC: `+` → SS+K, `"` → SS+P…, arrows = Caps+5…8, `Esc` = BREAK, `Alt` = Symbol Shift;
+Ctrl/⌘ stay with the debugger); click another window and they return to the debugger. The chip «keyboard →
+machine» in the corner of the screen and the button in the toolbar show the current state; the button keeps the
+keyboard on the machine regardless of focus, or turns it off.
+
+**On-screen keyboard.** The key-icon button opens a separate floating window, *Keyboard* — the ZX Spectrum
+keyboard as on the case of the Spectrum+. The window can be dragged to the screen or to a second monitor, its
+position and size are remembered, and the size of the window sets the scale of the whole keyboard (by default it
+is compact, 485 × 334). These are grey keys with the real legends (taken from the ROM and checked against
+ZEsarUX): red Symbol Shift signs on the keys, yellow Extended-mode functions above the letters (`SIN`, `CODE`,
+`PEEK`…), red keywords of the K mode below them (`PLOT`, `PRINT`…); above the digits — the colours (`PAPER n`) and
+the Caps Shift functions (`EDIT`, `CAPS LOCK`, the arrows ← ↓ ↑ →, `GRAPHICS`, `DELETE`), below — the 128K BASIC
+words (`DEF FN`… `FORMAT`). All of it is clickable: hold a key with the mouse, or just click a Symbol Shift sign or
+a graphics square on a key, a yellow legend, a colour or an arrow — the machine receives the right combination by
 itself (Extended mode and graphics get their preparatory `Caps Shift` + `Symbol Shift` / `Caps Shift` + 9, and
 graphics mode is left after the block). `CS` and `SS` latch with a click and stay until the next key; the word
-`BREAK` on the `SPACE` key is BREAK. The open keyboard is taller than before, so the floating window and the
-docked pane grow when it is opened. This is how `LOAD ""`, `RUN` and the 128K menu are typed.
+`BREAK` on the `SPACE` key is BREAK. Pressed physical keys light up the same buttons. The window is also in the
+*Window* menu, and by its tab it can be docked into a pane. This is how `LOAD ""`, `RUN` and the 128K menu are
+typed.
 
-![The on-screen ZX Spectrum keyboard: PRINT SIN(3) typed with the mouse — the yellow legend SIN switches Extended mode on by itself](docs/img/keyboard-en.png)
+![The on-screen ZX Spectrum keyboard in its own window under the screen: PRINT SIN(3) typed with the mouse — the yellow legend SIN switches Extended mode on by itself](docs/img/keyboard-en.png)
 
 When the machine is stopped, the screen shows the chip «machine stopped · ▶ F5» — a stopped machine doesn't read
 the keyboard; the chip's button (or `F5`) starts it. The [preparation wizard](#opening-a-file-the-preparation-wizard)
