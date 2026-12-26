@@ -1,7 +1,7 @@
 # zxdbg — ZX Spectrum disassembler and debugger in the browser
 
 [![CI](https://github.com/LazyInvestor/zxdbg/actions/workflows/ci.yml/badge.svg)](https://github.com/LazyInvestor/zxdbg/actions/workflows/ci.yml)
-[![Version](https://img.shields.io/badge/version-1.16.1-blue)](CHANGELOG.md)
+[![Version](https://img.shields.io/badge/version-1.17.0-blue)](CHANGELOG.md)
 [![License: MIT](https://img.shields.io/badge/license-MIT-green)](LICENSE)
 
 **[Русская версия этого файла](README.ru.md)**
@@ -505,6 +505,9 @@ never written to disk and never get into the log.
   *Program overview* tab in the window, the *Save .md* button; the overview is stored in the project.
 * *Accept* / *Reject* / *Ask again* — suggestions are kept in the project until accepted; *Accept all* applies
   them to the disassembler, the function list and the pseudocode.
+* Together with the function the model names **entries into the middle of the code and jump targets**: on accept they
+  become project labels — `FILL_LOOP` instead of `loc_0129`. A short entry (2–3 instructions) that is really called
+  is analysed too, after the ordinary functions.
 * Every request carries the facts about the program (what is loaded where, the entry point, the names of the
   functions already analysed in the bank) and a cheat sheet of ZX Spectrum idioms (`out ($fe),a` — border,
   `halt` and a frame, `#7ffd`, AY, `rst $10`). Ollama answers follow a JSON schema; comments that merely

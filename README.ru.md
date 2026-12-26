@@ -1,7 +1,7 @@
 # zxdbg — дизасемблер и отладчик ZX Spectrum в браузере
 
 [![CI](https://github.com/LazyInvestor/zxdbg/actions/workflows/ci.yml/badge.svg)](https://github.com/LazyInvestor/zxdbg/actions/workflows/ci.yml)
-[![Версия](https://img.shields.io/badge/version-1.16.1-blue)](CHANGELOG.ru.md)
+[![Версия](https://img.shields.io/badge/version-1.17.0-blue)](CHANGELOG.ru.md)
 [![Лицензия: MIT](https://img.shields.io/badge/license-MIT-green)](LICENSE)
 
 **[English version of this file](README.md)**
@@ -489,6 +489,9 @@ localStorage браузера по имени программы. Свой пр�
   кнопка «Сохранить .md»; обзор хранится в проекте.
 * «Принять» / «Отклонить» / «Переспросить» — предложения хранятся в проекте до принятия;
   «Принять всё» применяет их к дизасемблеру, списку функций и псевдокоду.
+* Вместе с функцией модель называет **входы в середину кода и цели переходов**: при принятии они становятся метками
+  проекта — `FILL_LOOP` вместо `loc_0129`. Короткий вход (2–3 команды), в который реально входят по `call`,
+  тоже разбирается — после обычных функций.
 * В каждом запросе — сведения о программе (что и куда загружено, точка входа, имена уже разобранных
   функций банка) и шпаргалка по идиомам ZX Spectrum (`out ($fe),a` — бордюр, `halt` и кадр, `#7ffd`,
   AY, `rst $10`). Ответы Ollama идут по JSON-схеме; комментарии, которые лишь пересказывают инструкцию,

@@ -10,6 +10,30 @@ versions follow [Semantic Versioning](https://semver.org/). The Russian version 
 The version is stored in three places and checked by `bash test/run.sh`:
 the `VERSION` file, `js/version.js` (shown in the toolbar and the Help window) and the `## [X.Y.Z]` heading below.
 
+## [1.17.0] — 2026-12-27
+
+Automatic labels (`sub_XXXX`, `loc_XXXX`) disappeared and came back with every new analysis, and in a program that
+switches banks the calls from the bank that is not in the windows vanished from the listing of the other banks. The
+AI named functions only: jump targets and short entries into shared code stayed `sub_`/`loc_`.
+
+### Fixed
+
+- **Automatic labels no longer alternate.** The label list was built against the previous one and took the old
+  automatic labels for names already given — every second analysis dropped them all.
+- **Calls from a bank that is not in the windows are remembered.** The core keeps the cross-references of every bank
+  from its last analysis (a bank that is not mapped cannot change) and feeds the call and jump targets back as entry
+  points: the function list and the labels of a bank no longer depend on which bank is currently at $C000. An outside
+  write (a poke, a load) starts that memory afresh.
+- Callers from other banks are counted, and code entered by `call` is described to the model as a subroutine.
+
+### Added
+
+- **The AI names entries into the middle of code and jump targets.** The listing given to the model marks them with
+  automatic labels; the `labels` of the answer become project labels when the function is accepted — `FILL_LOOP`
+  instead of `loc_0129`. The function card shows them.
+- A short entry (2–3 instructions) that is really called is analysed too, after the ordinary functions; the prompt
+  tells the model about callers from other banks.
+
 ## [1.16.1] — 2026-12-26
 
 The annotations of a program loaded from a tape, a disk or a binary file were not saved: the project was tied to
@@ -885,6 +909,7 @@ First public release. Before it the whole code base went through a review; the f
   `mksna.py` is fixed, the snapshot is rebuilt, and the tape test now checks that the example really runs
   both from the tape and from the snapshot.
 
+[1.17.0]: https://github.com/LazyInvestor/zxdbg/releases/tag/v1.17.0
 [1.16.1]: https://github.com/LazyInvestor/zxdbg/releases/tag/v1.16.1
 [1.16.0]: https://github.com/LazyInvestor/zxdbg/releases/tag/v1.16.0
 [1.15.0]: https://github.com/LazyInvestor/zxdbg/releases/tag/v1.15.0
