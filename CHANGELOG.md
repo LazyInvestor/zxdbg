@@ -10,6 +10,33 @@ versions follow [Semantic Versioning](https://semver.org/). The Russian version 
 The version is stored in three places and checked by `bash test/run.sh`:
 the `VERSION` file, `js/version.js` (shown in the toolbar and the Help window) and the `## [X.Y.Z]` heading below.
 
+## [1.14.0] — 2026-12-26
+
+In the Functions window a click on a row only selected it — to jump to the function in the disassembler a double
+click was needed — and the list did not show what the AI had already recognised: the suggested name was not shown
+until accepted, and the purpose came from the list snapshot and lagged behind the project.
+
+### Added
+
+- **A click on a row jumps to the function.** A single click selects the function (the card below) and takes the
+  disassembler to its start at once; a double click does the same.
+- **What the AI recognised — in the list.** The suggested name stands in the name column in the AI colour, the
+  purpose column shows what the model recognised (hover for the full description); until the suggestion is
+  accepted it has the ◌ mark. The list reads the data from the project and updates as the analysis goes, right
+  after *Accept*/*Reject* and after renaming — without *Refresh*. The filter searches the suggested names and the
+  full descriptions too. The footer counts how many functions are recognised and how many of them are not accepted
+  yet.
+- **The “AI only” button** in the list toolbar: leave only what the AI has already recognised — in a bank with a
+  thousand functions it is otherwise hard to find.
+
+### Fixed
+
+- The labels and the listing of the previous program stayed in the core when the new one was loaded without
+  `.sym`/`.lst`: the functions of the new program had names from the old symbols in the list and in the listing.
+  Now without `.sym`/`.lst` only the built-in (system) labels remain — as in the interface.
+- The “loaded …” toast did not report the number of labels and listing lines on the first load and showed the
+  previous number on the next one: the `load` reply counted them before they were loaded.
+
 ## [1.13.0] — 2026-12-26
 
 The analysis started from the Functions window (“AI: analyze bank”, “AI: all”) ran for minutes without a single
@@ -779,6 +806,7 @@ First public release. Before it the whole code base went through a review; the f
   `mksna.py` is fixed, the snapshot is rebuilt, and the tape test now checks that the example really runs
   both from the tape and from the snapshot.
 
+[1.14.0]: https://github.com/LazyInvestor/zxdbg/releases/tag/v1.14.0
 [1.13.0]: https://github.com/LazyInvestor/zxdbg/releases/tag/v1.13.0
 [1.12.0]: https://github.com/LazyInvestor/zxdbg/releases/tag/v1.12.0
 [1.11.0]: https://github.com/LazyInvestor/zxdbg/releases/tag/v1.11.0

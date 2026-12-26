@@ -1,7 +1,7 @@
 # zxdbg — ZX Spectrum disassembler and debugger in the browser
 
 [![CI](https://github.com/LazyInvestor/zxdbg/actions/workflows/ci.yml/badge.svg)](https://github.com/LazyInvestor/zxdbg/actions/workflows/ci.yml)
-[![Version](https://img.shields.io/badge/version-1.13.0-blue)](CHANGELOG.md)
+[![Version](https://img.shields.io/badge/version-1.14.0-blue)](CHANGELOG.md)
 [![License: MIT](https://img.shields.io/badge/license-MIT-green)](LICENSE)
 
 **[Русская версия этого файла](README.ru.md)**
@@ -267,6 +267,7 @@ Functions, Pseudocode, Source, AI assistant, BASIC.
   is built by following the flow from the nearest suitable label.
 * **Functions** — static analysis: the list of functions, prototype, size, calls/callees, registers and ports
   used (`IN`, `OUT`, `MOD`, *preserves*), the map; **Pseudocode** — a lifted representation of the function.
+  A click on a list row selects the function (the card below) and takes the disassembler to its start at once.
 
 ![Pseudocode of the example's `start` function](docs/img/pseudocode-en.png)
 
@@ -476,6 +477,14 @@ never written to disk and never get into the log.
 
 ![Analysis progress: the AI button in the toolbar, the status bar and the Functions window show how much is done, what is being analysed and how much is left](docs/img/ai-progress-en.png)
 
+* **What the AI recognised is visible in the *Functions* list.** The suggested name stands in the name column in
+  the AI colour, the purpose column shows what the model recognised (hover for the full description); until the
+  suggestion is accepted it has the ◌ mark. The list grows as the analysis goes and changes after *Accept*/*Reject*;
+  the *AI only* button leaves only what is recognised — in a bank with a thousand functions it is otherwise hard
+  to find.
+
+![The Functions list: names and purposes suggested by the AI; ◌ — the suggestion is not accepted yet](docs/img/functions-ai-en.png)
+
 * **Program overview** — when the whole-program analysis finishes, the model writes a continuous overview of
   what the program is and how it is built: start-up, banks, main loop, interrupts, music, graphics. The
   *Program overview* tab in the window, the *Save .md* button; the overview is stored in the project.
@@ -605,8 +614,8 @@ Each release gets a `vX.Y.Z` tag.
 
 * The disk controller is a functional model: one drive, writes are not saved to the file, formatting does
   nothing, `.fdi` is not opened. +3 and Scorpion work on substitute ROMs without the native images.
-* The AI assistant gives suggestions, not guarantees: check what you accept; batch analysis — up to 60
-  functions per run.
+* The AI assistant gives suggestions, not guarantees: check what you accept. A large bank takes long to
+  analyse — one request to the model per function.
 * Timings of Pentagon/Scorpion follow the Fuse/ZEsarUX documentation but were not verified against hardware.
 * SkoolKit is not called from the interface: the commands above are run by hand. SkoolKit macros in `.skool`
   (`#UDG`, `#FONT`, `#MACRO`) turn into plain text.
