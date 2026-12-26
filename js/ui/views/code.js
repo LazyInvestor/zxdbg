@@ -12,7 +12,7 @@ export const fnGoto = phys => emit('disasm-goto', { page: phys >> PAGE_SHIFT, ad
 export class FunctionsView extends View {
   static TYPE = 'functions'; static get TITLE() { return T('Функции'); } static ICON = 'braces'; static INK = 'var(--green)'; static SINGLE = true;
   static SIZE = { w: 660, h: 440 };
-  static DEFAULTS = { page: null, filter: '', auto: true };
+  static DEFAULTS = { page: null, filter: '', auto: true, onlyAi: false };
   constructor(params) { super(params); this.funcs = []; this.sel = null; }
   get subtitle() { return this.params.page === null ? T('все банки') : pageName(this.params.page); }
   init() {
@@ -26,8 +26,8 @@ export class FunctionsView extends View {
     this.aiStrip = h('div.ai-strip.hidden', {}, h('button', { type: 'button', text: T('■ Стоп'), class: 'danger', on: { click: () => aiStop() } }), this.aiTxt, this.aiCur, this.aiLive, h('span.grow'));
     this.aiProg = h('div.progress', { style: { height: '3px', opacity: '0' } }, h('i', { style: { width: '0%' } }));
     this.body.append(this.bar, this.aiStrip, this.aiProg, this.tbl, this.card);
-    this.tbl.addEventListener('click', e => { const tr = e.target.closest('tr[data-phys]'); if (tr) this.select(+tr.dataset.phys); });
-    this.tbl.addEventListener('dblclick', e => { const tr = e.target.closest('tr[data-phys]'); if (tr) fnGoto(+tr.dataset.phys); });
+    // щелчок по строке — выбрать функцию (карточка снизу) и сразу перейти к ней в дизасемблере
+    this.tbl.addEventListener('click', e => { const tr = e.target.closest('tr[data-phys]'); if (!tr) return; this.select(+tr.dataset.phys); fnGoto(+tr.dataset.phys); });
     this._offs = [
       on('state', () => { if (this.params.auto && !S.running) this.load(); }),
       on('function-select', ({ phys }) => this.select(phys, true)),
@@ -49,6 +49,8 @@ export class FunctionsView extends View {
       // пока ИИ разбирает — кнопки погашены, ход и «Стоп» в строке под панелью
       h('button', { type: 'button', text: T('ИИ: разобрать банк'), class: 'ai', disabled: !!aiStatus(), on: { click: () => emit('ai-bank', this.params.page) } }),
       h('button', { type: 'button', text: T('ИИ: всё'), disabled: !!aiStatus(), on: { click: () => emit('ai-all') } }),
+      // крупный банк: оставить в списке только то, что ИИ уже распознал (имя или назначение)
+      h('button', { type: 'button', text: T('Только ИИ'), class: this.params.onlyAi ? 'on' : '', title: T('показывать только функции, которые ИИ уже распознал'), on: { click: () => { this.params.onlyAi = !this.params.onlyAi; this.buildBar(); this.renderList(); } } }),
       h('span.grow'), h('button', { type: 'button', html: icon('crosshair', 13) + T('<span>авто</span>'), class: this.params.auto ? 'on' : '', title: T('Обновлять после остановок'), on: { click: () => { this.params.auto = !this.params.auto; this.buildBar(); } } }));
   }
   // ход разбора ИИ: строка над списком, полоса и подсветка разбираемой функции; кончился — кнопки снова доступны
@@ -87,18 +89,30 @@ export class FunctionsView extends View {
   renderList() {
     const q = this.params.filter.trim().toLowerCase();
     let html = T("<thead><tr><th>функция</th><th>инстр.</th><th>вызовы</th><th>вызывающих</th><th>выполнений</th><th>назначение</th></tr></thead>");
-    const list = this.funcs.filter(f => !q || (f.name || '').toLowerCase().includes(q) || hex(f.entry).includes(q) || (f.ai && f.ai.title || '').toLowerCase().includes(q) || f.guess.some(g => g.name.includes(q) || g.why.toLowerCase().includes(q)));
-    list.sort((a, b) => a.page - b.page || a.entry - b.entry);
-    this.shown = list;
-    for (const f of list.slice(0, 1500)) {
-      const nm = f.name ? `<span class="t-lbl">${escH(f.name)}</span>` : f.guess.length ? `<span class="dim">${escH(f.guess[0].name)}</span><span class="dim"> ?</span>` : `<span class="dim">sub_${f.off.toString(16).padStart(4, '0')}</span>`;
-      const what = f.ai ? `<span style="color:var(--ai)">${escH(f.ai.title || '')}${f.ai.accepted ? '' : ' ◌'}</span>` : f.guess.length ? `<span class="dim">${escH(f.guess[0].why)}</span>` : '';
+    // имя и распознанное ИИ — из проекта, а не из снимка списка: так они появляются в списке сразу, по мере разбора,
+    // и меняются после принятия, отклонения или переименования, без перечитывания списка у воркера
+    const info = f => {
+      const fi = P.ann.fnInfo(f.entry);
+      const ai = fi ? (fi.source === 'ai' ? fi : null) : P.ann.rejected.has(f.entry) ? null : f.ai;      // отклонённое предложение больше не показываем
+      return { ai, lbl: f.name || (ai && ai.accepted ? ai.name : '') || (!ai && fi && fi.name) || '' };
+    };
+    const rows = this.funcs.map(f => [f, info(f)]);
+    const nAi = rows.filter(([, i]) => i.ai).length, nPend = rows.filter(([, i]) => i.ai && !i.ai.accepted).length;
+    const list = rows.filter(([f, i]) => (!this.params.onlyAi || i.ai) && (!q || (i.lbl || '').toLowerCase().includes(q) || (i.ai && i.ai.name || '').toLowerCase().includes(q) || hex(f.entry).includes(q) || (i.ai && i.ai.title || '').toLowerCase().includes(q) || (i.ai && i.ai.summary || '').toLowerCase().includes(q) || f.guess.some(g => g.name.includes(q) || g.why.toLowerCase().includes(q))));
+    list.sort((a, b) => a[0].page - b[0].page || a[0].entry - b[0].entry);
+    this.shown = list.map(r => r[0]);
+    for (const [f, { ai, lbl }] of list.slice(0, 1500)) {
+      const pend = !!(ai && !ai.accepted);
+      // имя: метка (в том числе принятая от ИИ — снимок списка о ней ещё может не знать) → предложение ИИ → эвристика → sub_XXXX
+      const nm = lbl ? `<span class="t-lbl">${escH(lbl)}</span>` : ai && ai.name ? `<span class="ai-nm" title="${escH(T('имя предложено ИИ — принять: кнопка в карточке функции или «Принять все»'))}">${escH(ai.name)}</span>` : f.guess.length ? `<span class="dim">${escH(f.guess[0].name)}</span><span class="dim"> ?</span>` : `<span class="dim">sub_${f.off.toString(16).padStart(4, '0')}</span>`;
+      // назначение: что ИИ распознал (наведите курсор — подробное описание), пока не принято — с пометкой ◌
+      const what = ai ? `<span class="ai-what" title="${escH(ai.summary || ai.title || '')}">${escH(ai.title || '')}${pend ? ' ◌' : ''}</span>` : f.guess.length ? `<span class="dim">${escH(f.guess[0].why)}</span>` : '';
       const cur = AI.busy && AI.current && AI.current.entry === f.entry;      // ИИ разбирает её прямо сейчас
       html += `<tr data-phys="${f.entry}" class="${this.sel && this.sel.entry === f.entry ? 'sel' : ''} ${f.kind === 'block' ? 'unk' : ''} ${cur ? 'ai-cur' : ''}"><td>${pageShort(f.page)}:${f.off.toString(16).padStart(4, '0')} ${nm}</td><td>${f.insns}</td><td>${f.calls}</td><td>${f.callers}</td><td>${f.hits}</td><td>${what}</td></tr>`;
     }
-    if (!list.length) html += T('<tr><td colspan="6" class="dim">функций не найдено — запустите программу или отметьте код в дизасемблере</td></tr>');
+    if (!list.length) html += this.params.onlyAi && !nAi ? T('<tr><td colspan="6" class="dim">ИИ ещё ничего не распознал — запустите разбор: «ИИ: разобрать банк» или «ИИ: разобрать» в карточке функции</td></tr>') : T('<tr><td colspan="6" class="dim">функций не найдено — запустите программу или отметьте код в дизасемблере</td></tr>');
     this.tbl.innerHTML = html;
-    this.setFoot(T("<span>функций: <b>{0}</b>{1}</span><span>с именами: <b>{2}</b> · предложений ИИ: <b>{3}</b></span>", (this.funcs.length), (q ? T(" (показано {0})", (list.length)) : ''), (this.funcs.filter(f => f.name).length), (this.funcs.filter(f => f.ai && !f.ai.accepted).length)));
+    this.setFoot(T("<span>функций: <b>{0}</b>{1}</span><span>с именами: <b>{2}</b> · распознано ИИ: <b>{3}</b>{4}</span><span>щелчок по строке — перейти к функции</span>", (this.funcs.length), (q || this.params.onlyAi ? T(" (показано {0})", (list.length)) : ''), (rows.filter(([, i]) => i.lbl).length), (nAi), (nPend ? T(" (не принято {0})", (nPend)) : '')));
   }
   async renderCard() {
     const f = this.sel, C = this.card;

@@ -434,6 +434,9 @@ pre.code { margin: 0; padding: 8px 10px; font-size: var(--font-list); line-heigh
 .ai-strip .ai-cur:hover { text-decoration: underline; }
 table.list tr.ai-cur > td { background: color-mix(in srgb, var(--ai) 16%, transparent); }
 table.list tr.ai-cur > td:first-child { box-shadow: inset 2px 0 0 var(--ai); }
+/* список функций: имя, предложенное ИИ и ещё не принято, и распознанное назначение (наведение — подробное описание) */
+.ai-nm, .ai-what { color: var(--ai); }
+table.list .ai-what { cursor: help; }
 
 /* ---------- дерево файлов ---------- */
 .tree { font-size: var(--font-list); overflow: auto; flex: 1; } .tree div.d { padding: 1px 6px; color: var(--dim); cursor: default; display: flex; gap: 8px; } .tree div.f { padding: 1px 6px 1px 18px; cursor: default; white-space: nowrap; display: flex; gap: 8px; }
