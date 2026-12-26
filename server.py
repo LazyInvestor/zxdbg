@@ -9,7 +9,7 @@
           /abs/...              — только *.rom по абсолютному пути (ПЗУ из ZEsarUX и т.п.)
           /api/config           — {sna, sym, lst, roms, root, ai} для автозагрузки
           /api/tree?path=       — список файлов папки внутри root
-          POST /api/annotations — {path, text}: сохранить <снапшот>.zxdbg.json внутри root (единственная запись на диск)
+          POST /api/annotations — {path, text}: сохранить <файл программы>.zxdbg.json внутри root (проект аннотаций)
           POST /api/ai          — {provider, model, prompt, system, json, schema?, rid?, base_url?, api_key?} → {text, model}
           POST /api/ai/cancel   — {rid}: прервать запрос к Ollama (соединение с ним закрывается — модель перестаёт генерировать)
           GET  /api/ai/progress?rid= — ход выполнения запроса {out, think}: сколько порций ответа и размышления уже пришло

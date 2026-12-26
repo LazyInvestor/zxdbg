@@ -142,12 +142,14 @@ export function openWizard(item, { companions = [] } = {}) {
           if (!ended) throw new Error(T('лента не доиграла за {0} с — машина остановлена', (TAPE_WAIT_MS / 1000)));
           if (!st.stop) await runFrames(TAPE_TAIL_FRAMES);   // последнему блоку — додекодироваться и записаться, программе — начать работать
           if (st.stop) throw new Error(T('остановлено'));
+          if (P.loading) await P.loading;                     // пометки блоков — в проект этой ленты, а не прежней программы
           report = collectTape();
           return T('прочитано блоков: {0} · {1}', (report.items.length), (machineText(report)));
         }
         case 'run': {
           await runFrames(a.frames);
           if (st.stop) throw new Error(T('остановлено'));
+          if (P.loading) await P.loading;
           if (desc.group === 'tape') report = collectTape();
           return T('PC {0} · {1}', (hex(S.pc)), (S.detail || T('остановлено')));
         }

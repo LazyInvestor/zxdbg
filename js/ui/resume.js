@@ -5,7 +5,7 @@
 // открытии страницы сеанс возвращается, и дизасемблер встаёт на точку старта. Хранилище недоступно (приватный режим,
 // квота) — просто ничего не запоминается. Отключается настройкой «Восстанавливать сеанс»; «Новый сеанс» чистит память.
 import { T } from '../i18n.js';
-import { S, P, send, toast, settings, applyLoaded, insertTapeFile, insertDiskFile, refreshState, emit, annChanged, pageShort, hex, PAGE, PAGE_SHIFT } from './core.js';
+import { S, P, send, toast, settings, applyLoaded, insertTapeFile, insertDiskFile, refreshState, emit, annChanged, pageShort, hex, PAGE, PAGE_SHIFT, followProject, ownProject } from './core.js';
 
 const DB_NAME = 'zxdbg', STORE = 'session', KEY = 'last';
 let dbp = null;
@@ -42,9 +42,10 @@ export async function buildSession() {
   const w = await send('session', { op: 'save' });
   if (!w || !w.loaded) return null;
   return { v: 1, time: Date.now(), profile: w.profile, snap: w.snap, loaded: w.loaded, entry: w.entry,
+    project: (P.path || P.name) ? { path: P.path ? P.path.replace(/\.zxdbg\.json$/, '') : null, name: P.name } : null,   // какой проект был открыт (path — файла программы, без суффикса проекта): снимка, а может — ленты, загруженной после него, или файла с дискеты поверх него
     file: S.snapName ? { name: S.snapName, path: S.snapPath, sym: S.srcSym, lst: S.srcLst } : null,            // снимок, с которого всё началось: символы и проект
-    tape: S.tape && S.mediaSrc.tape ? { name: S.mediaSrc.tape.name, data: S.mediaSrc.tape.data, loaded: w.tape && w.tape.loaded } : null,
-    disk: w.disk ? { name: (S.disk && S.disk.name) || 'disk.trd', data: w.disk.data } : null,                   // образ как он теперь — вместе с записями программы
+    tape: S.tape && S.mediaSrc.tape ? { name: S.mediaSrc.tape.name, data: S.mediaSrc.tape.data, loaded: w.tape && w.tape.loaded, path: S.mediaSrc.tape.path || null } : null,
+    disk: w.disk ? { name: (S.disk && S.disk.name) || 'disk.trd', data: w.disk.data, path: (S.mediaSrc.disk && S.mediaSrc.disk.path) || null } : null,                   // образ как он теперь — вместе с записями программы
     bps: S.bps.filter(b => !b.temp).map(b => ({ page: b.page, addr: b.addr, cond: b.cond || null, log: b.log || null, enabled: b.enabled !== false, countMode: b.countMode, countN: b.countN, logOnly: !!b.logOnly, ignore: b.ignore || 0 })),
     wps: S.wps.map(w => ({ page: w.page, addr: w.addr, len: w.len, rw: w.rw, cond: w.cond || null })),                    // вотчпоинты и портовые брейкпоинты — все:
     portBps: S.portBps.map(b => ({ port: b.port, mask: b.mask, rw: b.rw, cond: b.cond || null, log: b.log || null, logOnly: !!b.logOnly, enabled: b.enabled !== false, ignore: b.ignore || 0 })) };   // временных среди них нет
@@ -74,16 +75,20 @@ export async function resumeSession() {
   if (!rec || !rec.snap) return false;
   try {
     const r = await send('session', { op: 'restore', snap: rec.snap, profile: rec.profile, loaded: rec.loaded, entry: rec.entry, snapName: rec.file && rec.file.name });
-    if (rec.tape && rec.tape.data) await insertTapeFile({ name: rec.tape.name, buf: rec.tape.data }, { quiet: true, load: false, tapeLoaded: rec.tape.loaded }).catch(() => {});
-    if (rec.disk && rec.disk.data) await insertDiskFile({ name: rec.disk.name, buf: rec.disk.data }, { quiet: true, kind: 'trd' }).catch(() => {});
+    if (rec.tape && rec.tape.data) await insertTapeFile({ name: rec.tape.name, buf: rec.tape.data, path: rec.tape.path || null }, { quiet: true, load: false, tapeLoaded: rec.tape.loaded }).catch(() => {});
+    if (rec.disk && rec.disk.data) await insertDiskFile({ name: rec.disk.name, buf: rec.disk.data, path: rec.disk.path || null }, { quiet: true, kind: 'trd' }).catch(() => {});
     for (const b of rec.bps || []) await send('bp', { op: 'add', ...b }).catch(() => {});
     for (const w of rec.wps || []) await send('wp', { op: 'add', ...w }).catch(() => {});
     for (const b of rec.portBps || []) await send('portbp', { op: 'add', ...b }).catch(() => {});
     await refreshState();
-    const f = rec.file;
-    if (!f) markEntryCode(rec);                                   // сеанс без файла-снимка (проект хранить негде): точка старта должна остаться кодом в листинге
+    // снимок применяем (символы, проект), когда в памяти он сам или его проект остался открытым — файл с дискеты лёг поверх;
+    // иначе в памяти другая программа (лента, загрузка с дискеты, бинарник) — открываем её проект, записанный в сеансе
+    const L = rec.loaded, pj = rec.project, f = rec.file && (!L || L.kind === 'snap' || (pj && pj.name === rec.file.name)) ? rec.file : null;
     if (f) await applyLoaded(f.name, f.path, { switched: false, profile: r.profile, symCount: 0, lstLines: 0, restored: true }, f.sym, f.lst, { quiet: true });
-    else emit('load', { name: (rec.loaded && rec.loaded.name) || '', path: null, restored: true, ...r });
+    else if (pj && (pj.path || pj.name)) { P.open(pj.path, pj.name); P.loading = P.loadRemote(); await P.loading; }
+    else { followProject(); if (P.loading) await P.loading; }      // запись старого сеанса без проекта: открываем по «что загружено»
+    ownProject();
+    if (!f) { markEntryCode(rec); emit('load', { name: (L && L.name) || '', path: null, restored: true, ...r }); }   // точка старта отмечается кодом уже в открытом проекте
     const e = rec.entry;
     toast(T("сеанс восстановлен: {0}{1}", (rec.loaded.name), (e ? T(' · точка старта {0}', (entryText(e))) : '')), 'ok');
     return true;

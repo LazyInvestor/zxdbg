@@ -3,7 +3,7 @@ import { T, LANGS, getLang, setLang, translateDom } from '../i18n.js';
 // перетаскивание файлов, связывание событий между окнами. Отладчик — в worker (session.js), окна — wm.js.
 import { S, P, settings, saveSettings, $, h, on, emit, send, hex, clamp, toast, modal, prompt2, download, loadFiles, loadSnapshot, config, importLabels, annChanged,
   physName, logicalAddr, pageShort, pageName, saveSna, saveZ80, boot, PAGE, PAGE_SHIFT, hideMenu, showMenu, closeModal, scheduleAnalysis, fpath, siblingCandidates,
-  resolveAddr, loadBinToMem, setVolume, padN, icon, esc, hideTip, refreshState } from './core.js';
+  resolveAddr, loadBinToMem, setVolume, padN, icon, esc, hideTip, refreshState, followProject } from './core.js';
 import { makeGoto } from './goto.js';
 import { scheduleSessionSave, resumeSession, forgetSession, entryText } from './resume.js';
 import { WM, PRESETS } from './wm.js';
@@ -206,7 +206,8 @@ function updateStatus(force) {
   const used = (S.slots || []).filter(Boolean).length;
   if (used) media += T("слоты <b>{0}</b> · ", (used));
   ui.sbMedia.innerHTML = media;
-  ui.sbProj.innerHTML = S.snapName ? T("проект <b>{0}</b> <span class=\"ps {1}\"{2}>{3}</span>", (escH(P.path ? P.path.split('/').pop() : S.snapName + T(' (локально)'))), (P.state), (P.state === 'saved' && P.exists === false ? T(' title="Файла проекта на сервере ещё нет: он появится рядом со снапшотом после первой правки"') : ''), ({ saved: P.exists === false ? T('нет правок') : T('сохранено'), saving: T('сохраняю…'), dirty: '●', error: T('не сохранено!') }[P.state] || P.state)) + (S.profile && S.profile.missingRoms && S.profile.missingRoms.length ? T(" <span class=\"ps error\" title=\"Нет образов ПЗУ: их можно загрузить в окне «Файлы и носители»\">нет ПЗУ: {0}</span>", (S.profile.missingRoms.join(', '))) : S.profile && S.profile.standInRoms && S.profile.standInRoms.length ? T(" <span class=\"ps\" title=\"Образы ПЗУ этой модели не найдены — используются заменители (окно «Файлы и носители» → ПЗУ)\">ПЗУ-заменители: {0}</span>", (S.profile.standInRoms.join(', '))) : '') : '';
+  // проект — у снимка, ленты, диска или бинарника; имя записи в браузере — с видом носителя («tape:rainbow.tap»), показываем без него
+  ui.sbProj.innerHTML = (S.snapName || P.name) ? T("проект <b>{0}</b> <span class=\"ps {1}\"{2}>{3}</span>", (escH(P.path ? P.path.split('/').pop() : P.name.replace(/^[a-z]+:/, '') + T(' (локально)'))), (P.state), (P.state === 'saved' && P.exists === false ? (S.snapName ? T(' title="Файла проекта на сервере ещё нет: он появится рядом со снапшотом после первой правки"') : T(' title="Файла проекта на сервере ещё нет: он появится рядом с лентой или диском после первой правки"')) : ''), ({ saved: P.exists === false ? T('нет правок') : T('сохранено'), saving: T('сохраняю…'), dirty: '●', error: T('не сохранено!') }[P.state] || P.state)) + (S.profile && S.profile.missingRoms && S.profile.missingRoms.length ? T(" <span class=\"ps error\" title=\"Нет образов ПЗУ: их можно загрузить в окне «Файлы и носители»\">нет ПЗУ: {0}</span>", (S.profile.missingRoms.join(', '))) : S.profile && S.profile.standInRoms && S.profile.standInRoms.length ? T(" <span class=\"ps\" title=\"Образы ПЗУ этой модели не найдены — используются заменители (окно «Файлы и носители» → ПЗУ)\">ПЗУ-заменители: {0}</span>", (S.profile.standInRoms.join(', '))) : '') : '';
   const ws = $('#workspace');                       // подсказка над пустым рабочим полем — только пока поле пустое: ни носителей (снимок, лента, диск, бинарник), ни окон
   ws.dataset.hint = T('Перетащите сюда файл снапшота — или откройте окно через меню «Окно»');
   ws.classList.toggle('empty-msg', !S.loaded && WM.views.size === 0);
@@ -661,7 +662,7 @@ function runAi(phys) {
 }
 function wireEvents() {
   // отладчик → окна
-  on('state', () => { WM.broadcast('state'); updateStatus(); updateToolbar(); WM.tickTitles(); scheduleSessionSave(); });
+  on('state', () => { followProject(); WM.broadcast('state'); updateStatus(); updateToolbar(); WM.tickTitles(); scheduleSessionSave(); });
   on('frame', () => { WM.broadcast('frame'); updateStatus(); });
   on('analysis', res => WM.broadcast('analysis', res));
   on('load', r => { WM.broadcast('load', r); updateStatus(true); updateToolbar(); fillMachines(); if (P.path) localStorage.setItem('zxdbg.lastProject', P.path); if (S.snapPath) localStorage.setItem('zxdbg.lastSnap', S.snapPath); if (!r.restored) scheduleSessionSave(); });

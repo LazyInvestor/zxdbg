@@ -290,29 +290,43 @@ function resolveAddrOf(q, map) {
 export const P = {
   ann: new Annotations(),
   path: null,                 // путь файла проекта на сервере (относительно корня) или null
+  name: '',                   // имя проекта в хранилище браузера, когда файла на сервере нет: имя снимка или «вид:имя» ленты, диска, бинарника
   local: true,                // нет файла на сервере → храним в localStorage
   state: 'saved',             // saved | saving | dirty | error
   exists: null,               // файл проекта на сервере существует (null — неизвестно / локальное хранение)
   _timer: null,
   edits: 0,                   // счётчик правок: ответ загрузки, пришедший после правки, устарел
+  loading: null,              // идущее чтение проекта — тот, кто решает по аннотациям (план разбора ИИ), ждёт его
+  adopted: false,             // взяли «общую кучу» — запись, куда до v1.17 складывались все программы без снимка
+  key() { return 'zxdbg.project.' + (this.path || this.name); },
+  // открыть проект программы: файл на сервере (рядом со снимком, лентой или диском) либо запись в хранилище браузера по имени
   open(snapPath, snapName) {
-    // миграция v1: пользовательские метки/комментарии лежали в zxdbg.user.<имя>
+    if (this._timer) { clearTimeout(this._timer); this._timer = null; this.save(); }     // отложенное сохранение прежнего проекта — донести, а не бросить
     this.path = snapPath ? snapPath + '.zxdbg.json' : null;
+    this.name = snapName || '';
     this.local = !this.path;
     this.ann = new Annotations();
-    this.state = 'saved'; this.exists = null;
-    clearTimeout(this._timer);
+    this.state = 'saved'; this.exists = null; this.adopted = false;
+    this.loading = null;
     emit('ann', 0);
   },
   async loadRemote() {
     const path = this.path, edits0 = this.edits;
-    // за время запроса мог смениться проект или пользователь уже что-то поменял — такой ответ не применяем
-    const stale = () => this.path !== path || this.edits !== edits0;
+    // за время запроса мог смениться проект — такой ответ не применяем; правку, сделанную за время чтения, не теряем:
+    // загруженный проект подмешивается к правкам, а не отбрасывает их (и не отбрасывается сам)
+    const gone = () => this.path !== path;
     if (!path) return this.loadLocal();
     try {
       const r = await fetch(fpath(path), { cache: 'no-store' });
-      if (stale()) return false;
-      if (r.ok) { this.ann = Annotations.parse(await r.text()); this.local = false; this.exists = true; this.push(); emit('ann', this.ann.rev); emit('ann-loaded'); emit('ann-state'); return true; }
+      if (gone()) return false;
+      if (r.ok) {
+        const a = Annotations.parse(await r.text()), edited = this.edits !== edits0;
+        this.local = false; this.exists = true;
+        if (edited) this.ann.merge(a, { overwrite: false }); else this.ann = a;
+        this.push(); emit('ann', this.ann.rev); emit('ann-loaded'); emit('ann-state');
+        if (edited) this.markDirty();
+        return true;
+      }
       if (r.status === 404) {                 // проекта на сервере ещё нет: новый проект, храним на сервере
         this.local = false; this.exists = false; emit('ann-state');
         const fromLocal = this.loadLocal();   // могла остаться копия в браузере с запуска без сервера
@@ -325,8 +339,11 @@ export const P = {
   },
   loadLocal() {
     try {
-      const t = localStorage.getItem('zxdbg.project.' + (this.path || S.snapName));
-      if (t) { this.ann = Annotations.parse(t); this.push(); emit('ann', this.ann.rev); return true; }
+      let t = localStorage.getItem(this.key());
+      // до v1.17 всё загруженное без снимка (лента, диск, бинарник) складывалось в одну запись и после перезагрузки не возвращалось:
+      // отдаём её первой программе, получившей свой проект
+      if (t === null && this.name && !this.path && this.name !== S.snapName) { t = localStorage.getItem('zxdbg.project.'); if (t) this.adopted = true; }
+      if (t) { this.ann = Annotations.parse(t); this.push(); emit('ann', this.ann.rev); if (this.adopted) this.markDirty(); return true; }
     } catch { /* повреждено — начинаем с чистого листа */ }
     return false;
   },
@@ -338,21 +355,33 @@ export const P = {
     this._timer = setTimeout(() => { this._timer = null; this.save(); }, 700);
   },
   async save() {
-    const text = this.ann.toJSON();
-    if (this.local) { localStorage.setItem('zxdbg.project.' + (this.path || S.snapName), text); this.state = 'saved'; emit('ann-state'); return true; }
+    const text = this.ann.toJSON(), key = this.key(), path = this.path;      // проект могли сменить, пока шло сохранение
+    if (this.local) return this.store(key, text);
     this.state = 'saving'; emit('ann-state');
     try {
-      const r = await fetch('/api/annotations', { method: 'POST', headers: { 'Content-Type': 'application/json' }, body: JSON.stringify({ path: this.path, text }), keepalive: true });
+      const r = await fetch('/api/annotations', { method: 'POST', headers: { 'Content-Type': 'application/json' }, body: JSON.stringify({ path, text }), keepalive: true });
       const j = await r.json().catch(() => ({}));
       if (!r.ok || !j.ok) throw new Error(j.error || ('HTTP ' + r.status));
-      this.state = 'saved'; this.exists = true; emit('ann-state'); return true;
+      if (this.path === path) { this.state = 'saved'; this.exists = true; emit('ann-state'); }
+      return true;
     } catch (e) {
-      this.state = 'error'; emit('ann-state'); toast(T('проект не сохранён: ') + e.message + T(' (храню локально)'), 'err');
-      try { localStorage.setItem('zxdbg.project.' + (this.path || S.snapName), text); } catch { /* квота */ }
+      if (this.path === path) { this.state = 'error'; emit('ann-state'); toast(T('проект не сохранён: ') + e.message + T(' (храню локально)'), 'err'); }
+      try { localStorage.setItem(key, text); } catch { /* квота */ }
       return false;
     }
   },
-  // отправить аннотации в worker (метки → символы; остальное — для листинга/экспорта/анализа)
+  // в хранилище браузера; квота (крупные проекты с результатами ИИ) — не молча: сказать, как получить место
+  store(key, text) {
+    try { localStorage.setItem(key, text); }
+    catch (e) {
+      this.state = 'error'; emit('ann-state');
+      toast(T('проект не сохранён: хранилище браузера переполнено. Откройте файл программы из окна «Файлы и носители» — проект будет храниться рядом с ним, на сервере'), 'err');
+      return false;
+    }
+    if (this.adopted) { this.adopted = false; try { localStorage.removeItem('zxdbg.project.'); } catch { /* пусть остаётся */ } }   // «общая куча» переехала в свой проект
+    this.state = 'saved'; emit('ann-state'); return true;
+  },
+// отправить аннотации в worker (метки → символы; остальное — для листинга/экспорта/анализа)
   push() {
     const A = this.ann;
     send('ann', { labels: [...A.labels].map(([phys, name]) => ({ phys, name })), comments: [...A.comments], code: [...A.code], data: [...A.data],
@@ -504,7 +533,8 @@ export async function applyLoaded(name, path, r, s, l, opts = {}) {
   // проект — до всего остального и обязательно дожидаясь: по нему листинг рисует метки, а разбор ИИ решает, что уже разобрано.
   // Без ожидания мастер начинал шаг ИИ на пустом проекте и заново разбирал сохранённое, а правка за время запроса
   // отбрасывала загруженный проект целиком
-  await P.loadRemote();
+  P.loading = P.loadRemote();
+  await P.loading;
   P.push();
   $('#drop-file')?.classList.add('hidden');
   emit('load', { name, path, ...r });
@@ -531,14 +561,14 @@ const kindOfItem = (name, buf) => { try { return detectFormat(name, new Uint8Arr
 // шаги открытия — их же по порядку исполняет мастер; quiet — без тостов и без открытия окон носителей (мастер показывает ход сам)
 export async function insertTapeFile(it, o = {}) {
   const data = await itemBuf(it);
-  S.mediaSrc.tape = { name: it.name, data };              // для восстановления сеанса: лента вставится той же
+  S.mediaSrc.tape = { name: it.name, data, path: it.path || null };              // для восстановления сеанса: лента вставится той же; path — куда класть проект
   const r = await send('load', { name: it.name, data, tapeLoad: o.load, tapeLoaded: o.tapeLoaded }, true);
   if (r.tape) { S.tape = r.tape; S.tapeInfo = r.tapeInfo; }
   if (!o.quiet) { tapeToast(r, it.name); emit('media-inserted', { tab: 'tape' }); }
   return r;
 }
 export async function insertDiskFile(it, o = {}) {
-  S.mediaSrc.disk = { name: it.name };
+  S.mediaSrc.disk = { name: it.name, path: it.path || null };
   const r = await send('load', { name: it.name, data: await itemBuf(it), boot: o.boot === true, kind: o.kind }, true);
   if (r.disk) S.disk = r.disk;
   if (!o.quiet) { diskToast(r, it.name); emit('media-inserted', { tab: 'disk' }); }
@@ -579,12 +609,37 @@ export async function loadBinAt(name, u8, v, { code = false, quiet = false } = {
     pos += n; off = 0; pg = pg + 1 < S.ramPages ? pg + 1 : pg;
   }
   await Promise.all(jobs);
-  if (marks.length) { for (const phys of marks) { P.ann.data.delete(phys); P.ann.code.add(phys); } annChanged(); }
   await send('loaded', { kind: 'bin', name, page, addr: r.addr });       // ядро узнаёт, что в памяти что-то есть, и точку старта
+  followProject(); if (P.loading) await P.loading;                       // проект — свой у бинарника (см. followProject): пометки кода идут уже в него
+  if (marks.length) { for (const phys of marks) { P.ann.data.delete(phys); P.ann.code.add(phys); } annChanged(); }
   await refreshState();
   if (!quiet) toast(T("{0}: {1} байт → {2}:${3}", (name), (u8.length), (pageShort(page)), ((r.addr & (PAGE - 1)).toString(16).padStart(4, '0'))));
   return { page, addr: r.addr };
 }
+// проект — у программы. Снимок открывает свой сам (applyLoaded); лента (LOAD "" перезапускает машину), загрузка с дискеты
+// и бинарник на пустой машине — новая программа в памяти, у неё свой проект: файл рядом с носителем на сервере или запись
+// в хранилище браузера. Файл с дискеты и бинарник поверх уже загруженной программы её проект не меняют.
+let projOwner = null, prevLoaded = null, seenLand = -1;      // чей проект открыт; что было в памяти на предыдущем состоянии (null — ничего); landRev в момент последнего решения
+export function followProject() {
+  const L = S.loadedInfo, cur = L && L.name ? L.kind + ':' + L.name : null;
+  const fresh = prevLoaded === null;
+  prevLoaded = cur;
+  if (!cur) { if (projOwner !== null) { P.open(null, ''); projOwner = null; } return; }   // новый сеанс: память пуста — проект прежней программы закрыт
+  // тот же образ, но загрузка с дискеты дошла до кода, а открыт проект другой программы (после возврата сеанса, где файл с этого образа
+  // лёг поверх снимка) — теперь в памяти программа дискеты: её проект
+  const reboot = cur === projOwner && P.name !== cur && L.kind === 'disk' && !!S.entry && S.entry.why === 'boot' && S.landRev !== seenLand;
+  seenLand = S.landRev;
+  if (cur === projOwner && !reboot) return;
+  const over = (L.kind === 'disk' && S.entry && S.entry.why === 'file') || L.kind === 'bin';     // ложится в память поверх программы
+  if (L.kind !== 'snap' && !(over && !fresh)) {
+    const m = L.kind === 'tape' ? S.mediaSrc.tape : L.kind === 'disk' ? S.mediaSrc.disk : null;
+    P.open(m && m.path ? m.path : null, L.kind + ':' + L.name);
+    P.loading = P.loadRemote();
+  }
+  projOwner = cur;
+}
+// восстановление сеанса: проект уже открыт тот, что был, — очередное состояние не должно переключать его само
+export function ownProject() { prevLoaded = projOwner = S.loadedInfo && S.loadedInfo.name ? S.loadedInfo.kind + ':' + S.loadedInfo.name : null; seenLand = S.landRev; }
 export function loadBinToMem(name, u8) {
   prompt2(T("Загрузить «{0}» ({1} байт) в память по адресу", (name), (u8.length)), '$' + S.pc.toString(16), v => loadBinAt(name, u8, v), T('$8000, 2:$c000, имя метки'));
 }

@@ -141,6 +141,7 @@ export async function aiAnalyzeAll({ pages = null, minInsns = 4, force = false, 
   if (AI.busy) return refuse(T('ИИ уже работает — дождитесь окончания или нажмите «Стоп»'), 'dim');
   if (!settings.ai.model) { const r = refuse(T('выберите модель ИИ в окне «ИИ-ассистент»')); emit('open-ai'); return r; }
   if (!S.loaded) return refuse(T('сначала загрузите программу'));
+  if (P.loading) await P.loading;                                   // проект только что переключился: предложения — в проект этой программы
   const want = pages || [...Array(S.ramPages).keys()];
   // индикация — сразу после щелчка: список функций и окружение промптов готовятся заметное время, и без этого
   // несколько секунд непонятно, пошёл ли разбор
