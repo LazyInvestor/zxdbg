@@ -3,6 +3,7 @@ import { T } from '../../i18n.js';
 import { S, P, settings, h, on, emit, send, labelPhys, pageName, pageShort, physName, hex, clamp, PAGE, PAGE_SHIFT, toast, showMenu , icon } from '../core.js';
 import { View } from '../view.js';
 import { WM } from '../wm.js';
+import { AI, aiStatus, aiStop } from '../ai.js';
 
 const escH = s => String(s).replace(/[&<>]/g, c => ({ '&': '&amp;', '<': '&lt;', '>': '&gt;' }[c]));
 const laOf = phys => { const pg = phys >> PAGE_SHIFT, off = phys & (PAGE - 1); return pg === 5 ? 0x4000 | off : pg === 2 ? 0x8000 | off : pg >= S.romBase ? off : 0xC000 | off; };
@@ -18,7 +19,13 @@ export class FunctionsView extends View {
     this.bar = h('div.view-toolbar');
     this.tbl = h('table.list', { style: { flex: '1.2' } });
     this.card = h('div', { style: { flex: '1', minHeight: '0', overflow: 'auto', borderTop: '1px solid var(--border)' } });
-    this.body.append(this.bar, this.tbl, this.card);
+    // ход разбора ИИ, запущенного отсюда: «Стоп», сколько сделано и что разбирается сейчас; под строкой — полоса
+    this.aiTxt = h('span', { style: { minWidth: '0', whiteSpace: 'nowrap' } });
+    this.aiCur = h('span.ai-cur', { title: T('щелчок — показать разбираемую функцию в списке'), on: { click: () => { if (AI.current) this.select(AI.current.entry); } } });
+    this.aiLive = h('span.dim', { style: { minWidth: '0', overflow: 'hidden', textOverflow: 'ellipsis' } });
+    this.aiStrip = h('div.ai-strip.hidden', {}, h('button', { type: 'button', text: T('■ Стоп'), class: 'danger', on: { click: () => aiStop() } }), this.aiTxt, this.aiCur, this.aiLive, h('span.grow'));
+    this.aiProg = h('div.progress', { style: { height: '3px', opacity: '0' } }, h('i', { style: { width: '0%' } }));
+    this.body.append(this.bar, this.aiStrip, this.aiProg, this.tbl, this.card);
     this.tbl.addEventListener('click', e => { const tr = e.target.closest('tr[data-phys]'); if (tr) this.select(+tr.dataset.phys); });
     this.tbl.addEventListener('dblclick', e => { const tr = e.target.closest('tr[data-phys]'); if (tr) fnGoto(+tr.dataset.phys); });
     this._offs = [
@@ -26,9 +33,10 @@ export class FunctionsView extends View {
       on('function-select', ({ phys }) => this.select(phys, true)),
       on('ann', () => { if (this.sel) this.renderCard(); this.renderList(); }),
       on('ai-result', ({ phys }) => this.select(phys)),
+      on('ai-progress', () => this.aiTick()), on('ai-stream', () => this.aiTick()),
       on('load', () => { this.params.page = null; this.load(); }),
     ];
-    this.buildBar(); this.load();
+    this.buildBar(); this.load(); this.aiTick();
   }
   destroy() { for (const f of this._offs || []) f(); }
   show() { this.visible = true; this.load(); }
@@ -38,9 +46,24 @@ export class FunctionsView extends View {
     sel.value = this.params.page === null ? 'all' : String(this.params.page);
     const flt = h('input', { type: 'text', placeholder: T('фильтр: имя/адрес/назначение'), style: { width: '200px' }, value: this.params.filter, oninput: e => { this.params.filter = e.target.value; this.renderList(); } });
     this.bar.append(sel, flt, h('button', { type: 'button', text: T('Обновить'), on: { click: () => this.load() } }),
-      h('button', { type: 'button', text: T('ИИ: разобрать банк'), class: 'ai', on: { click: () => emit('ai-bank', this.params.page) } }),
-      h('button', { type: 'button', text: T('ИИ: всё'), on: { click: () => emit('ai-all') } }),
+      // пока ИИ разбирает — кнопки погашены, ход и «Стоп» в строке под панелью
+      h('button', { type: 'button', text: T('ИИ: разобрать банк'), class: 'ai', disabled: !!aiStatus(), on: { click: () => emit('ai-bank', this.params.page) } }),
+      h('button', { type: 'button', text: T('ИИ: всё'), disabled: !!aiStatus(), on: { click: () => emit('ai-all') } }),
       h('span.grow'), h('button', { type: 'button', html: icon('crosshair', 13) + T('<span>авто</span>'), class: this.params.auto ? 'on' : '', title: T('Обновлять после остановок'), on: { click: () => { this.params.auto = !this.params.auto; this.buildBar(); } } }));
+  }
+  // ход разбора ИИ: строка над списком, полоса и подсветка разбираемой функции; кончился — кнопки снова доступны
+  aiTick() {
+    const st = aiStatus();
+    this.aiStrip.classList.toggle('hidden', !st);
+    this.aiProg.style.opacity = st ? '1' : '0';
+    if (st) {
+      this.aiTxt.innerHTML = T('ИИ разбирает: <b>{0}</b> из <b>{1}</b> · сейчас', (st.done), (st.total));
+      this.aiCur.textContent = st.what;
+      this.aiLive.textContent = (st.phase === 'part' ? T(' · часть {0}', (st.part)) : '') + (st.live ? ' · ' + st.live : '') + (st.eta ? ' · ' + st.eta : '');
+      this.aiProg.firstElementChild.style.width = st.pct + '%';
+    }
+    if (!!st !== this.aiOn) { this.aiOn = !!st; this.buildBar(); }
+    if ((st ? st.what : null) !== this.aiWhat) { this.aiWhat = st ? st.what : null; this.renderList(); }
   }
   async load() {
     if (!this.visible) return;
@@ -70,7 +93,8 @@ export class FunctionsView extends View {
     for (const f of list.slice(0, 1500)) {
       const nm = f.name ? `<span class="t-lbl">${escH(f.name)}</span>` : f.guess.length ? `<span class="dim">${escH(f.guess[0].name)}</span><span class="dim"> ?</span>` : `<span class="dim">sub_${f.off.toString(16).padStart(4, '0')}</span>`;
       const what = f.ai ? `<span style="color:var(--ai)">${escH(f.ai.title || '')}${f.ai.accepted ? '' : ' ◌'}</span>` : f.guess.length ? `<span class="dim">${escH(f.guess[0].why)}</span>` : '';
-      html += `<tr data-phys="${f.entry}" class="${this.sel && this.sel.entry === f.entry ? 'sel' : ''} ${f.kind === 'block' ? 'unk' : ''}"><td>${pageShort(f.page)}:${f.off.toString(16).padStart(4, '0')} ${nm}</td><td>${f.insns}</td><td>${f.calls}</td><td>${f.callers}</td><td>${f.hits}</td><td>${what}</td></tr>`;
+      const cur = AI.busy && AI.current && AI.current.entry === f.entry;      // ИИ разбирает её прямо сейчас
+      html += `<tr data-phys="${f.entry}" class="${this.sel && this.sel.entry === f.entry ? 'sel' : ''} ${f.kind === 'block' ? 'unk' : ''} ${cur ? 'ai-cur' : ''}"><td>${pageShort(f.page)}:${f.off.toString(16).padStart(4, '0')} ${nm}</td><td>${f.insns}</td><td>${f.calls}</td><td>${f.callers}</td><td>${f.hits}</td><td>${what}</td></tr>`;
     }
     if (!list.length) html += T('<tr><td colspan="6" class="dim">функций не найдено — запустите программу или отметьте код в дизасемблере</td></tr>');
     this.tbl.innerHTML = html;

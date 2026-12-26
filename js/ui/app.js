@@ -8,7 +8,7 @@ import { makeGoto } from './goto.js';
 import { scheduleSessionSave, resumeSession, forgetSession, entryText } from './resume.js';
 import { WM, PRESETS } from './wm.js';
 import { VIEWS } from './views/index.js';
-import { AI, aiAnalyzeAll, aiAccept, aiAcceptAll, aiReject } from './ai.js';
+import { AI, aiAnalyzeAll, aiAccept, aiAcceptAll, aiReject, aiStatus } from './ai.js';
 import { parseLabels } from '../export.js';
 import { detectFormat } from '../formats.js';
 import { parseSkool, parseCtl, skoolAnnotations, skoolLost, refToPok } from '../skool.js';
@@ -86,7 +86,7 @@ function buildToolbar() {
     btn(T('Файл'), T('Файлы, снимки, экспорт, настройки'), ev => menuAt(ev, fileMenu()), 'tbl', 'folder-open'),
     btn(T('Раскладка'), T('Готовые наборы окон'), ev => menuAt(ev, layoutMenu()), 'tbl', 'layout-template'),
     btn(T('Окно'), T('Открыть окно (Alt+щелчок — плавающим). Вкладки перетаскиваются, окно отрывается за заголовок.'), ev => menuAt(ev, windowMenu()), 'tbl', 'panels-top-left'),
-    btn(T('ИИ'), T('ИИ-ассистент: разбор функций'), ev => menuAt(ev, aiMenu()), 'tbl', 'sparkles'),
+    ui.bAi = btn(T('ИИ'), T('ИИ-ассистент: разбор функций'), ev => menuAt(ev, aiMenu()), 'tbl', 'sparkles'),
     btn(getLang() === 'ru' ? 'RU' : 'EN', getLang() === 'ru' ? T('Язык интерфейса: русский · щелчок — переключить на английский') : T('Язык интерфейса: английский · щелчок — переключить на русский'), () => setUiLang(getLang() === 'ru' ? 'en' : 'ru'), 'tbl lang', 'languages'),
     btn(T('Тема'), T('Цветовая схема'), ev => menuAt(ev, themeMenu()), 'tbl', 'palette'),
     btn('', T('Палитра команд — Ctrl+K'), palette, 'icon', 'command'),
@@ -172,7 +172,7 @@ function buildStatus() {
   ui.sbLoaded = h('button.pill.empty', { type: 'button', on: { click: () => { if (S.loadedInfo) gotoEntry(); else emit('pick-files'); } } });
   ui.sbPc = h('span'); ui.sbT = h('span'); ui.sbMap = h('span'); ui.sbMedia = h('span'); ui.sbProj = h('span'); ui.sbHint = h('span.dim', { title: T('Полный список клавиш — меню «Файл → Клавиши» или консольная команда help'),
     text: T('F5 запуск · F10 через · F11 внутрь · ⇧F10 до курсора · F9 брейкпоинт · Ctrl+B назад · Ctrl+K команды') });
-  sb.append(ui.pill, ui.sbLoaded, ui.sbPc, ui.sbT, ui.sbMap, h('span.grow'), ui.sbMedia, ui.sbProj, ui.sbHint);
+  sb.append(ui.pill, ui.sbAi = h('button.pill.ai.hidden', { type: 'button', on: { click: () => emit('open-ai') } }), ui.sbLoaded, ui.sbPc, ui.sbT, ui.sbMap, h('span.grow'), ui.sbMedia, ui.sbProj, ui.sbHint);
 }
 let lastStatus = 0, statusTimer = null;
 // перерисовка не чаще ~15 раз/с при потоке кадров; последнее состояние всегда будет показано (отложенный вызов)
@@ -224,6 +224,28 @@ function updateToolbar() {
   // подсказка пересваивается всегда: «Нет ПЗУ» с раннего состояния (до загрузки образов) оставалась навсегда
   if (S.profile) ui.machine.title = S.profile.missingRoms && S.profile.missingRoms.length ? T('Модель машины. Нет ПЗУ: ') + S.profile.missingRoms.join(', ') : T('Модель машины (48K / 128K / +2 / +3 / Pentagon / Scorpion)');
   if (ui.fitRun !== S.running) { ui.fitRun = S.running; fitToolbar(); }      // «Запуск» ↔ «Пауза»: ширина кнопки меняется
+  updateAiIndicators();
+}
+// разбор ИИ виден отовсюду, а не только в окне «ИИ»: кнопка «ИИ» на панели заполняется по доле сделанного и показывает
+// «ИИ 12/87», в строке состояния — табличка с тем же и с тем, что разбирается сейчас; щелчок по ней открывает окно «ИИ»
+let aiBusyPrev = false;
+function updateAiIndicators() {
+  const st = aiStatus(), b = ui.bAi;
+  if (b) {
+    b.classList.toggle('busy', !!st);
+    const lbl = b.querySelector('.lbl');
+    if (lbl) lbl.textContent = st ? T('ИИ') + ' ' + st.done + '/' + st.total : T('ИИ');
+    if (st) b.style.setProperty('--p', st.pct + '%'); else b.style.removeProperty('--p');
+    b.title = st ? T('ИИ-ассистент: идёт разбор — ') + aiStatusLine(st) : T('ИИ-ассистент: разбор функций');
+  }
+  if (ui.sbAi) {
+    ui.sbAi.classList.toggle('hidden', !st);
+    if (st) { ui.sbAi.innerHTML = T('ИИ <b>{0}</b>/<b>{1}</b> · {2}{3}', (st.done), (st.total), (escH(st.what)), (st.live ? ' · ' + escH(st.live) : '')); ui.sbAi.title = aiStatusLine(st); ui.sbAi.style.setProperty('--p', st.pct + '%'); }
+  }
+  if (!!st !== aiBusyPrev) { aiBusyPrev = !!st; fitToolbar(); }               // «ИИ» ↔ «ИИ 12/87»: ширина кнопки меняется — подгоняем один раз
+}
+function aiStatusLine(st) {                                                   // пояснение к кнопке и табличке — одной строкой
+  return T('ИИ разбирает: {0} из {1} · сейчас {2}{3}{4}{5}', (st.done), (st.total), (st.what), (st.phase === 'part' ? T(' · часть {0}', (st.part)) : ''), (st.live ? ' · ' + st.live : ''), (st.eta ? ' · ' + st.eta : ''));
 }
 function fillMachines() {
   if (!ui.machine || !S.models || !S.models.length) return;
@@ -647,7 +669,8 @@ function wireEvents() {
   on('ann', rev => WM.broadcast('ann', rev));
   on('ann-loaded', () => WM.broadcast('ann-loaded'));
   on('ann-state', () => updateStatus(true));
-  on('ai-progress', () => { updateStatus(); WM.broadcast('ai-progress'); });
+  on('ai-progress', () => { updateStatus(); updateAiIndicators(); WM.broadcast('ai-progress'); });
+  on('ai-stream', () => updateAiIndicators());
   on('layout-restored', () => { WM.globalOpacity(settings.opacity); updateToolbar(); });
   // окна → действия (работают и при закрытых окнах-источниках)
   on('ai-analyze', phys => runAi(phys));

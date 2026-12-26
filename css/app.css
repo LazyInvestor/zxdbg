@@ -418,6 +418,22 @@ pre.code { margin: 0; padding: 8px 10px; font-size: var(--font-list); line-heigh
 .ai-banner { display: flex; gap: 8px; align-items: center; padding: 5px 8px; background: var(--ai-bg); color: var(--ai); border-bottom: 1px solid var(--border); font-size: 11.5px; flex: none; }
 .progress { height: 3px; background: var(--panel3); position: relative; overflow: hidden; flex: none; }
 .progress i { position: absolute; left: 0; top: 0; bottom: 0; background: var(--ai); transition: width .25s; }
+/* разбор ИИ виден отовсюду, а не только в окне «ИИ»: кнопка «ИИ» на панели заполняется по доле сделанного и показывает
+   «ИИ 12/87» (иконка пульсирует), в строке состояния — табличка с тем же и с тем, что разбирается сейчас */
+#toolbar button.busy { color: var(--ai); border-color: color-mix(in srgb, var(--ai) 55%, transparent); overflow: hidden;
+  background: linear-gradient(to right, color-mix(in srgb, var(--ai) 26%, transparent) var(--p, 0%), transparent var(--p, 0%)); }
+#toolbar button.busy svg { animation: ai-pulse 1.1s ease-in-out infinite; }
+@keyframes ai-pulse { 50% { opacity: .3; } }
+.pill.ai { color: var(--ai); background: linear-gradient(to right, color-mix(in srgb, var(--ai) 32%, var(--panel3)) var(--p, 0%), var(--panel3) var(--p, 0%)); }
+.pill.ai::before { animation: ai-pulse 1.1s ease-in-out infinite; }
+/* ход разбора ИИ в окне, откуда его запустили («Функции»): «Стоп», сколько сделано, что разбирается сейчас; под строкой — полоса */
+.ai-strip { display: flex; align-items: center; gap: 6px; padding: 3px 6px; border-bottom: 1px solid var(--border); background: var(--bg2); flex: none; font-size: 11.5px; color: var(--dim); white-space: nowrap; overflow: hidden; }
+.ai-strip b { color: var(--text); font-weight: 600; }
+.ai-strip button { height: 20px; padding: 0 7px; font-size: 11.5px; flex: none; }
+.ai-strip .ai-cur { color: var(--ai); cursor: pointer; flex: none; margin-left: 5px; }
+.ai-strip .ai-cur:hover { text-decoration: underline; }
+table.list tr.ai-cur > td { background: color-mix(in srgb, var(--ai) 16%, transparent); }
+table.list tr.ai-cur > td:first-child { box-shadow: inset 2px 0 0 var(--ai); }
 
 /* ---------- дерево файлов ---------- */
 .tree { font-size: var(--font-list); overflow: auto; flex: 1; } .tree div.d { padding: 1px 6px; color: var(--dim); cursor: default; display: flex; gap: 8px; } .tree div.f { padding: 1px 6px 1px 18px; cursor: default; white-space: nowrap; display: flex; gap: 8px; }
