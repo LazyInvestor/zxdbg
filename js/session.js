@@ -304,8 +304,10 @@ export class Session {
   }
   afterSnapshot(opts) {
     const dbg = this.dbg, m = this.m;
-    if (opts.sym) dbg.symbols.loadSym(opts.sym);
-    if (opts.lst) dbg.symbols.loadLst(opts.lst, m.mem, m.ramPages);
+    // без .sym/.lst метки и листинг прежней программы не переходят на новую: остаются только встроенные (системные) метки —
+    // как в интерфейсе (applyLoaded); пользовательские метки принадлежали проекту прежней программы, новые придут с её проектом
+    if (opts.sym) dbg.symbols.loadSym(opts.sym); else { dbg.symbols.list = dbg.symbols.list.filter(s => s.sys); dbg.symbols.reindex(); }
+    if (opts.lst) dbg.symbols.loadLst(opts.lst, m.mem, m.ramPages); else { dbg.symbols.lst = []; dbg.symbols.lstFiles = []; dbg.symbols.haveLst = false; dbg.symbols.srcAt.clear(); }
     if (opts.pok && this.applyPok) this.applyPok(opts.pok);
     this.tapeTrackReset();                     // память другая — прежний список «что прочитано» больше ни к чему
   }
@@ -477,6 +479,7 @@ export class Session {
         }
         const r = this.loadSnapshot(msg.name, u8of(msg.data), msg.model);
         this.afterSnapshot(msg);
+        r.symCount = dbg.symbols.list.length; r.lstLines = dbg.symbols.lst.length;      // метки и листинг загружает afterSnapshot — считаем после него
         this.romDirty = true; this.romRev++;
         const tr = [];
         this.post({ type: 'id', rid: msg.rid, result: r }, tr);

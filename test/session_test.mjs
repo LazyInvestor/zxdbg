@@ -3,7 +3,7 @@
 import { Session, SENT } from '../js/session.js';
 import { T } from '../js/i18n.js';
 import { PAGE } from '../js/consts.js';
-import { ROM48, ROM128, SNA, SNA48, SYM, sym, HAS_REAL_ROM, HAS_TRDOS, TRDOS, skip } from './lib/res.mjs';
+import { ROM48, ROM128, SNA, SNA48, SYM, LST, sym, HAS_REAL_ROM, HAS_TRDOS, TRDOS, skip } from './lib/res.mjs';
 const rom = ROM128().buffer;
 const sna = SNA().buffer;
 const symText = SYM();
@@ -225,7 +225,7 @@ const memBefore = m.mem.slice(), mapBefore = Array.from(m.map);
 r = await call({ type: 'savez80' });
 const z = new Uint8Array(r.data);
 ok(z.length > 1000 && z.length < 140000, `z80: файл ${z.length} байт`);
-r = await call({ type: 'load', name: 'out.z80', data: z.buffer });
+r = await call({ type: 'load', name: 'out.z80', data: z.buffer, sym: symText });   // снимок без .sym меток не сохраняет — как в интерфейсе, .sym передаётся с ним
 ok(r.kind === 'z80' && r.machine === 's128' && m.mem.every((v, i) => v === memBefore[i]) && m.map.every((v, i) => v === mapBefore[i]), `z80: сохранён ${z.length} байт, загружен как ${r.machine}; память и карта совпадают`);
 // консоль
 r = await call({ type: 'cmd', text: 'bp beat' });
@@ -498,6 +498,19 @@ if (HAS_REAL_ROM[48] && HAS_TRDOS) {
     `загрузка с дискеты: загружено «${T3.loaded && T3.loaded.name}», точка старта ${T3.entry && (T3.entry.page + ':$' + T3.entry.addr.toString(16))} (${T3.entry && T3.entry.why})`);
   T3.dbg.pause();
 } else skip('загрузка с дискеты: нужны настоящие 48.rom и trdos.rom');
+// метки и листинг прежней программы не переходят на новую: снимок с .sym/.lst, затем снимок без них — в ядре остаются только
+// встроенные (системные) метки, у функций новой программы нет имён от символов прежней
+{
+  r = await call({ type: 'load', name: 'zxtest.sna', data: SNA().buffer, sym: symText, lst: LST() });
+  ok(S.dbg.symbols.list.some(s => s.name === 'BEAT') && S.dbg.symbols.haveLst && S.dbg.symbols.lst.length > 0 && r.symCount === S.dbg.symbols.list.length && r.lstLines === S.dbg.symbols.lst.length,
+    `снимок с .sym/.lst: меток ${S.dbg.symbols.list.length}, строк листинга ${S.dbg.symbols.lst.length} (в ответе load: ${r.symCount} и ${r.lstLines})`);
+  const nSys = S.dbg.symbols.list.filter(s => s.sys).length;
+  r = await call({ type: 'load', name: 'rainbow.sna', data: SNA48().buffer });
+  await call({ type: 'analyze', map: [8, 5, 2, 0] });
+  const fa = (await call({ type: 'funcs', op: 'list' })).funcs;
+  ok(!S.dbg.symbols.list.some(s => s.name === 'BEAT') && S.dbg.symbols.list.length === nSys && S.dbg.symbols.list.every(s => s.sys) && r.symCount === nSys && !S.dbg.symbols.haveLst && S.dbg.symbols.lst.length === 0 && S.dbg.symbols.lstFiles.length === 0 && fa.length > 0 && fa.every(f => !f.name),
+    `снимок без .sym/.lst: меток ${S.dbg.symbols.list.length} (встроенных ${nSys}), меток прежней программы нет, листинг пуст, функций ${fa.length}, с именем ${fa.filter(f => f.name).length}`);
+}
 // неизвестное сообщение → ошибка
 let threw = false;
 try { await S.handle({ type: 'nope' }); } catch (e) { threw = true; }
