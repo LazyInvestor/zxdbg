@@ -10,6 +10,32 @@ versions follow [Semantic Versioning](https://semver.org/). The Russian version 
 The version is stored in three places and checked by `bash test/run.sh`:
 the `VERSION` file, `js/version.js` (shown in the toolbar and the Help window) and the `## [X.Y.Z]` heading below.
 
+## [1.16.1] — 2026-12-26
+
+The annotations of a program loaded from a tape, a disk or a binary file were not saved: the project was tied to
+snapshots only. After a tape load the edits kept going into the project of the previous snapshot, and after a page
+reload the project of the loaded program was not opened at all — labels, comments and the AI results were gone.
+
+### Fixed
+
+- **A project of its own for every program.** A tape (`LOAD ""`), a disk boot and a binary on an empty machine open
+  their own project: a file next to the tape or disk when they are opened from the server tree, otherwise a record in
+  the browser storage by the program name. The file appears after the first edit; the status bar shows which project
+  is open. A disk file or a binary written over an already loaded program does not change its project.
+- **The project returns with the session.** The session record stores which project was open, and after a page reload
+  exactly that project opens — including when a tape was loaded after a snapshot or a disk file lies over it.
+- **A pending save is not lost when the program changes.** An edit made right before another program loads is saved
+  into the project it belongs to; before, the delayed save was cancelled and never scheduled again.
+- The project read from the server no longer discards an edit made while it was being read.
+- The old shared storage record (where everything without a snapshot went before) is taken by the first program that
+  gets its own project and is removed after saving.
+- “New session” closes the project: edits in the empty machine no longer go into the project of the previous program.
+
+### Added
+
+- When the browser storage is full, a message says so and how to get a project file on the server; before, the save
+  failed silently.
+
 ## [1.16.0] — 2026-12-26
 
 The function list in a bank with a thousand “functions” (the screen bank, where the analysis takes data for code)
@@ -859,6 +885,7 @@ First public release. Before it the whole code base went through a review; the f
   `mksna.py` is fixed, the snapshot is rebuilt, and the tape test now checks that the example really runs
   both from the tape and from the snapshot.
 
+[1.16.1]: https://github.com/LazyInvestor/zxdbg/releases/tag/v1.16.1
 [1.16.0]: https://github.com/LazyInvestor/zxdbg/releases/tag/v1.16.0
 [1.15.0]: https://github.com/LazyInvestor/zxdbg/releases/tag/v1.15.0
 [1.14.0]: https://github.com/LazyInvestor/zxdbg/releases/tag/v1.14.0

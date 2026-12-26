@@ -1,7 +1,7 @@
 # zxdbg — ZX Spectrum disassembler and debugger in the browser
 
 [![CI](https://github.com/LazyInvestor/zxdbg/actions/workflows/ci.yml/badge.svg)](https://github.com/LazyInvestor/zxdbg/actions/workflows/ci.yml)
-[![Version](https://img.shields.io/badge/version-1.16.0-blue)](CHANGELOG.md)
+[![Version](https://img.shields.io/badge/version-1.16.1-blue)](CHANGELOG.md)
 [![License: MIT](https://img.shields.io/badge/license-MIT-green)](LICENSE)
 
 **[Русская версия этого файла](README.ru.md)**
@@ -445,11 +445,15 @@ repository.
 
 ## Annotation project
 
-Comments, labels, code/data marks, function and variable names, AI suggestions are stored next to the snapshot
-in `<snapshot>.zxdbg.json` (format `zxdbg-annotations/1`, through `POST /api/annotations`; without a server —
-a copy in localStorage). The status bar shows the state of the project (saved / ● changed / saving… / not saved;
-«no edits» — there is no project file on the server yet, it appears after the first edit). The project can be
-exported and imported.
+Comments, labels, code/data marks, function and variable names, AI suggestions are stored in **its own
+program's project**. A snapshot, tape or disk opened from the server tree gets a `<program file>.zxdbg.json`
+next to it (format `zxdbg-annotations/1`, through `POST /api/annotations`); a file dropped on the window, or
+work without a server — a record in the browser's localStorage by the program name. What loaded into the
+machine gets its own project too: a tape (`LOAD ""`), a disk boot, a binary on an empty machine — edits no
+longer go into the previous program's project, and after a page reload the project reopens with the session.
+A disk file or a binary written over an already loaded program does not change its project. The status bar
+shows which project is open and its state (saved / ● changed / saving… / not saved; «no edits» — there is no
+project file on the server yet, it appears after the first edit). The project can be exported and imported.
 
 ## AI assistant
 
