@@ -795,6 +795,16 @@ async function main() {
   WM.load();
   if (booted) refreshState().catch(e => console.error(e));     // свежий старт без снимка: ПЗУ с метками и регистры — сразу, а не после первой остановки
   setInterval(() => WM.tickTitles(), 1500);
+  // сервер обновили, а вкладка осталась на старом коде (⌘R забыли) — раз в минуту сверяем версию и предлагаем перезагрузить
+  setInterval(async () => {
+    try {
+      const m = /VERSION = '([^']+)'/.exec(await (await fetch('js/version.js', { cache: 'no-store' })).text());
+      if (!m || m[1] === VERSION || ui.verToast) return;
+      const t = ui.verToast = toast(T('сервер уже отдаёт zxdbg {0}, а вкладка работает на {1} — перезагрузите страницу', (m[1]), (VERSION)), 'ok', 3600000);
+      t.classList.add('act');
+      t.append(h('button', { type: 'button', text: T('Перезагрузить'), class: 'pri', on: { click: () => location.reload() } }));
+    } catch { /* сервер недоступен (открыто с диска) — сверять не с чем */ }
+  }, 60000);
   // файл из адреса строки (run.sh) важнее; иначе — сеанс с прошлого раза: машина, носители, брейкпоинты; дизасемблер — на точке старта
   if (booted && !(await autoLoad())) await resumeSession();
   setInterval(() => { if (S.running && S.loadedInfo) scheduleSessionSave(); }, 1500);      // на ходу сеанс обновляется, чтобы перезагрузка не теряла прогресс

@@ -17,7 +17,10 @@ export class FunctionsView extends View {
   get subtitle() { return this.params.page === null ? T('все банки') : pageName(this.params.page); }
   init() {
     this.bar = h('div.view-toolbar');
-    this.tbl = h('table.list', { style: { flex: '1.2' } });
+    this.tbl = h('table.list');
+    // список прокручивается сам: без контейнера таблица на тысячу строк (банк экрана с «функциями» из данных) выше окна,
+    // обрезалась, колесо не крутило, а карточка снизу сжималась в ноль
+    this.tblWrap = h('div', { style: { flex: '1.2', minHeight: '0', overflow: 'auto', position: 'relative' } }, this.tbl);
     this.card = h('div', { style: { flex: '1', minHeight: '0', overflow: 'auto', borderTop: '1px solid var(--border)' } });
     // ход разбора ИИ, запущенного отсюда: «Стоп», сколько сделано и что разбирается сейчас; под строкой — полоса
     this.aiTxt = h('span', { style: { minWidth: '0', whiteSpace: 'nowrap' } });
@@ -28,7 +31,7 @@ export class FunctionsView extends View {
     this.aiProg = h('div.progress', { style: { height: '3px', opacity: '0' } }, h('i', { style: { width: '0%' } }));
     // журнал разбора — те же строки, что в окне «ИИ»: что запрошено, что ответила модель, ошибки; свёрнут, пока не нужен
     this.aiJournal = h('div.ai-journal.ai-log.hidden');
-    this.body.append(this.bar, this.aiStrip, this.aiProg, this.aiJournal, this.tbl, this.card);
+    this.body.append(this.bar, this.aiStrip, this.aiProg, this.aiJournal, this.tblWrap, this.card);
     // щелчок по строке — выбрать функцию (карточка снизу) и сразу перейти к ней в дизасемблере
     this.tbl.addEventListener('click', e => { const tr = e.target.closest('tr[data-phys]'); if (!tr) return; this.select(+tr.dataset.phys); fnGoto(+tr.dataset.phys); });
     this._offs = [
@@ -112,6 +115,7 @@ export class FunctionsView extends View {
       this.renderList();
       if (this.sel && !this.funcs.some(f => f.entry === this.sel.entry)) this.sel = null;
       if (!this.sel && this.funcs.length) this.select(this.funcs.find(f => f.entry === S.pcPhys)?.entry || null, true);
+      this.scrollToSel();
     } catch (e) { toast(e.message, 'err'); }
   }
   async select(phys, quiet) {
@@ -121,6 +125,14 @@ export class FunctionsView extends View {
     if (!f) { if (!quiet) toast(T('здесь нет начала функции (цели call/rst) — отметьте адрес как код или вызовите ИИ из контекстного меню дизасемблера')); return; }
     this.sel = f; this.renderList();
     this.renderCard();
+    this.scrollToSel();
+  }
+  // выбранная строка — в поле зрения: выбор приходит из дизасемблера, из строки хода разбора и из журнала
+  scrollToSel() {
+    const tr = this.tbl.querySelector('tr.sel'), W = this.tblWrap;
+    if (!tr || !W) return;
+    const head = this.tbl.tHead ? this.tbl.tHead.offsetHeight : 0, top = W.scrollTop + head, bottom = W.scrollTop + W.clientHeight, r = tr.offsetTop, h = tr.offsetHeight;
+    if (r < top) W.scrollTop = r - head; else if (r + h > bottom) W.scrollTop = r + h - W.clientHeight;
   }
   navigate(p) { if (p && p.phys !== undefined && p.phys !== null) this.select(p.phys, true); }
   renderList() {
@@ -131,17 +143,18 @@ export class FunctionsView extends View {
     const info = f => {
       const fi = P.ann.fnInfo(f.entry);
       const ai = fi ? (fi.source === 'ai' ? fi : null) : P.ann.rejected.has(f.entry) ? null : f.ai;      // отклонённое предложение больше не показываем
-      return { ai, lbl: f.name || (ai && ai.accepted ? ai.name : '') || (!ai && fi && fi.name) || '' };
+      // автометки — те же, что показывает дизасемблер (loc_/sub_ с номером банка): имя слева и справа совпадает
+      return { ai, lbl: f.name || (ai && ai.accepted ? ai.name : '') || (!ai && fi && fi.name) || '', auto: !f.name && !ai && !fi ? (S.autoLabels.get(f.entry) || '') : '' };
     };
     const rows = this.funcs.map(f => [f, info(f)]);
     const nAi = rows.filter(([, i]) => i.ai).length, nPend = rows.filter(([, i]) => i.ai && !i.ai.accepted).length;
     const list = rows.filter(([f, i]) => (!this.params.onlyAi || i.ai) && (!q || (i.lbl || '').toLowerCase().includes(q) || (i.ai && i.ai.name || '').toLowerCase().includes(q) || hex(f.entry).includes(q) || (i.ai && i.ai.title || '').toLowerCase().includes(q) || (i.ai && i.ai.summary || '').toLowerCase().includes(q) || f.guess.some(g => g.name.includes(q) || g.why.toLowerCase().includes(q))));
     list.sort((a, b) => a[0].page - b[0].page || a[0].entry - b[0].entry);
     this.shown = list.map(r => r[0]);
-    for (const [f, { ai, lbl }] of list.slice(0, 1500)) {
+    for (const [f, { ai, lbl, auto }] of list.slice(0, 1500)) {
       const pend = !!(ai && !ai.accepted);
       // имя: метка (в том числе принятая от ИИ — снимок списка о ней ещё может не знать) → предложение ИИ → эвристика → sub_XXXX
-      const nm = lbl ? `<span class="t-lbl">${escH(lbl)}</span>` : ai && ai.name ? `<span class="ai-nm" title="${escH(T('имя предложено ИИ — принять: кнопка в карточке функции или «Принять все»'))}">${escH(ai.name)}</span>` : f.guess.length ? `<span class="dim">${escH(f.guess[0].name)}</span><span class="dim"> ?</span>` : `<span class="dim">sub_${f.off.toString(16).padStart(4, '0')}</span>`;
+      const nm = lbl ? `<span class="t-lbl">${escH(lbl)}</span>` : ai && ai.name ? `<span class="ai-nm" title="${escH(T('имя предложено ИИ — принять: кнопка в карточке функции или «Принять все»'))}">${escH(ai.name)}</span>` : f.guess.length ? `<span class="dim">${escH(f.guess[0].name)}</span><span class="dim"> ?</span>` : `<span class="dim">${escH(auto || 'sub_' + f.off.toString(16).padStart(4, '0'))}</span>`;
       // назначение: что ИИ распознал (наведите курсор — подробное описание), пока не принято — с пометкой ◌
       const what = ai ? `<span class="ai-what" title="${escH(ai.summary || ai.title || '')}">${escH(ai.title || '')}${pend ? ' ◌' : ''}</span>` : f.guess.length ? `<span class="dim">${escH(f.guess[0].why)}</span>` : '';
       const cur = AI.busy && AI.current && AI.current.entry === f.entry;      // ИИ разбирает её прямо сейчас
