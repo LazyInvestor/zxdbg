@@ -8,6 +8,7 @@ import { decode, format, isCall, assemble, MNEMONICS, DIRECTIVES, REGS, text as 
 import { View } from '../view.js';
 import { WM } from '../wm.js';
 import { BlocksGraph } from './graph.js';
+let labelCtx = null;                                         // 2d-контекст для замера ширины колонки меток
 
 const WIN_ADDR = [0x0000, 0x4000, 0x8000, 0xC000];
 const ARROW_W = 40;                                                 // ширина поля стрелок переходов (= --w-arr в theme.css)
@@ -462,15 +463,24 @@ export class DisasmView extends View {
     cells[5].style.marginRight = -((settings.showXrefs && !cls.contains('no-xref') && !xr ? d.wXref : 0) + (settings.showProfile && !cls.contains('no-prof') && !prof ? d.wProf : 0)) + 'px';
   }
   // ширина колонки меток — по самой длинной известной метке (в узком окне ограничена сильнее), чтобы не тратить место впустую
+  // ширина — по самому длинному имени, которое может встать в колонку: метки пользователя, имена функций (в том числе
+  // предложенные ИИ — показываются и до принятия), символы .sym, метки ПЗУ, автометки. Ширину текста меряем, а не считаем
+  // по 0,6em на символ; раньше предложенные ИИ имена не учитывались и обрезались («INIT_GAME_LOOP…»)
   sizeLabelCol() {
     const L = this.list; if (!L) return;
-    const cap = L.clientWidth >= 900 ? 22 : 14;
-    let ml = 8;
-    for (const [, n] of P.ann.labels) if (n.length > ml) ml = n.length;
-    for (const s of S.symbols.list) if (s.name.length > ml) ml = s.name.length;
-    ml = Math.min(ml, cap);
+    const cap = L.clientWidth >= 900 ? 24 : 14;                     // 24 — наибольшая длина имени от ИИ
+    let name = '';
+    const take = n => { if (typeof n === 'string' && n.length > name.length) name = n; };
+    for (const [, n] of P.ann.labels) take(n);
+    for (const f of P.ann.functions.values()) take(f.name);
+    for (const s of S.symbols.list) take(s.name);
+    for (const labels of S.symbols.rom.values()) for (const n of Object.values(labels || {})) take(n);
+    for (const n of S.autoLabels.values()) take(n);
+    name = (name || 'sub_0000').slice(0, cap);
     const cs = getComputedStyle(L);
-    const w = Math.ceil(ml * (parseFloat(cs.fontSize) || 13) * 0.6 + 16) + 'px';
+    const cx = labelCtx || (labelCtx = document.createElement('canvas').getContext('2d'));   // меряем ширину имени настоящим шрифтом списка
+    cx.font = `${cs.fontStyle} ${cs.fontWeight} ${cs.fontSize} ${cs.fontFamily}`;
+    const w = Math.max(56, Math.ceil(cx.measureText(name).width + 16)) + 'px';
     L.style.setProperty('--w-label', w); this.head.style.setProperty('--w-label', w);
     this.d.wXref = parseFloat(cs.getPropertyValue('--w-xref')) || 56; this.d.wProf = parseFloat(cs.getPropertyValue('--w-prof')) || 92;
   }
@@ -711,7 +721,10 @@ export class DisasmView extends View {
     if (el) this.hlArrows(+el.dataset.idx);
     const t = e.target, d = this.d;
     const cm = t.closest('.c-cmt');                                       // комментарий, не влезший в колонку кода, — целиком в подсказке
-    if (cm && cm.scrollWidth > cm.clientWidth + 1) { showTip(T("<div class=\"h\">комментарий</div>{0}", (esc(cm.textContent))), e.clientX, e.clientY); return; }
+    if (cm && cm.scrollWidth > cm.clientWidth + 1) {               // целиком; ярлык «ИИ» из текста убираем — в подсказке не нужен
+      const c2 = cm.cloneNode(true); c2.querySelectorAll('.tag').forEach(x => x.remove());
+      showTip(T("<div class=\"h\">комментарий</div>{0}", (esc(c2.textContent.replace(/^;\s*/, '')))), e.clientX, e.clientY); return;
+    }
     const addrEl = t.closest('[data-target]');
     if (addrEl) {
       const target = +addrEl.dataset.target, page = this.targetPage(row, target), lbl = label(page, target, d.map);
