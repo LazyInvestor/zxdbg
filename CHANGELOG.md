@@ -10,6 +10,17 @@ versions follow [Semantic Versioning](https://semver.org/). The Russian version 
 The version is stored in three places and checked by `bash test/run.sh`:
 the `VERSION` file, `js/version.js` (shown in the toolbar and the Help window) and the `## [X.Y.Z]` heading below.
 
+## [1.17.1] — 2026-12-27
+
+### Fixed
+
+- **The label column fits the names.** Its width was computed from the user's labels and the symbols only, while the
+  column also shows the names proposed by the AI before they are accepted — `INIT_GAME_LOOP_2` was cut to
+  `INIT_GAME_LOOP…`. The width is now measured with the real font for every name the column can show: labels, function
+  names, symbols, ROM labels, automatic labels.
+- **A long comment is shown in full in the tooltip.** The tooltip was a single line up to 520 px wide and the rest went
+  off-screen; now the text wraps.
+
 ## [1.17.0] — 2026-12-27
 
 Automatic labels (`sub_XXXX`, `loc_XXXX`) disappeared and came back with every new analysis, and in a program that
@@ -909,6 +920,7 @@ First public release. Before it the whole code base went through a review; the f
   `mksna.py` is fixed, the snapshot is rebuilt, and the tape test now checks that the example really runs
   both from the tape and from the snapshot.
 
+[1.17.1]: https://github.com/LazyInvestor/zxdbg/releases/tag/v1.17.1
 [1.17.0]: https://github.com/LazyInvestor/zxdbg/releases/tag/v1.17.0
 [1.16.1]: https://github.com/LazyInvestor/zxdbg/releases/tag/v1.16.1
 [1.16.0]: https://github.com/LazyInvestor/zxdbg/releases/tag/v1.16.0
